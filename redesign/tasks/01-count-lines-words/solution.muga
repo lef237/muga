@@ -1,0 +1,18 @@
+// Task 01: count the lines and words of every file under a directory.
+// Run: muga run solution.muga --read input/ -- input
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let dir = args.list().get(0).or_err("usage: solution <directory>")?
+  let mut total_lines = 0
+  let mut total_words = 0
+  for path in files.walk(dir)? {
+    let text = files.read(path)?
+    let lines = text.lines().len()
+    let words = text.words().len()
+    out.println("${lines} ${words} ${path}")
+    total_lines = total_lines + lines
+    total_words = total_words + words
+  }
+  out.println("${total_lines} ${total_words} total")
+  Ok(unit)
+}

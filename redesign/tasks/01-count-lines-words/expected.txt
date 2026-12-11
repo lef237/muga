@@ -1,0 +1,4 @@
+3 7 input/a.txt
+0 0 input/empty.txt
+2 3 input/sub/b.txt
+5 10 total

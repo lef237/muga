@@ -1,0 +1,23 @@
+// Task 05: summarize the git log by author.
+// Run in the repository's root: muga run solution.muga --exec git
+
+record AuthorCount { name: String, commits: Int }
+
+fn main(commands: Command, out: Stdout): Result[Unit] {
+  let log = commands.run("git", ["log", "--format=%an"]).context("cannot read the git log")?
+  let mut counts = {}
+  for name in log.lines() {
+    counts = counts.set(name, counts.get(name).or(0) + 1)
+  }
+  let mut authors = []
+  for entry in counts {
+    authors = authors.push(AuthorCount { name: entry.key, commits: entry.value })
+  }
+  let ranked = authors.sort_by(fn(a, b) {
+    a.commits > b.commits || (a.commits == b.commits && a.name < b.name)
+  })
+  for author in ranked {
+    out.println("${author.commits} ${author.name}")
+  }
+  Ok(unit)
+}
