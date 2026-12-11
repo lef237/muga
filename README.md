@@ -7,8 +7,11 @@ keeps safe. It is meant for command-line and automation tools.
 
 ## Project Status
 
-Muga is being rebuilt from a new design. **Nothing runs yet.** The `muga`
-command on this branch only answers `--help` and `--version`.
+Muga is being rebuilt from a new design. **The first slice runs.**
+`muga run` and `muga check` work for the part of the language that three
+tasks of the suite need: counting lines and words, converting CSV to JSON,
+and summarizing a git log. The rest of the language, `muga test`, and
+`muga fmt` are not built yet.
 
 - The design lives in [redesign/](./redesign/README.md). Start there.
 - [redesign/PLAN.md](./redesign/PLAN.md) names the current step.
@@ -31,7 +34,7 @@ command on this branch only answers `--help` and `--version`.
 [redesign/VISION.md](./redesign/VISION.md) explains them, and what version 1
 leaves out.
 
-## What A Program Will Look Like
+## What A Program Looks Like
 
 This is a reference solution from the task suite. It counts the lines and
 words of every file under a directory.
@@ -54,18 +57,24 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
 }
 ```
 
-It will be run with only the authority it needs:
+It is run with only the authority it needs:
 
 ```text
 muga run solution.muga --read input/ -- input
 ```
+
+Without `--read`, the program does not start, and `muga` lists what `main`
+asks for. With `--read input/`, an attempt to read a file outside `input/`
+fails.
 
 ## Repository Map
 
 - [redesign/](./redesign/README.md): the vision, the decisions, the
   specification draft, the plan, and the task suite that defines when version
   1 is done.
-- `src/` and `tests/`: the new implementation. It is a skeleton for now.
+- `src/` and `tests/`: the new implementation. `tests/e2e/` runs the
+  reference solutions of the task suite, and programs that try to go beyond
+  their grants.
 - [scripts/](./scripts/README.md): helper scripts, including the release gate
   that CI runs.
 - [RELEASING.md](./RELEASING.md): the versioning policy and the release

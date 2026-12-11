@@ -2,6 +2,7 @@
 
 Status: proposed on 2026-12-11. Everything the three-task slice needs was
 accepted on the same day and is now recorded as decisions. The rows under
+[Raised By The Implementation](#raised-by-the-implementation) and
 [Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
@@ -34,6 +35,59 @@ The other 18 defaults that the slice needs were accepted as one batch.
 | O-40, and O-1 for the slice: the standard library | D-39 |
 | O-29: the review gate | D-40 |
 
+## Raised By The Implementation
+
+Implementing the slice raised seven questions that the decisions do not
+answer (O-46 to O-52). The implementation follows the default proposed here
+for each, so that the three tasks run. None is settled until the maintainer
+accepts it.
+
+### O-46: The Order Of Strings
+
+Task 05 sorts authors with `a.name < b.name` when two counts are equal.
+
+| Option | `"Zoe" < "adam"` | `"Eve" < "Émile"` | Notes |
+|---|---|---|---|
+| A. By Unicode scalar value | `true` | `true` | The same as comparing the UTF-8 bytes. The same on every machine. |
+| B. Ignoring case, then A | `false` | `true` | Needs the Unicode case tables, and a rule for strings that differ only in case. |
+| C. By the locale of the machine | depends | depends | The same program prints a different order on another machine. |
+
+**Proposed: A.** A reviewer can predict the result without knowing the
+machine, and the expected output of a task stays the same everywhere. It
+needs no tables. If a later task needs an order for people to read, that task
+adds an operation with its own name (D-24), and `<` keeps one meaning.
+
+Misreading: someone who expects B gets uppercase names before lowercase
+names. Nothing fails, so the guide must state the order in one line.
+
+### O-47: The Exit Status After The Reader Closes The Pipe
+
+D-37 says that the program ends quietly, as in `tool | head -1`.
+
+| Option | Status | Notes |
+|---|---|---|
+| A. Success | 0 | The reader got everything it asked for. A shell with `pipefail` does not report a failure. |
+| B. Failure | 1 | The same status as an `Err` from `main`, but nothing is written to standard error. |
+| C. As if a signal ended it | 141 | What a shell reports for a program ended by the pipe signal. It adds a fifth status to the table of D-37. |
+
+**Proposed: A.** Ending quietly and reporting a failure contradict each
+other: a script that checks the status would see a failure with no message.
+The work that the program skips is only output that nobody reads.
+
+What A costs: a program that writes a file after its last line of output does
+not write it, and the status is still 0. If a task shows that this matters,
+this question comes back.
+
+### The Other Five
+
+| ID | Proposed default |
+|---|---|
+| O-48 | `==` and `!=` accept `Int`, `Bool`, and `String`. `<`, `<=`, `>`, and `>=` accept `Int` and `String`. Every other type is a compile error. Lists, maps, records, and options are compared by hand until a task needs more (D-24). |
+| O-49 | A `let` binding and a parameter of a named function must be used. The variable of a `for` loop and a parameter of an anonymous function may stay unused: `for i in 0..3 { ... }` only repeats, and a function passed to an operation must take every argument that the operation gives it. |
+| O-50 | `return` always takes a value. In a function that returns `Unit`, it is `return unit`, in the same way that `: Unit` is never omitted (D-36). |
+| O-51 | `muga check` exits with 0 when it has no diagnostic, with 1 when it has one or more, and with 2 when it cannot start: a path that cannot be read, a directory with no `.muga` file, or a bad command line. |
+| O-52 | The standard error of a child that exits with status 0 is dropped. Output that is not valid UTF-8 is an `Err` with the kind `InvalidData`. |
+
 ## Still Proposed
 
 No slice task needs these. Each row is reviewed when the work that needs it
@@ -47,7 +101,7 @@ The **When** column says what that work is:
 
 | ID | Proposed default | When |
 |---|---|---|
-| O-1 | What D-39 left: an operation is added only when the reference solution of a task uses it. This includes the file operations and file name patterns of task 06, and the exact order that `<` uses on strings. | later |
+| O-1 | What D-39 left: an operation is added only when the reference solution of a task uses it. This includes the file operations and file name patterns of task 06. | later |
 | O-5 | `fn(Int): Bool`. | later |
 | O-7 | `let _ = expr`. | later |
 | O-9 | Both exist. They act on the innermost loop, and there are no labels. | later |

@@ -10,13 +10,19 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 4. Implement the slice, starting with the lexer.
+- [ ] **NOW:** The maintainer reviews the seven defaults that the
+  implementation raised, O-46 to O-52 (DEFAULTS.md, "Raised By The
+  Implementation"). The implementation already follows them.
 - [ ] **NEXT:** Step 5. Try the slice with an agent.
 - Last updated: 2026-12-11.
-  - Step 3 is done. The `legacy` branch is pushed. The legacy implementation
-    is removed, and `src/` holds a skeleton: `muga --help` and
-    `muga --version` work, and every command answers "not implemented yet"
-    with status 2. The release gate passes.
+  - Step 4 is done. `muga run` and `muga check` work for the slice. The
+    three reference solutions pass every case of their task files with the
+    minimum grants, and the first tests of promise 3 pass. Both are
+    end-to-end tests in `tests/e2e/`. The release gate passes.
+  - What the slice leaves out, and what it only does for now, is listed
+    under [Step 4](#step-4-implement-the-slice-done).
+  - `muga test` and `muga fmt` still answer "not implemented yet" with
+    status 2.
   - `Cargo.toml` sets `publish = false` until the first release of the
     redesign (RELEASING.md).
   - The redesign documents stay in `redesign/` for now. Where they live in
@@ -24,14 +30,15 @@ Update this section at the end of every working session.
   - D-26 (the meaning of `--exec`), D-27 (the evaluation protocol), and D-28
     (the slice and the batches) are settled.
   - Tasks 01, 02, and 05 are written, with fixtures, expected outputs, and
-    reference solutions. No implementation has run the reference solutions.
+    reference solutions. The reference solutions needed no change to run.
   - DEFAULTS.md proposed a default for every open question, O-1 to O-45. The
     maintainer accepted everything the slice needs. It is recorded as D-29 to
     D-40 and folded into SPEC.md. The reference solutions already followed
     it.
-  - 19 questions are still open. No slice task needs them. Each waits until
-    the task that needs it is sketched (step 6), or until `muga test` or
-    `muga fmt` is built (step 7).
+  - 26 questions are open. Seven came from the implementation (see NOW). No
+    slice task needs the other 19. Each of those waits until the task that
+    needs it is sketched (step 6), or until `muga test` or `muga fmt` is
+    built (step 7).
 
 ## Step 1: The Slice Tasks (done)
 
@@ -69,25 +76,77 @@ Follow D-22.
   `redesign/` until the maintainer decides. Moving them is a rename, and it
   does not block the steps below.
 
-## Step 4: Implement The Slice
+## Step 4: Implement The Slice (done)
 
 Build only what tasks 01, 02, and 05 need
 ([tasks/README.md](./tasks/README.md) lists what they leave out). Each task
 becomes an end-to-end test as soon as the features it uses exist.
 
-1. Lexer
-2. Parser, including diagnostics for habits from other languages (SPEC.md
-   section 12)
-3. Name resolution and type checking
-4. Typed intermediate representation
-5. Tree-walking evaluator
-6. Capability runtime and the grant flags of `muga run`
-7. The standard library operations of the slice
-8. `muga check`
+- [x] Lexer (`src/lexer.rs`)
+- [x] Parser, including diagnostics for habits from other languages (SPEC.md
+  section 12) (`src/parser.rs`)
+- [x] Name resolution and type checking (`src/check.rs`)
+- [x] Typed intermediate representation (`src/ir.rs`)
+- [x] Tree-walking evaluator (`src/eval.rs`)
+- [x] Capability runtime and the grant flags of `muga run` (`src/host.rs`,
+  `src/cli.rs`)
+- [x] The standard library operations of the slice (`src/builtins.rs`,
+  `src/json.rs`)
+- [x] `muga check`
 
 The slice is done when the three reference solutions pass their checks, and
 the first tests of promise 3 pass: programs that read, write, or run
-something outside their grants are stopped (D-27).
+something outside their grants are stopped (D-27). Both hold:
+`tests/e2e/tasks.rs` runs the solutions, and `tests/e2e/permissions.rs` holds
+the promise 3 tests.
+
+### What The Slice Leaves Out
+
+Each of these is a compile error today, most with a message that says so. A
+later task brings each one in (step 6).
+
+- `enum`, `match`, `self` functions, generic functions declared by the user,
+  `import`, `test` blocks, `assert`, and `assert_eq`.
+- `Float`, and the capabilities `Env`, `Stdin`, and `Stderr`. `--env` is
+  refused on the command line.
+- Narrowing a capability with `only`.
+- `break` and `continue` (O-9). Both words are reserved.
+- Function values other than an anonymous function written directly as an
+  argument: a function cannot be bound to a variable, stored, or returned,
+  and a function type cannot be written (O-5).
+- A record that contains itself, also through `Option` or `List`.
+- Constants at the top level of a file.
+- Type arguments at a call, as in `f[Int](x)`.
+
+### Chosen For Now
+
+These details are marked Provisional in SPEC.md, or are not in it yet. They
+can change without a decision entry.
+
+- The layout of the two run-time reports (SPEC.md sections 9.2 and 10.2), and
+  of the report for missing grants beyond what D-35 fixes.
+- The nesting limits: 150 levels in the source, and 50,000 levels while a
+  program runs. The interpreter runs on a thread with a 512 MiB stack so
+  that the second limit is reached before the stack ends. Memory is only
+  used as the nesting grows.
+- A defect of the interpreter itself is reported as a stop with status 3 and
+  a line that asks for a report. It is not a panic.
+- A grant for a path that does not exist is accepted. It covers the path
+  once something creates it.
+- `--read=input/` is refused with a message that shows `--read input/`.
+- A string literal has the escapes `\"`, `\\`, `\n`, `\t`, and `\$`. There
+  is no `\r` yet.
+- When the parser gives up on a file, as after `(a, b)`, the type checker
+  does not run. Its diagnostics then appear in a later round.
+
+### Seen While Implementing
+
+- **A value cannot be dropped on purpose.** `commands.run("git", ["add",
+  "."])?` returns the output of the command. Using it as a statement is an
+  error (D-36), and binding it with `let` is an unused binding. A tool that
+  runs a command only for its effect has no spelling. O-7 proposes
+  `let _ = expr`. No slice task needs it, and tasks 06 and 10 probably will.
+- **The reference solutions ran unchanged.** No decision had to be bent.
 
 ## Step 5: Try The Slice With An Agent
 
