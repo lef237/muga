@@ -210,21 +210,25 @@ impl<'a> Host<'a> {
         action: &str,
         path: &str,
     ) -> Result<PathBuf, ErrorValue> {
+        if path.is_empty() {
+            return Err(ErrorValue::new(format!(
+                "cannot {action} a file whose path is empty"
+            )));
+        }
         let full = self.cwd.join(path);
         let lexical = normalize(&full);
-        let covering: Vec<&Grant> = grants
-            .iter()
-            .filter(|grant| {
-                lexical.starts_with(&grant.lexical) || lexical.starts_with(&grant.resolved)
-            })
-            .collect();
-        if covering.is_empty() {
+        let covered = grants.iter().any(|grant| {
+            lexical.starts_with(&grant.lexical) || lexical.starts_with(&grant.resolved)
+        });
+        if !covered {
             return Err(denied(format!(
                 "cannot {action} `{path}`: no `{flag}` grant covers it; `{flag} {path}` would allow it"
             )));
         }
         let resolved = resolve(&full).map_err(|error| io_error(action, path, &error))?;
-        if covering
+        // Each of the two checks asks for a granted path, and it need not be
+        // the same one: a link inside one grant may lead into another.
+        if grants
             .iter()
             .any(|grant| resolved.starts_with(&grant.resolved))
         {
@@ -587,6 +591,29 @@ mod file_tests {
         assert_denied(host.read("input/to-secret"), "--read");
         assert_denied(host.read("input/to-outside/d.txt"), "--read");
         assert_denied(host.walk("input/to-outside"), "--read");
+    }
+
+    /// The path as written and the path it leads to must each lie under a
+    /// granted path, and that may be two grants.
+    #[test]
+    fn a_link_from_one_grant_into_another_is_followed() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["input", "outside"]));
+        assert_eq!(
+            host.read("input/to-outside/d.txt").ok().as_deref(),
+            Some("delta\n")
+        );
+        assert_denied(host.read("input/to-secret"), "--read");
+    }
+
+    #[test]
+    fn an_empty_path_names_no_file() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["."]));
+        let error = host.read("").expect_err("an empty path is refused");
+        assert_eq!(error.message, "cannot read a file whose path is empty");
     }
 
     #[test]

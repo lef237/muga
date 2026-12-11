@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ir;
+use crate::types::Cap;
 
 #[derive(Clone)]
 pub enum Value {
@@ -26,9 +27,9 @@ pub enum Value {
     Err(Rc<ErrorValue>),
     Error(Rc<ErrorValue>),
     Closure(Rc<Closure>),
-    /// A capability. What it allows is held by the host, so the value
-    /// itself carries nothing.
-    Cap,
+    /// A capability. Only the runtime creates one, for a parameter of
+    /// `main`. What it allows is held by the host.
+    Cap(Cap),
 }
 
 impl Value {

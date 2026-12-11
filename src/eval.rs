@@ -12,6 +12,7 @@ use crate::host::{Host, OutputError};
 use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
 use crate::json;
 use crate::source::Span;
+use crate::types::Cap;
 use crate::value::{Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned};
 
 /// How deeply evaluation may nest, counting each expression and each loop
@@ -85,7 +86,11 @@ pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Ou
     let Some(main) = &program.main else {
         return Outcome::Stopped(machine.defect(nowhere, "the program has no `main`"));
     };
-    let args = main.params.iter().map(|_| Value::Cap).collect();
+    let args = main
+        .params
+        .iter()
+        .map(|param| Value::Cap(param.cap))
+        .collect();
     match machine.call_function(main.function, args, nowhere) {
         Ok(Value::Ok(_)) => Outcome::Finished,
         Ok(Value::Err(error)) => Outcome::Failed(error),
@@ -719,13 +724,25 @@ impl Machine<'_, '_, '_> {
         self.apply(method, value, args, span)
     }
 
+    /// Requires the capability that an operation of the host acts through.
+    /// The type checker has already required it. This check is here so that
+    /// a defect of the checker cannot turn another value into authority.
+    fn capability(&self, recv: &Value, cap: Cap, span: Span) -> Eval<()> {
+        match recv {
+            Value::Cap(held) if *held == cap => Ok(()),
+            _ => Err(self.broken(span, "an operation is used without its capability")),
+        }
+    }
+
     fn apply(&mut self, method: Method, recv: Value, args: Vec<Value>, span: Span) -> Eval<Value> {
         match method {
             Method::ArgsList => {
+                self.capability(&recv, Cap::Args, span)?;
                 let args = self.host.args.iter().map(Value::string).collect();
                 Ok(Value::list(args))
             }
             Method::StdoutPrintln => {
+                self.capability(&recv, Cap::Stdout, span)?;
                 let text = self.one(args, span)?;
                 let text = self.text(text, span)?;
                 match self.host.println(&text) {
@@ -737,11 +754,13 @@ impl Machine<'_, '_, '_> {
                 }
             }
             Method::FilesRead => {
+                self.capability(&recv, Cap::ReadFiles, span)?;
                 let path = self.one(args, span)?;
                 let path = self.text(path, span)?;
                 Ok(result(self.host.read(&path).map(Value::string)))
             }
             Method::FilesWalk => {
+                self.capability(&recv, Cap::ReadFiles, span)?;
                 let dir = self.one(args, span)?;
                 let dir = self.text(dir, span)?;
                 let files = self.host.walk(&dir);
@@ -750,12 +769,14 @@ impl Machine<'_, '_, '_> {
                 })))
             }
             Method::FilesWrite => {
+                self.capability(&recv, Cap::WriteFiles, span)?;
                 let (path, text) = self.two(args, span)?;
                 let path = self.text(path, span)?;
                 let text = self.text(text, span)?;
                 Ok(result(self.host.write(&path, &text).map(|()| Value::Unit)))
             }
             Method::CommandRun => {
+                self.capability(&recv, Cap::Command, span)?;
                 let (program, program_args) = self.two(args, span)?;
                 let program = self.text(program, span)?;
                 let mut strings = Vec::new();
@@ -907,5 +928,88 @@ fn counted(count: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{count} {noun}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{Grants, Setup};
+    use std::path::PathBuf;
+
+    fn expr(kind: K) -> ir::Expr {
+        ir::Expr {
+            kind,
+            span: Span::new(0, 0),
+        }
+    }
+
+    /// A program whose `main` takes `Stdout`, and whose body calls an
+    /// operation of the host on `recv`. The type checker accepts no such
+    /// program. This is the form that a defect of the checker would give.
+    fn calls_the_host_on(recv: K, method: Method) -> ir::Program {
+        let call = K::Method {
+            site: 0,
+            recv: Box::new(expr(recv)),
+            args: vec![expr(K::Str(Rc::new("secret.txt".to_string())))],
+        };
+        let body = ir::Block {
+            stmts: vec![ir::Stmt::Expr(expr(call))],
+            tail: Some(Box::new(expr(K::Ok(Box::new(expr(K::Unit)))))),
+        };
+        ir::Program {
+            functions: vec![ir::Function {
+                name: "main".to_string(),
+                slots: 1,
+                body,
+            }],
+            records: Vec::new(),
+            field_sites: Vec::new(),
+            method_sites: vec![method],
+            main: Some(ir::Main {
+                function: 0,
+                params: vec![ir::MainParam {
+                    name: "out".to_string(),
+                    cap: Cap::Stdout,
+                }],
+            }),
+        }
+    }
+
+    fn stop_message(program: &ir::Program) -> String {
+        let setup = Setup {
+            args: Vec::new(),
+            grants: Grants {
+                read: vec!["/".to_string()],
+                ..Grants::default()
+            },
+            cwd: PathBuf::from("/"),
+        };
+        let mut out = Vec::new();
+        let mut host = Host::new(setup, &mut out, false);
+        match run(program, &mut host, 2 * 1024 * 1024) {
+            Outcome::Stopped(Stop::Bug(bug)) => bug.message,
+            _ => "the program did not stop".to_string(),
+        }
+    }
+
+    /// An operation of the host acts only through the capability that the
+    /// runtime gave `main`, whatever the type checker let through.
+    #[test]
+    fn an_operation_of_the_host_needs_its_capability_at_run_time() {
+        // A value that is no capability.
+        let made_up = calls_the_host_on(K::Unit, Method::FilesRead);
+        assert!(
+            stop_message(&made_up).contains("an operation is used without its capability"),
+            "{}",
+            stop_message(&made_up)
+        );
+        // Another capability: `main` holds `Stdout` in slot 0.
+        let another = calls_the_host_on(K::Local(0), Method::FilesRead);
+        assert!(
+            stop_message(&another).contains("an operation is used without its capability"),
+            "{}",
+            stop_message(&another)
+        );
     }
 }

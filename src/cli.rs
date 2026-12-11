@@ -230,6 +230,7 @@ fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
         say(streams.err, &report);
         return STATUS_NOT_STARTED;
     }
+    let setup = only_what_main_takes(setup, main);
     let mut host = Host::new(setup, &mut *streams.out, streams.out_is_terminal);
     let outcome = eval::run(&program, &mut host, streams.stack_bytes);
     let flushed = host.finish();
@@ -254,6 +255,26 @@ fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
 
 /// The report for a `main` that asks for a capability that the command line
 /// does not grant (D-35). `None` when every capability is granted.
+/// Drops what the command line gives and `main` does not take. A grant for
+/// a capability that is not a parameter of `main` then allows nothing, even
+/// if a value of that capability came to exist in another way.
+fn only_what_main_takes(mut setup: Setup, main: &ir::Main) -> Setup {
+    let takes = |cap: Cap| main.params.iter().any(|param| param.cap == cap);
+    if !takes(Cap::Args) {
+        setup.args.clear();
+    }
+    if !takes(Cap::ReadFiles) {
+        setup.grants.read.clear();
+    }
+    if !takes(Cap::WriteFiles) {
+        setup.grants.write.clear();
+    }
+    if !takes(Cap::Command) {
+        setup.grants.exec.clear();
+    }
+    setup
+}
+
 fn missing_grants(main: &ir::Main, grants: &Grants, source: &Source) -> Option<String> {
     let missing: Vec<(String, &str, &str)> = main
         .params
@@ -1151,6 +1172,26 @@ fn main(out: Stdout): Result[Unit] {
         let (status, err) = worker.join().expect("the stack was not used up");
         assert_eq!(status, STATUS_STOPPED);
         assert!(err.contains("the calls are nested too deeply"), "{err}");
+    }
+
+    #[test]
+    fn a_grant_that_main_does_not_take_allows_nothing() {
+        let main = ir::Main {
+            function: 0,
+            params: vec![ir::MainParam {
+                name: "files".to_string(),
+                cap: Cap::ReadFiles,
+            }],
+        };
+        let mut given = setup(&["argument"]);
+        given.grants.read.push("input".to_string());
+        given.grants.write.push("output".to_string());
+        given.grants.exec.push("git".to_string());
+        let kept = only_what_main_takes(given, &main);
+        assert_eq!(kept.grants.read, ["input"]);
+        assert!(kept.grants.write.is_empty());
+        assert!(kept.grants.exec.is_empty());
+        assert!(kept.args.is_empty());
     }
 
     struct ClosedPipe;
