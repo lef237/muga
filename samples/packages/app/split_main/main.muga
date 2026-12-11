@@ -1,7 +1,0 @@
-package app::split_main
-
-import util::numbers
-
-fn main(): Int {
-  base().numbers::inc_twice()
-}

@@ -1,6 +1,0 @@
-fn main(): Int {
-  _ = "value = ".print()
-  _ = 10.print()
-  _ = " done".println()
-  10
-}

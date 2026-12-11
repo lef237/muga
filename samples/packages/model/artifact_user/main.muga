@@ -1,6 +1,0 @@
-package model::artifact_user
-
-pub record User {
-  name: String
-  age: Int
-}
