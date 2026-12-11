@@ -6,9 +6,18 @@ use crate::source::Span;
 /// How deeply string literals may nest through `${...}`.
 const MAX_INTERPOLATION_DEPTH: usize = 16;
 
+/// `U+FEFF`, which some editors write at the start of a file.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// How the report of a character that means nothing begins.
+const UNEXPECTED: &str = "unexpected character";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Int(i64),
+    /// `9223372036854775808`, one more than the largest `Int`. It is a
+    /// number only after a `-`, where the two write the smallest `Int`.
+    IntLimit,
     /// A literal such as `1.5`. `Float` is not implemented yet, so the token
     /// only exists to say so.
     Float,
@@ -84,6 +93,7 @@ impl TokenKind {
     pub fn describe(&self) -> String {
         let text = match self {
             TokenKind::Int(value) => return format!("the number `{value}`"),
+            TokenKind::IntLimit => return "a number".to_string(),
             TokenKind::Float => return "a number".to_string(),
             TokenKind::Str(_) => return "a string".to_string(),
             TokenKind::Lower(name) | TokenKind::Upper(name) => return format!("the name `{name}`"),
@@ -172,6 +182,17 @@ pub fn lex(text: &str, diagnostics: &mut Vec<Diagnostic>) -> Vec<Token> {
         depth: 0,
         diagnostics,
     };
+    if text.starts_with(BYTE_ORDER_MARK) {
+        lexer.pos = BYTE_ORDER_MARK.len_utf8();
+        lexer.diagnostics.push(
+            Diagnostic::new(
+                Code::UnexpectedCharacter,
+                Span::new(0, lexer.pos),
+                "this file starts with a byte order mark, which is not part of a Muga file",
+            )
+            .with_fix("save the file as UTF-8 without a byte order mark"),
+        );
+    }
     lexer.tokens(false).0
 }
 
@@ -379,11 +400,19 @@ impl Lexer<'_> {
                     "`{ch}` cannot be part of a name: names use ASCII letters, digits, and `_`"
                 ),
             );
+        } else if let Some(run) = self.diagnostics.last_mut()
+            && run.code == Code::UnexpectedCharacter
+            && run.span.end == span.start
+            && run.message.starts_with(UNEXPECTED)
+        {
+            // One report for a run of characters that mean nothing.
+            run.span.end = span.end;
+            run.message = format!("{UNEXPECTED}s");
         } else {
             self.report(
                 Code::UnexpectedCharacter,
                 span,
-                format!("unexpected character `{}`", ch.escape_default()),
+                format!("{UNEXPECTED} `{}`", ch.escape_default()),
             );
         }
     }
@@ -421,8 +450,10 @@ impl Lexer<'_> {
         if float {
             return TokenKind::Float;
         }
-        match self.text[start..self.pos].parse::<i64>() {
+        let written = &self.text[start..self.pos];
+        match written.parse::<i64>() {
             Ok(value) => TokenKind::Int(value),
+            Err(_) if written.parse::<u64>() == Ok(i64::MIN.unsigned_abs()) => TokenKind::IntLimit,
             Err(_) => {
                 self.report(
                     Code::InvalidNumber,
@@ -568,8 +599,15 @@ impl Lexer<'_> {
         self.depth -= 1;
         if !closed {
             // What follows a `${` that is never closed was read as code, so
-            // what was reported about it only repeats this problem.
-            self.diagnostics.truncate(reported_before);
+            // what was reported about it only repeats this problem. Nesting
+            // that is too deep is the exception: it is why the inner `${`
+            // was not read to its end.
+            let inner = self.diagnostics.split_off(reported_before);
+            if let Some(too_deep) = inner.into_iter().find(|d| d.code == Code::TooDeep) {
+                self.diagnostics.push(too_deep);
+                self.skip_line();
+                return None;
+            }
             self.diagnostics.push(
                 Diagnostic::new(
                     Code::UnterminatedString,
@@ -616,6 +654,58 @@ mod tests {
         let mut diagnostics = Vec::new();
         lex(text, &mut diagnostics);
         diagnostics.iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn a_run_of_characters_that_mean_nothing_is_one_report() {
+        let mut diagnostics = Vec::new();
+        lex("let x = 1 @@@@ 2 # 3\n", &mut diagnostics);
+        let reports: Vec<(&str, Span)> = diagnostics
+            .iter()
+            .map(|d| (d.message.as_str(), d.span))
+            .collect();
+        assert_eq!(
+            reports,
+            [
+                ("unexpected characters", Span::new(10, 14)),
+                ("unexpected character `#`", Span::new(17, 18)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_reported_once_and_the_rest_is_read() {
+        let mut diagnostics = Vec::new();
+        let tokens = lex("\u{feff}let x = 1\n", &mut diagnostics);
+        assert_eq!(tokens.len(), 5);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic, found {diagnostics:#?}");
+        };
+        assert!(diagnostic.message.contains("byte order mark"));
+        assert!(diagnostic.fix.is_some());
+    }
+
+    #[test]
+    fn strings_nested_too_deeply_are_reported_as_that() {
+        // Each level opens a string inside `${`.
+        let mut text = String::from("x");
+        for _ in 0..(MAX_INTERPOLATION_DEPTH + 1) {
+            text = format!("\"${{{text}}}\"");
+        }
+        assert_eq!(codes(&text), vec![Code::TooDeep]);
+    }
+
+    #[test]
+    fn the_number_after_the_largest_int_is_its_own_token() {
+        assert_eq!(
+            kinds("9223372036854775807 9223372036854775808"),
+            vec![
+                TokenKind::Int(i64::MAX),
+                TokenKind::IntLimit,
+                TokenKind::Eof
+            ]
+        );
+        assert_eq!(codes("9223372036854775809"), vec![Code::InvalidNumber]);
     }
 
     fn lower(name: &str) -> TokenKind {

@@ -171,6 +171,15 @@ impl<'t> Parser<'t, '_> {
         .with_fix("move part of it into a variable or a function")
     }
 
+    fn too_long(&self) -> Diagnostic {
+        Diagnostic::new(
+            Code::TooDeep,
+            self.peek().span,
+            format!("this expression joins more than {MAX_CHAIN} parts"),
+        )
+        .with_fix("split it into several statements")
+    }
+
     /// Runs `parse` where line breaks end nothing.
     fn wrapped<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
         let saved = (self.wrapped, self.no_record);
@@ -889,7 +898,9 @@ impl<'t> Parser<'t, '_> {
                 target.span,
                 "an element cannot be assigned: a value never changes in place",
             )
-            .with_fix("build a new list in a loop, and assign it to a `let mut` variable"),
+            .with_fix(
+                "for a map, write `entries = entries.set(key, value)`; for a list, build a new list in a loop",
+            ),
             _ => Diagnostic::new(
                 Code::NotAssignable,
                 target.span,
@@ -924,7 +935,7 @@ impl<'t> Parser<'t, '_> {
             self.bump();
             links += 1;
             if links > MAX_CHAIN {
-                return Err(self.too_deep());
+                return Err(self.too_long());
             }
             let right = self.binary(precedence + 1)?;
             if precedence == COMPARISON
@@ -955,6 +966,15 @@ impl<'t> Parser<'t, '_> {
             _ => return self.postfix(),
         };
         self.bump();
+        // The smallest `Int` has no positive counterpart, so it is read
+        // together with its sign.
+        if op == UnaryOp::Neg && self.at(&TokenKind::IntLimit) {
+            let number = self.bump();
+            return Ok(Expr {
+                kind: ExprKind::Int(i64::MIN),
+                span: token.span.to(number.span),
+            });
+        }
         self.enter()?;
         let operand = self.unary();
         self.leave();
@@ -1003,7 +1023,7 @@ impl<'t> Parser<'t, '_> {
             };
             links += 1;
             if links > MAX_CHAIN {
-                return Err(self.too_deep());
+                return Err(self.too_long());
             }
         }
         Ok(expr)
@@ -1028,6 +1048,14 @@ impl<'t> Parser<'t, '_> {
         };
         self.bump();
         if self.at(&TokenKind::LParen) && !self.breaks_line() {
+            if name.name == "with"
+                && matches!(self.peek_at(1).kind, TokenKind::Lower(_))
+                && self.peek_at(2).kind == TokenKind::Colon
+            {
+                return Err(self
+                    .not_yet(name.span, "`with`")
+                    .with_fix("write a new record with every field"));
+            }
             let args = self.args()?;
             let span = recv.span.to(self.prev_span());
             return Ok(Expr {
@@ -1071,9 +1099,22 @@ impl<'t> Parser<'t, '_> {
     /// `(a, b, ...)`
     fn args(&mut self) -> Parse<Vec<Expr>> {
         self.bump();
-        let args = self.wrapped(|p| p.list(&TokenKind::RParen, Self::expr))?;
+        let args = self.wrapped(|p| p.list(&TokenKind::RParen, Self::argument))?;
         self.expect(&TokenKind::RParen, "`,` or `)`")?;
         Ok(args)
+    }
+
+    fn argument(&mut self) -> Parse<Expr> {
+        let name = self.peek();
+        if matches!(name.kind, TokenKind::Lower(_)) && self.peek_at(1).kind == TokenKind::Colon {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                name.span.to(self.peek_at(1).span),
+                "an argument is not written with a name",
+            )
+            .with_fix("pass the values in the order of the parameters"));
+        }
+        self.expr()
     }
 
     fn primary(&mut self) -> Parse<Expr> {
@@ -1081,6 +1122,13 @@ impl<'t> Parser<'t, '_> {
         let span = token.span;
         let kind = match &token.kind {
             TokenKind::Int(value) => ExprKind::Int(*value),
+            TokenKind::IntLimit => {
+                return Err(Diagnostic::new(
+                    Code::InvalidNumber,
+                    span,
+                    "this number is too large for an `Int`, which holds 64 bits",
+                ));
+            }
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::Unit => ExprKind::Unit,
@@ -1478,6 +1526,12 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn if_expr(&mut self) -> Parse<Expr> {
+        self.if_branch(1)
+    }
+
+    /// An `if`. `branch` counts it among the `else if` branches of one
+    /// chain, which is as long as its author wrote it and not nested.
+    fn if_branch(&mut self, branch: usize) -> Parse<Expr> {
         let start = self.bump().span;
         if self.at(&TokenKind::Let) {
             return Err(
@@ -1504,10 +1558,16 @@ impl<'t> Parser<'t, '_> {
             }
             self.bump();
             if self.at(&TokenKind::If) {
-                self.enter()?;
-                let nested = self.if_expr();
-                self.leave();
-                otherwise = Some(Else::If(Box::new(nested?)));
+                if branch >= MAX_CHAIN {
+                    return Err(Diagnostic::new(
+                        Code::TooDeep,
+                        self.peek().span,
+                        format!("this `if` has more than {MAX_CHAIN} branches"),
+                    )
+                    .with_fix("move some of the branches into a function"));
+                }
+                let nested = self.if_branch(branch + 1)?;
+                otherwise = Some(Else::If(Box::new(nested)));
             } else {
                 otherwise = Some(Else::Block(self.block()?));
             }
@@ -1673,6 +1733,69 @@ mod tests {
 
     fn codes(text: &str) -> Vec<Code> {
         parse_text(text).1.iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn the_smallest_int_is_written_with_its_sign() {
+        let stmts = body_of("fn f(): Int {\n  -9223372036854775808\n}\n");
+        assert!(
+            matches!(
+                stmts.as_slice(),
+                [Stmt::Expr(Expr {
+                    kind: ExprKind::Int(i64::MIN),
+                    ..
+                })]
+            ),
+            "the body is not the smallest `Int`"
+        );
+        assert_eq!(
+            codes("fn f(): Int {\n  9223372036854775808\n}\n"),
+            vec![Code::InvalidNumber]
+        );
+    }
+
+    #[test]
+    fn a_long_chain_is_too_long_and_not_too_deep() {
+        let sum = vec!["1"; MAX_CHAIN + 2].join(" + ");
+        let (_, diagnostics) = parse_text(&format!("fn f(): Int {{\n  {sum}\n}}\n"));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic, found {diagnostics:#?}");
+        };
+        assert!(diagnostic.message.contains("joins more than 250 parts"));
+
+        let branches = |count: usize| {
+            let mut text = String::from("fn f(n: Int): Int {\n  if n == 0 {\n    0\n  }");
+            for branch in 1..count {
+                text.push_str(&format!(" else if n == {branch} {{\n    {branch}\n  }}"));
+            }
+            text.push_str(" else {\n    -1\n  }\n}\n");
+            text
+        };
+        assert_eq!(codes(&branches(MAX_CHAIN)), Vec::new());
+        let (_, diagnostics) = parse_text(&branches(MAX_CHAIN + 1));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic, found {diagnostics:#?}");
+        };
+        assert!(diagnostic.message.contains("more than 250 branches"));
+    }
+
+    #[test]
+    fn an_argument_with_a_name_is_answered() {
+        let (_, named) = parse_text("fn f(): Int {\n  g(count: 1)\n}\n");
+        assert!(
+            matches!(named.as_slice(), [d] if d.message.contains("not written with a name")),
+            "{named:#?}"
+        );
+        let (_, with) = parse_text("fn f(u: User): User {\n  u.with(age: 31)\n}\n");
+        assert!(
+            matches!(with.as_slice(), [d] if d.code == Code::NotSupportedYet && d.message.contains("`with`")),
+            "{with:#?}"
+        );
+        let (_, element) = parse_text("fn f(): Unit {\n  m[\"a\"] = 1\n}\n");
+        assert!(
+            matches!(element.as_slice(), [d] if d.fix.as_deref().is_some_and(|fix| fix.contains(".set(key, value)"))),
+            "{element:#?}"
+        );
     }
 
     fn body_of(text: &str) -> Vec<Stmt> {

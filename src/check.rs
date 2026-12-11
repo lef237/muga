@@ -1114,9 +1114,15 @@ impl Checker<'_> {
             {
                 diagnostic.with_fix(update.fix.clone())
             }
-            (Type::Result(_), _) => {
+            (Type::Result(ok), _) => {
                 let text = self.snippet(span);
-                diagnostic.with_fix(format!("add `?` to pass a failure on: `{text}?`"))
+                if self.resolve(ok) == Type::Unit {
+                    diagnostic.with_fix(format!("add `?` to pass a failure on: `{text}?`"))
+                } else {
+                    diagnostic.with_fix(format!(
+                        "use its value, and pass a failure on with `?`, as in `let value = {text}?`"
+                    ))
+                }
             }
             _ => diagnostic.with_fix("bind it with `let`, or remove the expression"),
         };
@@ -1132,9 +1138,17 @@ impl Checker<'_> {
             && let Some(slot) = self.find(variable)
         {
             let text = self.snippet(expr.span);
+            let local = &self.context().locals[slot];
+            let fix = match local.kind {
+                LocalKind::Let | LocalKind::LetMut => format!("write `{variable} = {text}`"),
+                // These cannot be reassigned.
+                _ => format!(
+                    "`{variable}` does not change: the call gives a new value, so bind it, as in `let updated = {text}`"
+                ),
+            };
             update = Some(Update {
-                variable_type: self.context().locals[slot].ty.clone(),
-                fix: format!("write `{variable} = {text}`"),
+                variable_type: local.ty.clone(),
+                fix,
             });
         }
         if !self.check_discard(ty, expr.span, &update) {
@@ -1795,6 +1809,8 @@ impl Checker<'_> {
     fn interpolated(&self, expr: &ast::Expr) -> String {
         let text = self.snippet(expr.span);
         match &expr.kind {
+            // A long literal is shown as `...`, which has no quotes to drop.
+            ast::ExprKind::Str(_) if text == "..." => text,
             ast::ExprKind::Str(_) if text.len() >= 2 => text[1..text.len() - 1].to_string(),
             _ => format!("${{{text}}}"),
         }
@@ -2214,7 +2230,16 @@ impl Checker<'_> {
                     args.join(", ")
                 ))
             }
-            _ => diagnostic.with_fix(format!("write `.{similar}(...)`")),
+            _ => {
+                let takes = match takes {
+                    0 => "no arguments".to_string(),
+                    1 => "one argument".to_string(),
+                    n => format!("{n} arguments"),
+                };
+                diagnostic.with_fix(format!(
+                    "the closest method is `{similar}`, which takes {takes}"
+                ))
+            }
         }
     }
 
@@ -2463,7 +2488,10 @@ impl Checker<'_> {
         let (else_ir, else_ty) = match otherwise {
             ast::Else::Block(block) => self.block(block, hint),
             ast::Else::If(nested) => {
+                // An `else if` continues the chain. It is not nested in it.
+                self.depth = self.depth.saturating_sub(1);
                 let (nested, ty) = self.expr(nested, hint);
+                self.depth += 1;
                 let block = ir::Block {
                     stmts: Vec::new(),
                     tail: Some(Box::new(nested)),
@@ -2815,7 +2843,49 @@ fn work(): Result[Unit] {
             &diagnose(text),
             Code::DiscardedValue,
             "`Result[Int]` is not used",
-            "`load(\"a\")?`",
+            "as in `let value = load(\"a\")?`",
+        );
+
+        // With `?` alone, nothing would be left to report.
+        let nothing_inside = text.replace("Result[Int]", "Result[Unit]");
+        expect_one(
+            &diagnose(&nothing_inside),
+            Code::DiscardedValue,
+            "`Result[Unit]` is not used",
+            "add `?` to pass a failure on: `load(\"a\")?`",
+        );
+    }
+
+    /// Following the fix of a diagnostic must not lead to another error.
+    #[test]
+    fn a_fix_can_be_followed() {
+        // A parameter cannot be reassigned.
+        let parameter = diagnose_body("  items.push(2)");
+        expect_one(
+            &parameter,
+            Code::DiscardedValue,
+            "`List[Int]` is not used",
+            "as in `let updated = items.push(2)`",
+        );
+
+        // `words` takes no argument, so the call cannot be rewritten as it is.
+        let split = diagnose_body("  out.println(\"${name.split(\",\").len()}\")");
+        expect_one(
+            &split,
+            Code::UnknownMember,
+            "`String` has no method `split`",
+            "the closest method is `words`, which takes no arguments",
+        );
+
+        // A literal that is too long to repeat keeps its place in the fix.
+        let long = diagnose_body(
+            "  out.println(\"a literal that is much longer than sixty characters, all in all, \" + name)",
+        );
+        expect_one(
+            &long,
+            Code::StringPlus,
+            "does not join strings",
+            "write `\"...${name}\"`",
         );
     }
 
