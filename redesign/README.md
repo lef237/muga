@@ -22,6 +22,11 @@ Read these documents in order:
    from those decisions, including the open questions.
 4. [PLAN.md](./PLAN.md): the work order and the resume cursor that names the
    next task.
+5. [DEFAULTS.md](./DEFAULTS.md): a proposed default for every question that
+   is still open, and a list of the defaults that became decisions.
+6. [tasks/README.md](./tasks/README.md): the v1 task suite, the standard
+   library operations it uses, and what writing the reference solutions
+   showed.
 
 ## Rules For Continuing The Work
 
@@ -32,8 +37,10 @@ Read these documents in order:
   maintainer approval. Record an approved change as a new entry that
   supersedes the old one instead of rewriting the old entry.
 - When the specification needs a choice that DECISIONS.md does not cover, add
-  it to the open questions in SPEC.md and ask the maintainer:
-  - Ask one question at a time.
+  it to the open questions in SPEC.md, and propose a default for it in
+  DEFAULTS.md. The maintainer reviews the defaults in batches (D-28). A
+  default is not settled until the maintainer accepts it. For a question
+  with a real trade-off:
   - Offer two to four concrete options with short examples.
   - Recommend one option and give the reason.
   - For keyword and syntax choices, show how people coming from other

@@ -4,7 +4,11 @@ Status: settled. The maintainer made each decision one question at a time.
 Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
-Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23.
+Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
+to D-40 on 2026-12-11.
+
+D-36 to D-40 record defaults that the maintainer accepted as one batch
+(D-28). Each of them covers several open questions.
 
 ## D-01: Safety Is The Top Priority
 
@@ -432,3 +436,377 @@ who raised no objections.
 - The top level holds only immutable constants. Only the runtime and tests
   can create capabilities (D-01).
 - Comments use `//` only (D-08).
+
+## D-26: `--exec` Grants Full Trust In The Named Program
+
+Settles the main part of O-25.
+
+- **Decision:**
+  - The untrusted party is the Muga program: it was written by an AI agent,
+    and it may be wrong or compromised. The person who runs it and chooses the
+    grants is trusted. So is every program named in an `--exec` grant.
+  - `--exec git` lets the Muga program run `git` with any arguments. v1 does
+    not narrow a `Command` grant by arguments.
+  - Promise 3 covers what the Muga program does directly. It does not cover
+    what a granted program does on its behalf. `--exec curl` therefore grants
+    network access and every file that `curl` can reach.
+- **Alternatives:**
+  - Narrowing by argument prefix, such as `--exec "git log"`: many programs
+    can still be steered through later arguments, configuration files, or
+    the environment. The narrowed grant would look safer than it is, and the
+    matching rules need their own specification.
+  - Sandboxing the child process: depends on the operating system, and is out
+    of reach with the standard library alone (no external crates).
+  - No `Command` capability in v1: the task suite needs it, and D-05 routes
+    HTTP through it.
+- **Why:** The smallest rule that is still honest. A reviewer who sees
+  `Command` in a signature, or `--exec` on a command line, knows it is the
+  widest grant there is.
+- **Consequence:** The guide and the missing-grant message say that `--exec`
+  is the widest grant. D-05 stands, with this meaning. The remaining parts of
+  O-25 (the child's environment and how a program name is resolved) are
+  proposed in [DEFAULTS.md](./DEFAULTS.md).
+
+## D-27: The Evaluation Protocol Is Small
+
+Settles the main part of O-26. Refines D-24.
+
+- **Decision:**
+  - One model runs the task suite.
+  - Each task gets three trials.
+  - In a trial, the agent receives only the guide and the task statement. It
+    may check and run its program and fix it up to three times.
+  - v1 passes when at least nine of the ten tasks are solved.
+  - Promise 3 is tested separately. A few end-to-end tests run programs that
+    try to exceed their grants, and every attempt must be stopped.
+- **Alternatives:**
+  - Several models and more trials: stronger evidence, but slower and more
+    costly to repeat after every fix.
+  - Tasks held out from tuning: a ten-task suite is too small to split.
+  - Requiring all ten tasks: one unstable task would block the release.
+- **Why:** Enough to tell whether the language and the guide work, and cheap
+  enough to rerun after each change.
+- **Consequence:** The details that remain (which model, and how three trials
+  count as "solved") are proposed in [DEFAULTS.md](./DEFAULTS.md).
+
+## D-28: Build A Three-Task Slice First, And Settle Open Questions In Batches
+
+Changes the work order in PLAN.md and one rule in README.md.
+
+- **Decision:**
+  - Tasks 1, 2, and 5 are written and sketched first. The implementation runs
+    these three end to end before the other seven tasks are written.
+  - Open questions are settled in batches. The agent proposes a default for
+    every open question in [DEFAULTS.md](./DEFAULTS.md), and the maintainer
+    changes the ones they disagree with. This replaces "ask one question at a
+    time" in README.md. A question marked as needing thought still comes with
+    options and a recommendation.
+- **Alternatives:** The original order: write all ten tasks, settle every
+  open question one at a time, then implement. Under it the project did not
+  move between 2026-11-21 and 2026-12-11.
+- **Why:** The first 25 decisions took two days. What held the project back
+  was the number of pending decisions, not the size of the implementation.
+  Writing real programs answers most of the open questions.
+
+## D-29: Variants Are Unqualified, And A Failure Is `Err(error("..."))`
+
+Settles O-4. Supersedes the spellings `ok(...)` and `err("...")` in the
+examples of D-03 and D-12. Those decisions are otherwise unchanged.
+
+- **Decision:**
+  - `Option[T]` has the variants `Some(T)` and `None`. `Result[T]` has the
+    variants `Ok(T)` and `Err(Error)`.
+  - A variant is written the same way where it is built and where it is
+    matched. It is never qualified by its enum: `Circle(r)`, not
+    `Shape.Circle(r)`. This holds for built-in and user enums alike.
+  - `error("message")` creates an `Error`. A failure is written
+    `Err(error("message"))`.
+  - Variant names are unique within a module.
+- **Alternatives:**
+  - `ok(v)` and `err("message")` for building, with `Ok(v)` and `Err(e)` in
+    patterns: one variant would have two spellings.
+  - Qualified variants, as in `Result.Ok(v)` and `Shape.Circle(r)`: long, and
+    it needs calls on a type name (O-37).
+- **Why:** One spelling for each variant (D-08). Case alone tells a variant
+  from a binding in a pattern, which depends on enforcing the naming
+  convention (O-11).
+- **Misreadings:** Each of these is a compile error with a suggested fix:
+  `ok(x)`, `Ok(())`, `Err("text")`, `Shape.Circle(r)`, and
+  `Shape::Circle(r)`.
+
+```muga
+fn check_age(age: Int): Result[Int] {
+  if age < 0 {
+    return Err(error("age is negative"))
+  }
+  Ok(age)
+}
+```
+
+## D-30: `[]` And `{}` Are Empty Collections, And Local Types Come From The Body
+
+Settles O-2, O-23, and O-44. Refines the rule in D-25 that local variable
+types are inferred.
+
+- **Decision:**
+  - `[]` is the empty list and `{}` is the empty map. A map literal is
+    `{"a": 1, "b": 2}`.
+  - Map keys are `String` or `Int`. Iteration follows insertion order.
+  - A local's type is inferred from the whole function body. An empty
+    collection takes its element type from how the body uses it.
+  - Locals carry no type annotations.
+  - A type that the body never determines is an error.
+- **Alternatives:**
+  - Annotations on locals, as in `let mut xs: List[String] = []`: every `let`
+    would have two spellings.
+  - A typed constructor, as in `List[String]()`: a new form that no other
+    language uses.
+- **Why:** The type checker already unifies types for generic calls (D-06),
+  so inference across a function body adds little code.
+- **Misreadings:** Each of these is a compile error with a suggested fix:
+  `Map.new()`, `HashMap::new()`, `dict()`, `[:]`, and `let x: Int = 1`.
+
+```muga
+let mut counts = {}
+for name in names {
+  counts = counts.set(name, counts.get(name).or(0) + 1)
+}
+```
+
+## D-31: Updating An Unshared Value Happens In Place
+
+Settles O-28.
+
+- **Decision:**
+  - Updating a value that nothing else holds happens in place. This is a
+    required property of the implementation.
+  - In `x = x.f(args)` on a `let mut` variable, the evaluator evaluates the
+    arguments first and then moves the value out of `x`.
+  - Appending with `s = "${s}..."` works the same way.
+  - Values are reference counted. An update copies the value only when it is
+    shared.
+- **Alternatives:**
+  - No guarantee: a simpler evaluator, but every loop that builds a list, a
+    map, or a string would be quadratic.
+  - Persistent data structures: an update never copies the whole value, but
+    the implementation is much larger.
+- **Why:** Reassigning an updated value is the only way to build a
+  collection (D-07), and all three slice tasks do it in loops. Evaluating the
+  arguments first matters, because the counting idiom reads the variable
+  twice: `counts = counts.set(name, counts.get(name).or(0) + 1)`.
+- **Consequence:** This is a guarantee about cost. It changes nothing a
+  program can observe: values still never alias (D-07). It is built on
+  `Rc::make_mut`, which is safe Rust (D-01).
+
+## D-32: Lowercase Names Share One Namespace, And Capitalized Names Another
+
+Settles O-30.
+
+- **Decision:**
+  - Lowercase names share one namespace in each scope: imported modules,
+    standard modules, functions, constants, parameters, and locals. The
+    no-shadowing rule (D-17) applies across all of them.
+    `let config = config.load(files)?` is an error when `config` is a module,
+    and the fix is another name.
+  - Types and variants share a second namespace.
+  - Fields and `self` functions belong to their type. One type cannot have a
+    field and a `self` function with the same name.
+  - `a.f(x)` has one reading. When `a` is a module, it calls the module's
+    function `f`. Otherwise it uses the field or the `self` function `f` of
+    the type of `a`.
+  - The only functions outside modules are `error`, `assert`, and
+    `assert_eq`, so that few names are reserved.
+- **Alternatives:** A separate namespace for modules.
+  `let config = config.load(files)?` would compile, and from then on `config`
+  would mean the value. One name would have two meanings, which D-17 rules
+  out.
+- **Why:** A name means one thing within its scope (D-17). The cost is one
+  error and one fix when an agent writes `let json = json.encode(rows)`.
+
+## D-33: `xs[i]` Is The Access That Stops The Program
+
+Settles O-31.
+
+- **Decision:**
+  - `xs[i]` returns the element at `i`, and stops the program when `i` is out
+    of range (D-10).
+  - `xs.get(i)` returns an `Option`.
+  - A map has only `m.get(key)`.
+  - Brackets after a name hold type arguments when they start with a type
+    name, and an index otherwise.
+- **Alternatives:**
+  - No index syntax: every access would handle an `Option`, which D-10
+    rejected as too heavy.
+  - A method for the stopping access, as in `xs.at(i)`: no bracket
+    ambiguity, but agents write `xs[i]` anyway.
+- **Why:** `xs[i]` is what people and agents write. The parser can tell an
+  index from type arguments because types are capitalized and values are not,
+  which depends on enforcing the naming convention (O-11).
+
+## D-34: No `?` Or `return` Inside An Anonymous Function
+
+Settles O-34.
+
+- **Decision:**
+  - `?` and `return` are compile errors inside an anonymous function. The
+    suggested fix is a `for` loop that builds the result.
+  - The guide says: use `map` and `filter` when a step cannot fail, and a
+    `for` loop otherwise.
+- **Alternatives:**
+  - They leave the anonymous function:
+    `paths.map(fn(p) { files.read(p)? })` would yield a list of results and
+    need one more function to combine them. People used to non-local returns
+    expect the opposite.
+  - They leave the enclosing named function: the evaluator would need a
+    non-local exit, which the implementation constraints avoid.
+- **Why:** Both readings exist in other languages, so either choice would be
+  misread silently by someone. Rejecting both makes every misreading a
+  compile error (D-17).
+
+```muga
+let mut texts = []
+for path in paths {
+  texts = texts.push(files.read(path)?)
+}
+```
+
+## D-35: `main` Requests Capabilities By Type
+
+Settles O-41. Supersedes the sample error in D-04, which printed
+`git: Command   --exec git`. D-04 is otherwise unchanged.
+
+- **Decision:**
+  - `main` requests capabilities by type, and each capability type appears
+    at most once.
+  - The missing-grant error prints each flag with a placeholder, such as
+    `--exec <program>`.
+  - An access outside a grant is an `Err` of kind `PermissionDenied`. Its
+    message names the flag that would allow the access.
+- **Alternatives:** `main` also states the path or the program it needs.
+  This needs new syntax.
+- **Why:** The parameters of `main` stay ordinary parameters. Which paths
+  and programs a program touches often depends on its arguments, so the
+  person running it supplies them with the grant flags (D-04).
+
+```text
+$ muga run tool.muga
+error: main in tool.muga requires these capabilities:
+  files:    ReadFiles   --read <path>
+  commands: Command     --exec <program>
+```
+
+## D-36: Syntax Details That The Slice Needs
+
+Settles O-3, O-6, O-11, O-16, O-32, O-33, O-42, O-43, and O-45.
+
+- **Decision:**
+  - The `Unit` value is written `unit` (O-3).
+  - `: Unit` is never omitted from a signature. `main` always returns
+    `Result[Unit]`, and each of its parameters has a capability type (O-6).
+  - The compiler enforces the naming convention: values, functions, and
+    modules in `snake_case`, and types and variants in `PascalCase` (O-11).
+  - A statement continues on the next line in three cases: brackets are
+    still open; the line ends with a binary operator, `=`, `=>`, or a comma;
+    or the next line starts with `.` (O-32).
+  - `return` is an expression that fits any type. `break` and `continue` do
+    too, if O-9 adds them (O-33).
+  - `if` may omit `else` when its block is `Unit`. `else if` chains exist
+    (O-42).
+  - `${...}` holds any expression, including one with a string literal
+    inside, as in `"${names.join(", ")}"`. A `$` that is not followed by `{`
+    is an ordinary character (O-45).
+  - Interpolation accepts `Int`, `Float`, `Bool`, and `String` only. Any
+    other type is an error that asks for an explicit conversion (O-16).
+  - Standard modules such as `json` are available without `import`.
+    `import json` is an error that says so (O-43).
+- **Why:**
+  - Most of these confirm a spelling that the draft's examples already used.
+  - Naming: D-29 and D-33 depend on it. Without enforcement, a misspelled
+    variant in a pattern becomes a binding that matches everything.
+  - `return`: task 02 needs `if cond { return Err(...) }`.
+  - `if` without `else`: all three slice tasks use it.
+
+## D-37: Numbers, Exit Statuses, Diagnostics, And Output Failures
+
+Settles O-8, O-13, O-17, and O-35.
+
+- **Decision:**
+  - Integer division truncates toward zero, and the remainder takes the sign
+    of the dividend. A `Float` prints in the shortest form that reads back as
+    the same value, always with a decimal point. `Float` division by zero
+    follows IEEE 754 and does not stop the program (O-17).
+  - The exit status is 0 for success, 1 when `main` returns an `Err`, 2 when
+    the program does not start (a compile error, a missing grant, or a bad
+    flag), and 3 when it stops on a bug. A program cannot choose its status.
+    Task 07 may reopen this (O-8).
+  - A diagnostic is text in English. It is laid out as
+    `error[E012]: message`, the location, the source line, and a `fix:` line
+    when a fix exists. Codes are numbered in order of creation (O-13).
+  - Writes to `Stdout` and `Stderr` return `Unit`. When the reader has closed
+    the pipe, the program ends quietly. Any other write failure ends the
+    program with a message and status 1 (O-35).
+- **Why:** The division rule matches most languages that agents know. The
+  four statuses let a caller tell a failed run from a program that never
+  started. Output calls without `?` keep the common case short, and
+  `tool | head` ends without an error message.
+
+## D-38: Paths And Child Processes
+
+Settles O-15 and the rest of O-25.
+
+- **Decision:**
+  - A relative path is resolved against the working directory.
+  - An access is allowed when the path lies under a granted path. The check
+    runs twice: on the path as written, with `.` and `..` resolved, and on
+    the path after symbolic links are resolved.
+  - `--read input` and `--read input/` mean the same.
+  - `WriteFiles` does not allow reading. Deleting, renaming, and creating
+    directories wait for task 06.
+  - `Env` has `env.get(name): Option[String]`, and `--env NAME` grants one
+    variable.
+  - A child process inherits the environment and the working directory. Its
+    standard input is empty.
+  - `--exec git` matches the program name as the code writes it. A bare name
+    is looked up on `PATH`. A name that contains `/` must equal the grant
+    exactly.
+- **Why:** Checking the path both ways stops `..` and symbolic links from
+  leaving a grant. A granted program is trusted in full (D-26), so it
+  receives the same environment as the person's own shell would give it.
+- **Consequence:** Another process can change the file system between the
+  check and the open. That race is outside the threat model of D-26, where
+  the untrusted party is the Muga program.
+
+## D-39: The Standard Library Is What The Tasks Use
+
+Settles O-40, and O-1 for the slice. Follows from D-24.
+
+- **Decision:**
+  - The standard library of the slice is the list in SPEC.md section 14. An
+    operation is added only when the reference solution of a task uses it.
+  - There are no regular expressions. "Pattern" in a task means a substring.
+    `*` in file names is added if task 06 needs it.
+  - A file that is not valid UTF-8 is an `Err`.
+  - Files are read whole, so user code never holds a resource handle.
+  - Arguments are parsed by hand from `args.list()`.
+- **Why:** A regular expression engine is large without external crates.
+  Reading files whole removes resource handles, and with them a whole class
+  of cleanup bugs, from user code.
+- **Consequence:** O-1 stays open for the operations that the other seven
+  tasks need.
+
+## D-40: One Review Gate, After The Slice Sketches
+
+Settles O-29.
+
+- **Decision:**
+  - The maintainer reviewed the findings from the three sketches and the
+    proposed defaults on 2026-12-11. That was the one gate at which evidence
+    from the sketches could supersede a settled decision.
+  - The gate superseded only spellings in examples (D-29 and D-35). D-01 to
+    D-25 are otherwise unchanged, and the "do not reopen" rule in README.md
+    applies as before.
+  - There is no blind writing trial before the legacy implementation is
+    replaced. Agents first write Muga programs when the slice runs (PLAN.md
+    step 5).
+- **Why:** The sketches needed no change to a settled decision. An agent
+  trial is cheaper and more telling once programs can run.
