@@ -67,6 +67,8 @@ pub enum Code {
     WrongOperation = 50,
     MissingValue = 51,
     JsonValue = 52,
+    /// The compiler found itself in a state that it has no answer for.
+    Internal = 53,
 }
 
 impl fmt::Display for Code {

@@ -1224,6 +1224,17 @@ impl Checker<'_> {
             self.expr_kind(expr, hint)
         };
         self.depth -= 1;
+        // The unknown type stands for a mistake that was reported, and it
+        // fits every other type so that the mistake is reported once. If
+        // nothing was reported, the checker itself is wrong, and the
+        // program must not run.
+        if ty == Type::Unknown && self.diagnostics.is_empty() {
+            self.error(
+                Code::Internal,
+                expr.span,
+                "muga could not check this expression; please report this",
+            );
+        }
         let expr = ir::Expr {
             kind,
             span: expr.span,
