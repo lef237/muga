@@ -1,0 +1,2933 @@
+//! Name resolution and type checking. The result is the typed IR.
+//!
+//! A local's type is inferred from the whole function body (D-30). An
+//! expression is checked in source order. When its meaning depends on a type
+//! that is not known yet, as in `x.name` where `x` comes out of a list that
+//! is still empty, the check waits in `pending` and is settled once the rest
+//! of the body has determined the type.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ast;
+use crate::builtins;
+use crate::diagnostic::{Code, Diagnostic};
+use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
+use crate::source::{Source, Span};
+use crate::types::{Cap, Type, Unifier};
+
+/// How deeply expressions may nest. The parser allows long chains, so this
+/// is checked again here.
+const MAX_DEPTH: usize = 500;
+
+/// Checks a module. Returns the program when the module has no errors.
+pub fn check(
+    module: &ast::Module,
+    source: &Source,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<ir::Program> {
+    let reported_before = diagnostics.len();
+    let mut checker = Checker {
+        source,
+        diagnostics,
+        records: Vec::new(),
+        record_ids: HashMap::new(),
+        functions: Vec::new(),
+        globals: HashMap::new(),
+        unifier: Unifier::default(),
+        vars: Vec::new(),
+        first_var: 0,
+        pending: Vec::new(),
+        field_sites: Vec::new(),
+        method_sites: Vec::new(),
+        contexts: Vec::new(),
+        depth: 0,
+        too_deep_reported: false,
+    };
+    for name in builtins::FUNCTIONS {
+        checker
+            .globals
+            .insert(name.to_string(), Global::Builtin(name));
+    }
+    for name in builtins::STANDARD_MODULES {
+        checker
+            .globals
+            .insert(name.to_string(), Global::Module(name));
+    }
+    checker.declare_records(module);
+    checker.declare_functions(module);
+    let main = checker.main();
+
+    let mut functions = Vec::new();
+    let declarations = module.items.iter().filter_map(|item| match item {
+        ast::Item::Fn(function) => Some(function),
+        ast::Item::Record(_) => None,
+    });
+    for (id, function) in declarations.enumerate() {
+        functions.push(checker.function(function, id));
+    }
+
+    if checker.diagnostics.len() > reported_before {
+        return None;
+    }
+    let field_sites: Option<Vec<usize>> = checker.field_sites.iter().copied().collect();
+    let method_sites: Option<Vec<Method>> = checker.method_sites.iter().copied().collect();
+    let (Some(field_sites), Some(method_sites)) = (field_sites, method_sites) else {
+        // Every member that stays unresolved has a diagnostic, so this is a
+        // defect in the checker. Say so instead of running the program.
+        checker.error(
+            Code::UndeterminedType,
+            Span::new(0, 0),
+            "muga could not work out a field or a method in this file; please report this",
+        );
+        return None;
+    };
+    Some(ir::Program {
+        functions,
+        field_sites,
+        method_sites,
+        main,
+    })
+}
+
+struct RecordInfo {
+    name: String,
+    span: Span,
+    fields: Vec<(String, Type)>,
+}
+
+struct FunctionInfo {
+    span: Span,
+    params: Vec<Type>,
+    ret: Type,
+}
+
+/// What a lowercase name means outside every function (D-32).
+#[derive(Clone, Copy)]
+enum Global {
+    Function(usize),
+    Builtin(&'static str),
+    Module(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalKind {
+    Let,
+    LetMut,
+    Param,
+    LoopVar,
+    LambdaParam,
+    /// A value that an anonymous function copied from the function around
+    /// it.
+    Capture,
+}
+
+struct Local {
+    name: String,
+    ty: Type,
+    span: Span,
+    kind: LocalKind,
+    used: bool,
+    reassigned: bool,
+}
+
+/// The state of one function body. An anonymous function has its own.
+struct Context {
+    /// Every local of the body. The index is the slot.
+    locals: Vec<Local>,
+    /// The slots that are visible, grouped by block.
+    scopes: Vec<Vec<usize>>,
+    /// The return type. `None` inside an anonymous function, where `?` and
+    /// `return` are errors (D-34).
+    ret: Option<Type>,
+    captures: Vec<ir::Capture>,
+}
+
+/// Where a type variable came from, for the message when nothing determines
+/// it.
+#[derive(Clone, PartialEq)]
+enum Origin {
+    EmptyList,
+    EmptyMap,
+    NoneValue,
+    ErrValue,
+    LambdaParam(String),
+    /// A type that depends on another undetermined type.
+    Inferred,
+}
+
+struct VarInfo {
+    span: Span,
+    origin: Origin,
+}
+
+/// A check that waits for a type.
+enum Pending {
+    Field {
+        recv: Type,
+        name: ast::Ident,
+        result: Type,
+        site: usize,
+    },
+    Method {
+        recv: Type,
+        name: ast::Ident,
+        args: Vec<(Type, Span)>,
+        result: Type,
+        site: usize,
+        span: Span,
+    },
+    Loop {
+        values: Type,
+        element: Type,
+        span: Span,
+    },
+    Compare {
+        ty: Type,
+        op: BinaryOp,
+        span: Span,
+    },
+    Interpolate {
+        ty: Type,
+        span: Span,
+    },
+    Discard {
+        ty: Type,
+        span: Span,
+        update: Option<Update>,
+    },
+    MapKey {
+        ty: Type,
+        span: Span,
+    },
+}
+
+/// A discarded `v.push(x)`: the fix `v = v.push(x)` applies when the call
+/// returns the type of `v`.
+struct Update {
+    variable_type: Type,
+    fix: String,
+}
+
+struct Checker<'a> {
+    source: &'a Source,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    records: Vec<RecordInfo>,
+    record_ids: HashMap<String, usize>,
+    functions: Vec<FunctionInfo>,
+    globals: HashMap<String, Global>,
+    unifier: Unifier,
+    /// One entry for each type variable of the unifier.
+    vars: Vec<VarInfo>,
+    /// The first type variable of the function being checked.
+    first_var: usize,
+    pending: Vec<Pending>,
+    field_sites: Vec<Option<usize>>,
+    method_sites: Vec<Option<Method>>,
+    contexts: Vec<Context>,
+    depth: usize,
+    too_deep_reported: bool,
+}
+
+impl Checker<'_> {
+    // ----- helpers -----
+
+    fn report(&mut self, diagnostic: Diagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
+        self.report(Diagnostic::new(code, span, message));
+    }
+
+    fn fresh(&mut self, span: Span, origin: Origin) -> Type {
+        self.vars.push(VarInfo { span, origin });
+        self.unifier.fresh()
+    }
+
+    fn resolve(&self, ty: &Type) -> Type {
+        self.unifier.resolve(ty)
+    }
+
+    fn line_of(&self, span: Span) -> usize {
+        self.source.position(span.start).0
+    }
+
+    /// The source text of a span, or `...` when it is too long to quote in
+    /// a fix.
+    fn snippet(&self, span: Span) -> String {
+        let text = self.source.slice(span);
+        if text.contains('\n') || text.chars().count() > 60 {
+            "...".to_string()
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// How a message names a type.
+    fn show(&self, ty: &Type) -> String {
+        match self.resolve(ty) {
+            Type::Int => "Int".to_string(),
+            Type::Bool => "Bool".to_string(),
+            Type::String => "String".to_string(),
+            Type::Unit => "Unit".to_string(),
+            Type::Error => "Error".to_string(),
+            Type::List(element) => format!("List[{}]", self.show(&element)),
+            Type::Map(key, value) => format!("Map[{}, {}]", self.show(&key), self.show(&value)),
+            Type::Option(value) => format!("Option[{}]", self.show(&value)),
+            Type::Result(value) => format!("Result[{}]", self.show(&value)),
+            Type::Entry(key, value) => {
+                format!("Entry[{}, {}]", self.show(&key), self.show(&value))
+            }
+            Type::Record(id) => self.records[id].name.clone(),
+            Type::Fn(params, ret) => {
+                let params: Vec<String> = params.iter().map(|param| self.show(param)).collect();
+                format!("fn({}): {}", params.join(", "), self.show(&ret))
+            }
+            Type::Cap(cap) => cap.name().to_string(),
+            Type::Var(_) | Type::Never | Type::Unknown => "_".to_string(),
+        }
+    }
+
+    fn context(&mut self) -> &mut Context {
+        // A function body is only checked while its context is on the
+        // stack, so the fallback never runs. It keeps this free of panics.
+        if self.contexts.is_empty() {
+            self.contexts.push(Context::new(None));
+        }
+        let last = self.contexts.len() - 1;
+        &mut self.contexts[last]
+    }
+
+    // ----- declarations -----
+
+    fn declare_records(&mut self, module: &ast::Module) {
+        let declarations: Vec<&ast::RecordDecl> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Record(record) => Some(record),
+                ast::Item::Fn(_) => None,
+            })
+            .collect();
+        for record in &declarations {
+            let name = &record.name;
+            if is_builtin_type_name(&name.name) {
+                self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "`{}` is a built-in name, and a record cannot take it",
+                        name.name
+                    ),
+                );
+            } else if let Some(&earlier) = self.record_ids.get(&name.name) {
+                let line = self.line_of(self.records[earlier].span);
+                self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "the record `{}` is already declared on line {line}",
+                        name.name
+                    ),
+                );
+            } else {
+                self.record_ids
+                    .insert(name.name.clone(), self.records.len());
+            }
+            // A duplicate still gets an entry, so that indexes line up with
+            // the declarations.
+            self.records.push(RecordInfo {
+                name: name.name.clone(),
+                span: name.span,
+                fields: Vec::new(),
+            });
+        }
+        for (id, record) in declarations.iter().enumerate() {
+            let mut fields: Vec<(String, Type)> = Vec::new();
+            for field in &record.fields {
+                if fields.iter().any(|(name, _)| name == &field.name.name) {
+                    self.error(
+                        Code::Duplicate,
+                        field.name.span,
+                        format!(
+                            "the record `{}` already has a field `{}`",
+                            record.name.name, field.name.name
+                        ),
+                    );
+                    continue;
+                }
+                let ty = self.type_expr(&field.ty);
+                fields.push((field.name.name.clone(), ty));
+            }
+            self.records[id].fields = fields;
+        }
+        for (id, record) in declarations.iter().enumerate() {
+            for (field, (_, ty)) in record.fields.iter().zip(self.records[id].fields.clone()) {
+                if self.type_reaches(&ty, id, &mut vec![false; self.records.len()]) {
+                    self.error(
+                        Code::RecursiveRecord,
+                        field.name.span,
+                        format!(
+                            "the record `{}` contains itself through the field `{}`, which this version of muga does not support yet",
+                            record.name.name, field.name.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Whether a value of type `ty` can hold a value of the record `target`.
+    fn type_reaches(&self, ty: &Type, target: usize, seen: &mut Vec<bool>) -> bool {
+        match ty {
+            Type::Record(id) if *id == target => true,
+            Type::Record(id) => {
+                if std::mem::replace(&mut seen[*id], true) {
+                    return false;
+                }
+                let fields = &self.records[*id].fields;
+                fields
+                    .iter()
+                    .any(|(_, field)| self.type_reaches(field, target, seen))
+            }
+            Type::List(a) | Type::Option(a) | Type::Result(a) => self.type_reaches(a, target, seen),
+            Type::Map(a, b) | Type::Entry(a, b) => {
+                self.type_reaches(a, target, seen) || self.type_reaches(b, target, seen)
+            }
+            Type::Fn(params, ret) => {
+                params
+                    .iter()
+                    .any(|param| self.type_reaches(param, target, seen))
+                    || self.type_reaches(ret, target, seen)
+            }
+            _ => false,
+        }
+    }
+
+    fn declare_functions(&mut self, module: &ast::Module) {
+        for item in &module.items {
+            let ast::Item::Fn(function) = item else {
+                continue;
+            };
+            let name = &function.name;
+            match self.globals.get(&name.name).copied() {
+                Some(Global::Function(earlier)) => {
+                    let line = self.line_of(self.functions[earlier].span);
+                    self.error(
+                        Code::Duplicate,
+                        name.span,
+                        format!(
+                            "the function `{}` is already declared on line {line}",
+                            name.name
+                        ),
+                    );
+                }
+                Some(Global::Builtin(_)) => self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "`{}` is a built-in function, and a function cannot take its name",
+                        name.name
+                    ),
+                ),
+                Some(Global::Module(_)) => self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "`{}` is a standard module, and a function cannot take its name",
+                        name.name
+                    ),
+                ),
+                None => {
+                    self.globals
+                        .insert(name.name.clone(), Global::Function(self.functions.len()));
+                }
+            }
+            let params = function
+                .params
+                .iter()
+                .map(|param| self.type_expr(&param.ty))
+                .collect();
+            let ret = self.type_expr(&function.ret);
+            self.functions.push(FunctionInfo {
+                span: name.span,
+                params,
+                ret,
+            });
+        }
+    }
+
+    /// Checks the signature of `main` (D-35, D-36).
+    fn main(&mut self) -> Option<ir::Main> {
+        let Some(Global::Function(id)) = self.globals.get("main").copied() else {
+            return None;
+        };
+        let span = self.functions[id].span;
+        let mut params = Vec::new();
+        for (index, ty) in self.functions[id].params.clone().iter().enumerate() {
+            match ty {
+                Type::Cap(cap) if params.contains(cap) => self.error(
+                    Code::MainSignature,
+                    span,
+                    format!("`main` takes `{}` more than once", cap.name()),
+                ),
+                Type::Cap(cap) => params.push(*cap),
+                Type::Unknown => {}
+                other => {
+                    let shown = self.show(other);
+                    self.report(
+                        Diagnostic::new(
+                            Code::MainSignature,
+                            span,
+                            format!(
+                                "parameter {} of `main` has the type `{shown}`, which is not a capability",
+                                index + 1
+                            ),
+                        )
+                        .with_fix("`main` takes capabilities only, such as `args: Args` and `out: Stdout`; read the program's arguments from `args.list()`"),
+                    );
+                }
+            }
+        }
+        let ret = self.functions[id].ret.clone();
+        if !matches!(&ret, Type::Result(ok) if **ok == Type::Unit) && ret != Type::Unknown {
+            let shown = self.show(&ret);
+            self.report(
+                Diagnostic::new(
+                    Code::MainSignature,
+                    span,
+                    format!("`main` returns `{shown}`, but it always returns `Result[Unit]`"),
+                )
+                .with_fix("write `): Result[Unit]`, and end `main` with `Ok(unit)`"),
+            );
+        }
+        Some(ir::Main {
+            function: id,
+            params,
+        })
+    }
+
+    /// The type that a type expression names.
+    fn type_expr(&mut self, expr: &ast::TypeExpr) -> Type {
+        let name = expr.name.name.as_str();
+        let args: Vec<Type> = expr.args.iter().map(|arg| self.type_expr(arg)).collect();
+        let arity = match name {
+            "Int" | "Bool" | "String" | "Unit" | "Error" => 0,
+            "List" | "Option" | "Result" => 1,
+            "Map" => 2,
+            _ => {
+                if let Some(cap) = Cap::ALL.into_iter().find(|cap| cap.name() == name) {
+                    return self.type_without_args(expr, Type::Cap(cap));
+                }
+                if let Some(&id) = self.record_ids.get(name) {
+                    return self.type_without_args(expr, Type::Record(id));
+                }
+                self.unknown_type(expr);
+                return Type::Unknown;
+            }
+        };
+        if args.len() != arity {
+            let diagnostic = if name == "Result" && args.len() == 2 {
+                Diagnostic::new(
+                    Code::UnknownType,
+                    expr.span,
+                    "`Result` takes one type: a failure is always an `Error`",
+                )
+                .with_fix(format!(
+                    "write `Result[{}]`",
+                    self.snippet(expr.args[0].span)
+                ))
+            } else {
+                let expected = match arity {
+                    0 => "no type arguments".to_string(),
+                    1 => "one type argument".to_string(),
+                    n => format!("{n} type arguments"),
+                };
+                Diagnostic::new(
+                    Code::UnknownType,
+                    expr.span,
+                    format!("`{name}` takes {expected}, found {}", args.len()),
+                )
+            };
+            self.report(diagnostic);
+            return Type::Unknown;
+        }
+        let mut args = args.into_iter();
+        let mut next = || args.next().unwrap_or(Type::Unknown);
+        match name {
+            "Int" => Type::Int,
+            "Bool" => Type::Bool,
+            "String" => Type::String,
+            "Unit" => Type::Unit,
+            "Error" => Type::Error,
+            "List" => Type::list(next()),
+            "Option" => Type::option(next()),
+            "Result" => Type::result(next()),
+            _ => {
+                let key = next();
+                if !self.map_key_is_valid(&key, expr.args[0].span) {
+                    return Type::Unknown;
+                }
+                Type::map(key, next())
+            }
+        }
+    }
+
+    fn type_without_args(&mut self, expr: &ast::TypeExpr, ty: Type) -> Type {
+        if expr.args.is_empty() {
+            return ty;
+        }
+        self.error(
+            Code::UnknownType,
+            expr.span,
+            format!("`{}` takes no type arguments", expr.name.name),
+        );
+        Type::Unknown
+    }
+
+    fn unknown_type(&mut self, expr: &ast::TypeExpr) {
+        let name = expr.name.name.as_str();
+        if builtins::TYPES_NOT_SUPPORTED_YET.contains(&name) {
+            self.error(
+                Code::NotSupportedYet,
+                expr.name.span,
+                format!("this version of muga does not support `{name}` yet"),
+            );
+            return;
+        }
+        let known = match name {
+            "Vec" | "Array" | "ArrayList" | "Slice" => Some("List"),
+            "HashMap" | "BTreeMap" | "Dict" | "Dictionary" | "Object" => Some("Map"),
+            "Str" | "Text" | "Char" => Some("String"),
+            "Integer" | "Number" | "I64" | "I32" | "Long" => Some("Int"),
+            "Boolean" => Some("Bool"),
+            "Void" | "Nil" | "Null" | "None" => Some("Unit"),
+            "Maybe" | "Optional" => Some("Option"),
+            _ => None,
+        };
+        let diagnostic = Diagnostic::new(
+            Code::UnknownType,
+            expr.name.span,
+            format!("`{name}` is not a type"),
+        );
+        self.report(match known {
+            Some(known) => diagnostic.with_fix(format!("write `{known}`")),
+            None => diagnostic,
+        });
+    }
+
+    // ----- functions -----
+
+    fn function(&mut self, function: &ast::FnDecl, id: usize) -> ir::Function {
+        let params = self.functions[id].params.clone();
+        let ret = self.functions[id].ret.clone();
+        self.first_var = self.unifier.count();
+        self.pending.clear();
+        self.contexts.clear();
+        self.depth = 0;
+        self.contexts.push(Context::new(Some(ret.clone())));
+        for (param, ty) in function.params.iter().zip(params) {
+            self.declare(&param.name, ty, LocalKind::Param);
+        }
+        let (body, ty) = self.block(&function.body, Some(&ret));
+        self.function_value(&function.body, &ty, &ret);
+        self.settle_pending();
+        self.report_undetermined();
+        let context = self.contexts.pop().unwrap_or_else(|| Context::new(None));
+        self.report_unused(&context);
+        ir::Function {
+            name: function.name.name.clone(),
+            slots: context.locals.len(),
+            body,
+        }
+    }
+
+    /// Checks that the value of a function body is the return type.
+    fn function_value(&mut self, body: &ast::Block, ty: &Type, ret: &Type) {
+        let returns_unit_result =
+            matches!(self.unifier.zonk(ret), Type::Result(ok) if *ok == Type::Unit);
+        let tail = match body.stmts.last() {
+            Some(ast::Stmt::Expr(tail)) => Some(tail),
+            _ => None,
+        };
+        // A body that ends with a `Unit` value, where `Ok(unit)` belongs,
+        // gets the same answer as a body that ends without a value.
+        let ends_without_value = tail.is_none() || self.resolve(ty) == Type::Unit;
+        if let Some(tail) = tail
+            && !(ends_without_value && returns_unit_result)
+        {
+            self.require(ty, ret, tail.span);
+            return;
+        }
+        if self.unifier.unify(ty, ret) {
+            return;
+        }
+        let close = Span::new(body.span.end.saturating_sub(1), body.span.end);
+        let shown = self.show(ret);
+        let diagnostic = Diagnostic::new(
+            Code::TypeMismatch,
+            close,
+            format!(
+                "the function returns `{shown}`, but its body ends without a value of that type"
+            ),
+        );
+        self.report(if returns_unit_result {
+            diagnostic.with_fix("add `Ok(unit)` as the last line of the function")
+        } else {
+            diagnostic.with_fix(format!("end the function with a value of type `{shown}`"))
+        });
+    }
+
+    fn report_unused(&mut self, context: &Context) {
+        for local in &context.locals {
+            let name = &local.name;
+            let diagnostic = match local.kind {
+                LocalKind::Let | LocalKind::LetMut if !local.used => Diagnostic::new(
+                    Code::UnusedBinding,
+                    local.span,
+                    format!("`{name}` is never used"),
+                )
+                .with_fix("remove it, or use its value"),
+                LocalKind::LetMut if !local.reassigned => Diagnostic::new(
+                    Code::NeverReassigned,
+                    local.span,
+                    format!("`{name}` is declared with `let mut`, but it is never reassigned"),
+                )
+                .with_fix(format!("declare it with `let {name} = ...`")),
+                LocalKind::Param if !local.used => Diagnostic::new(
+                    Code::UnusedBinding,
+                    local.span,
+                    format!("the parameter `{name}` is never used"),
+                )
+                .with_fix("remove the parameter"),
+                _ => continue,
+            };
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    /// Reports each type that the function body never determined (D-30).
+    fn report_undetermined(&mut self) {
+        // One report for each group of variables that were unified with each
+        // other, at the variable with the most telling origin.
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        for var in self.first_var..self.unifier.count() {
+            let Type::Var(root) = self.resolve(&Type::Var(var)) else {
+                continue;
+            };
+            match groups.iter_mut().find(|(group, _)| *group == root) {
+                Some((_, best)) => {
+                    if self.vars[*best].origin == Origin::Inferred {
+                        *best = var;
+                    }
+                }
+                None => groups.push((root, var)),
+            }
+        }
+        let any_direct = groups
+            .iter()
+            .any(|(_, var)| self.vars[*var].origin != Origin::Inferred);
+        let mut reported: Vec<Span> = Vec::new();
+        for (_, var) in groups {
+            let VarInfo { span, origin } = &self.vars[var];
+            if any_direct && *origin == Origin::Inferred {
+                continue;
+            }
+            if reported.contains(span) {
+                continue;
+            }
+            reported.push(*span);
+            let message = match origin {
+                Origin::EmptyList => {
+                    "the element type of this list is never determined".to_string()
+                }
+                Origin::EmptyMap => {
+                    "the key and value types of this map are never determined".to_string()
+                }
+                Origin::NoneValue => {
+                    "the type of the value that this `None` stands for is never determined"
+                        .to_string()
+                }
+                Origin::ErrValue => {
+                    "the type of the value that this `Err` stands for is never determined"
+                        .to_string()
+                }
+                Origin::LambdaParam(name) => {
+                    format!("the type of the parameter `{name}` is never determined")
+                }
+                Origin::Inferred => "the type of this expression is never determined".to_string(),
+            };
+            let diagnostic = Diagnostic::new(Code::UndeterminedType, *span, message).with_fix(
+                "the function must use the value in a way that fixes its type, such as adding an element or passing it on",
+            );
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    // ----- names -----
+
+    /// The slot of a visible local. Inside an anonymous function, a local
+    /// of the function around it is captured on first use.
+    fn find(&mut self, name: &str) -> Option<usize> {
+        let innermost = self.contexts.len().checked_sub(1)?;
+        self.find_in(innermost, name)
+    }
+
+    fn find_in(&mut self, index: usize, name: &str) -> Option<usize> {
+        let context = &self.contexts[index];
+        let mut visible = context.scopes.iter().flatten().rev();
+        if let Some(&slot) = visible.find(|&&slot| context.locals[slot].name == name) {
+            return Some(slot);
+        }
+        // Only an anonymous function sees the locals of another body.
+        if context.ret.is_some() || index == 0 {
+            return None;
+        }
+        let outer = self.find_in(index - 1, name)?;
+        let outer_local = &mut self.contexts[index - 1].locals[outer];
+        outer_local.used = true;
+        let (ty, span) = (outer_local.ty.clone(), outer_local.span);
+        let context = &mut self.contexts[index];
+        let inner = context.locals.len();
+        context.locals.push(Local {
+            name: name.to_string(),
+            ty,
+            span,
+            kind: LocalKind::Capture,
+            used: true,
+            reassigned: false,
+        });
+        context.captures.push(ir::Capture { outer, inner });
+        match context.scopes.first_mut() {
+            Some(outermost) => outermost.push(inner),
+            None => context.scopes.push(vec![inner]),
+        }
+        Some(inner)
+    }
+
+    /// Reads a local: its slot and its type.
+    fn read(&mut self, name: &str) -> Option<(usize, Type)> {
+        let slot = self.find(name)?;
+        let local = &mut self.context().locals[slot];
+        local.used = true;
+        Some((slot, local.ty.clone()))
+    }
+
+    /// Declares a local in the innermost block. A name means one thing
+    /// within its scope, so a visible name cannot be declared again (D-17,
+    /// D-32).
+    fn declare(&mut self, name: &ast::Ident, ty: Type, kind: LocalKind) -> usize {
+        let reported_before = self.diagnostics.len();
+        if let Some(earlier) = self.find(&name.name) {
+            let earlier_span = self.context().locals[earlier].span;
+            let line = self.line_of(earlier_span);
+            self.report(
+                Diagnostic::new(
+                    Code::AlreadyDeclared,
+                    name.span,
+                    format!(
+                        "`{}` is already declared on line {line}, and a name cannot be declared again while it is visible",
+                        name.name
+                    ),
+                )
+                .with_fix("choose another name"),
+            );
+        } else if let Some(global) = self.globals.get(&name.name).copied() {
+            let what = match global {
+                Global::Function(_) => "a function of this file",
+                Global::Builtin(_) => "a built-in function",
+                Global::Module(_) => "a standard module",
+            };
+            self.report(
+                Diagnostic::new(
+                    Code::AlreadyDeclared,
+                    name.span,
+                    format!(
+                        "`{}` is {what}, and a variable cannot take its name",
+                        name.name
+                    ),
+                )
+                .with_fix("choose another name"),
+            );
+        }
+        // A declaration that already has a diagnostic gets no second one
+        // about how it is used.
+        let rejected = self.diagnostics.len() > reported_before;
+        let context = self.context();
+        let slot = context.locals.len();
+        context.locals.push(Local {
+            name: name.name.clone(),
+            ty,
+            span: name.span,
+            kind,
+            used: rejected,
+            reassigned: rejected,
+        });
+        match context.scopes.last_mut() {
+            Some(innermost) => innermost.push(slot),
+            None => context.scopes.push(vec![slot]),
+        }
+        slot
+    }
+
+    // ----- blocks and statements -----
+
+    fn block(&mut self, block: &ast::Block, hint: Option<&Type>) -> (ir::Block, Type) {
+        self.context().scopes.push(Vec::new());
+        let mut stmts = Vec::new();
+        let mut tail = None;
+        let mut ty = Type::Unit;
+        let last = block.stmts.len().saturating_sub(1);
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            match stmt {
+                ast::Stmt::Expr(expr) if index == last => {
+                    let (expr, expr_ty) = self.expr(expr, hint);
+                    tail = Some(Box::new(expr));
+                    ty = expr_ty;
+                }
+                _ => stmts.push(self.stmt(stmt)),
+            }
+        }
+        self.context().scopes.pop();
+        (ir::Block { stmts, tail }, ty)
+    }
+
+    /// The body of a loop: a block whose value must be `Unit`.
+    fn loop_body(&mut self, block: &ast::Block) -> ir::Block {
+        let (body, ty) = self.block(block, None);
+        if let Some(ast::Stmt::Expr(tail)) = block.stmts.last() {
+            self.discard(&ty, tail);
+        }
+        body
+    }
+
+    fn stmt(&mut self, stmt: &ast::Stmt) -> ir::Stmt {
+        match stmt {
+            ast::Stmt::Let {
+                mutable,
+                name,
+                value,
+            } => {
+                let kind = if *mutable {
+                    LocalKind::LetMut
+                } else {
+                    LocalKind::Let
+                };
+                if matches!(value.kind, ast::ExprKind::Lambda { .. }) {
+                    self.error(
+                        Code::NotSupportedYet,
+                        value.span,
+                        "this version of muga does not support an anonymous function in a variable yet; pass it straight to the call that uses it",
+                    );
+                    let slot = self.declare(name, Type::Unknown, kind);
+                    self.context().locals[slot].used = true;
+                    self.context().locals[slot].reassigned = true;
+                    let value = ir::Expr {
+                        kind: K::Unit,
+                        span: value.span,
+                    };
+                    return ir::Stmt::Set { slot, value };
+                }
+                let (value, ty) = self.expr(value, None);
+                let slot = self.declare(name, ty, kind);
+                ir::Stmt::Set { slot, value }
+            }
+            ast::Stmt::Assign { name, value } => self.assign(name, value),
+            ast::Stmt::For { var, iter, body } => {
+                let (iter, element) = match iter {
+                    ast::ForIter::Range(start, end) => {
+                        let start = self.expect(start, &Type::Int);
+                        let end = self.expect(end, &Type::Int);
+                        (ir::Iter::Range(start, end), Type::Int)
+                    }
+                    ast::ForIter::Values(values) => {
+                        let (values_ir, ty) = self.expr(values, None);
+                        let element = self.fresh(values.span, Origin::Inferred);
+                        if !self.loop_element(&ty, &element, values.span) {
+                            self.pending.push(Pending::Loop {
+                                values: ty,
+                                element: element.clone(),
+                                span: values.span,
+                            });
+                        }
+                        (ir::Iter::Values(values_ir), element)
+                    }
+                };
+                self.context().scopes.push(Vec::new());
+                let slot = self.declare(var, element, LocalKind::LoopVar);
+                let body = self.loop_body(body);
+                self.context().scopes.pop();
+                ir::Stmt::For { slot, iter, body }
+            }
+            ast::Stmt::While { cond, body } => {
+                let cond = self.expect(cond, &Type::Bool);
+                let body = self.loop_body(body);
+                ir::Stmt::While { cond, body }
+            }
+            ast::Stmt::Expr(expr) => {
+                let (value, ty) = self.expr(expr, None);
+                self.discard(&ty, expr);
+                ir::Stmt::Expr(value)
+            }
+        }
+    }
+
+    fn assign(&mut self, name: &ast::Ident, value: &ast::Expr) -> ir::Stmt {
+        let Some(slot) = self.find(&name.name) else {
+            let diagnostic = match self.globals.get(&name.name) {
+                Some(_) => Diagnostic::new(
+                    Code::NotAssignable,
+                    name.span,
+                    format!(
+                        "`{}` is not a variable, so it cannot be assigned",
+                        name.name
+                    ),
+                ),
+                None => Diagnostic::new(
+                    Code::UnknownName,
+                    name.span,
+                    format!("`{}` is not declared", name.name),
+                )
+                .with_fix(format!(
+                    "declare it first with `let mut {} = ...`",
+                    name.name
+                )),
+            };
+            self.report(diagnostic);
+            let (value, _) = self.expr(value, None);
+            return ir::Stmt::Expr(value);
+        };
+        let local = &self.context().locals[slot];
+        let (kind, ty, declared) = (local.kind, local.ty.clone(), local.span);
+        let name_text = &name.name;
+        let problem = match kind {
+            LocalKind::LetMut => None,
+            LocalKind::Let => {
+                let line = self.line_of(declared);
+                let declaration = self.source.line_text(line).trim();
+                let fix = match declaration.strip_prefix("let ") {
+                    Some(rest) if declaration.chars().count() <= 60 => {
+                        format!("declare it as `let mut {rest}` on line {line}")
+                    }
+                    _ => format!("declare it with `let mut` on line {line}"),
+                };
+                Some(
+                    Diagnostic::new(
+                        Code::ReassignedLet,
+                        name.span,
+                        format!("`{name_text}` is reassigned, but it was declared with `let`"),
+                    )
+                    .with_fix(fix),
+                )
+            }
+            LocalKind::Param | LocalKind::LambdaParam => Some(
+                Diagnostic::new(
+                    Code::NotAssignable,
+                    name.span,
+                    format!("`{name_text}` is a parameter, and a parameter cannot be reassigned"),
+                )
+                .with_fix(format!(
+                    "copy it into a variable first, as in `let mut current = {name_text}`"
+                )),
+            ),
+            LocalKind::LoopVar => Some(Diagnostic::new(
+                Code::NotAssignable,
+                name.span,
+                format!("`{name_text}` is a loop variable, and it cannot be reassigned"),
+            )),
+            LocalKind::Capture => Some(
+                Diagnostic::new(
+                    Code::NotAssignable,
+                    name.span,
+                    format!(
+                        "`{name_text}` belongs to the function around this anonymous function, which cannot reassign it"
+                    ),
+                )
+                .with_fix("use a `for` loop in the function itself"),
+            ),
+        };
+        if let Some(problem) = problem {
+            self.report(problem);
+        }
+        self.context().locals[slot].reassigned = true;
+        let mut value = self.expect(value, &ty);
+        update_in_place(slot, &mut value);
+        ir::Stmt::Set { slot, value }
+    }
+
+    /// Checks that a value is not thrown away (D-17). Returns `false` when
+    /// the type is not known yet.
+    fn check_discard(&mut self, ty: &Type, span: Span, update: &Option<Update>) -> bool {
+        let resolved = self.resolve(ty);
+        let shown = self.show(ty);
+        let diagnostic = Diagnostic::new(
+            Code::DiscardedValue,
+            span,
+            format!("this value of type `{shown}` is not used"),
+        );
+        let diagnostic = match (&resolved, update) {
+            (Type::Var(_), _) => return false,
+            (Type::Unit | Type::Never | Type::Unknown, _) => return true,
+            (_, Some(update))
+                if self.unifier.zonk(&update.variable_type) == self.unifier.zonk(ty) =>
+            {
+                diagnostic.with_fix(update.fix.clone())
+            }
+            (Type::Result(_), _) => {
+                let text = self.snippet(span);
+                diagnostic.with_fix(format!("add `?` to pass a failure on: `{text}?`"))
+            }
+            _ => diagnostic.with_fix("bind it with `let`, or remove the expression"),
+        };
+        self.report(diagnostic);
+        true
+    }
+
+    fn discard(&mut self, ty: &Type, expr: &ast::Expr) {
+        // `v.push(x)` on its own line: the habit of updating in place.
+        let mut update = None;
+        if let ast::ExprKind::MethodCall { recv, .. } = &expr.kind
+            && let ast::ExprKind::Name(variable) = &recv.kind
+            && let Some(slot) = self.find(variable)
+        {
+            let text = self.snippet(expr.span);
+            update = Some(Update {
+                variable_type: self.context().locals[slot].ty.clone(),
+                fix: format!("write `{variable} = {text}`"),
+            });
+        }
+        if !self.check_discard(ty, expr.span, &update) {
+            self.pending.push(Pending::Discard {
+                ty: ty.clone(),
+                span: expr.span,
+                update,
+            });
+        }
+    }
+
+    /// Gives `element` the type that a loop over `values` yields. Returns
+    /// `false` when the type of `values` is not known yet.
+    fn loop_element(&mut self, values: &Type, element: &Type, span: Span) -> bool {
+        let yielded = match self.resolve(values) {
+            Type::Var(_) => return false,
+            Type::List(item) => *item,
+            Type::Map(key, value) => Type::Entry(key, value),
+            Type::Unknown | Type::Never => Type::Unknown,
+            other => {
+                let shown = self.show(&other);
+                let diagnostic = Diagnostic::new(
+                    Code::WrongOperation,
+                    span,
+                    format!("a `for` loop cannot go over a value of type `{shown}`"),
+                );
+                let text = self.snippet(span);
+                self.report(match other {
+                    Type::String => diagnostic.with_fix(format!(
+                        "split the text first, as in `{text}.chars()`, `{text}.lines()`, or `{text}.words()`"
+                    )),
+                    Type::Int => diagnostic.with_fix(format!("count with a range, as in `0..{text}`")),
+                    _ => diagnostic.with_fix("a `for` loop goes over a list, a map, or a range"),
+                });
+                Type::Unknown
+            }
+        };
+        if yielded == Type::Unknown {
+            self.unifier.give_up(element);
+        } else {
+            self.unifier.unify(element, &yielded);
+        }
+        true
+    }
+
+    // ----- expressions -----
+
+    /// Checks an expression. `hint` is the type the place expects, when
+    /// there is one. The caller still compares the result with it.
+    fn expr(&mut self, expr: &ast::Expr, hint: Option<&Type>) -> (ir::Expr, Type) {
+        self.depth += 1;
+        let (kind, ty) = if self.depth > MAX_DEPTH {
+            if !std::mem::replace(&mut self.too_deep_reported, true) {
+                self.report(
+                    Diagnostic::new(Code::TooDeep, expr.span, "this code is nested too deeply")
+                        .with_fix("move part of it into a variable or a function"),
+                );
+            }
+            (K::Unit, Type::Unknown)
+        } else {
+            self.expr_kind(expr, hint)
+        };
+        self.depth -= 1;
+        let expr = ir::Expr {
+            kind,
+            span: expr.span,
+        };
+        (expr, ty)
+    }
+
+    /// Checks an expression that must have the type `want`.
+    fn expect(&mut self, expr: &ast::Expr, want: &Type) -> ir::Expr {
+        let (value, got) = self.expr(expr, Some(want));
+        self.require(&got, want, expr.span);
+        value
+    }
+
+    fn require(&mut self, got: &Type, want: &Type, span: Span) {
+        if !self.unifier.unify(got, want) {
+            self.mismatch(span, want, got);
+        }
+    }
+
+    fn mismatch(&mut self, span: Span, want: &Type, got: &Type) {
+        let want_type = self.unifier.zonk(want);
+        let got_type = self.unifier.zonk(got);
+        let text = self.snippet(span);
+        let fits = |a: &Type, b: &Type| self.unifier.clone().unify(a, b);
+        let fix = match (&want_type, &got_type) {
+            (Type::Result(ok), _) if fits(ok, &got_type) => {
+                Some(format!("wrap the value: `Ok({text})`"))
+            }
+            (Type::Option(value), _) if fits(value, &got_type) => {
+                Some(format!("wrap the value: `Some({text})`"))
+            }
+            (Type::Error, Type::String) => Some(format!("write `error({text})`")),
+            (Type::String, Type::Int | Type::Bool) => Some(format!("write `\"${{{text}}}\"`")),
+            (_, Type::Result(ok)) if fits(&want_type, ok) => {
+                Some(format!("add `?` to pass a failure on: `{text}?`"))
+            }
+            (_, Type::Option(value)) if fits(&want_type, value) => Some(format!(
+                "an `Option` may be `None`: write `{text}.or(default)` or `{text}.or_err(\"message\")?`"
+            )),
+            (Type::Bool, Type::Int) => Some(format!("write a comparison, as in `{text} != 0`")),
+            _ => None,
+        };
+        let diagnostic = Diagnostic::new(
+            Code::TypeMismatch,
+            span,
+            format!(
+                "expected `{}`, found `{}`",
+                self.show(&want_type),
+                self.show(&got_type)
+            ),
+        );
+        self.report(match fix {
+            Some(fix) => diagnostic.with_fix(fix),
+            None => diagnostic,
+        });
+    }
+
+    fn expr_kind(&mut self, expr: &ast::Expr, hint: Option<&Type>) -> (K, Type) {
+        let span = expr.span;
+        match &expr.kind {
+            ast::ExprKind::Int(value) => (K::Int(*value), Type::Int),
+            ast::ExprKind::Bool(value) => (K::Bool(*value), Type::Bool),
+            ast::ExprKind::Unit => (K::Unit, Type::Unit),
+            ast::ExprKind::Str(parts) => self.string(parts),
+            ast::ExprKind::Name(name) => self.name(name, span),
+            ast::ExprKind::Variant { name, args } => {
+                self.variant(name, args.as_deref(), span, hint)
+            }
+            ast::ExprKind::List(items) => {
+                let element = match hint.map(|hint| self.resolve(hint)) {
+                    Some(Type::List(element)) => *element,
+                    _ => self.fresh(span, Origin::EmptyList),
+                };
+                let items = items
+                    .iter()
+                    .map(|item| self.expect(item, &element))
+                    .collect();
+                (K::List(items), Type::list(element))
+            }
+            ast::ExprKind::Map(entries) => self.map(entries, span, hint),
+            ast::ExprKind::Record { name, fields } => self.record(name, fields, span),
+            ast::ExprKind::Unary(op, operand) => {
+                let ty = match op {
+                    UnaryOp::Not => Type::Bool,
+                    UnaryOp::Neg => Type::Int,
+                };
+                let operand = self.expect(operand, &ty);
+                (K::Unary(*op, Box::new(operand)), ty)
+            }
+            ast::ExprKind::Binary(op, left, right) => self.binary(*op, left, right, span),
+            ast::ExprKind::Call { name, args } => self.call(name, args, span),
+            ast::ExprKind::MethodCall { recv, name, args } => {
+                self.method_call(recv, name, args, span)
+            }
+            ast::ExprKind::Field { recv, name } => self.field(recv, name),
+            ast::ExprKind::Index { recv, index } => self.index(recv, index),
+            ast::ExprKind::Try(inner) => self.try_operator(inner, span),
+            ast::ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => self.if_expr(cond, then, otherwise.as_ref(), span, hint),
+            ast::ExprKind::Return(value) => {
+                let Some(ret) = self.context().ret.clone() else {
+                    self.report(
+                        Diagnostic::new(
+                            Code::FlowInAnonymousFunction,
+                            span,
+                            "`return` cannot be used inside an anonymous function",
+                        )
+                        .with_fix("use a `for` loop that builds the result, so that `return` leaves the function"),
+                    );
+                    self.expr(value, None);
+                    return (K::Unit, Type::Unknown);
+                };
+                let value = self.expect(value, &ret);
+                (K::Return(Box::new(value)), Type::Never)
+            }
+            ast::ExprKind::Lambda { params, body } => self.lambda(params, body, span, hint),
+        }
+    }
+
+    fn string(&mut self, parts: &[ast::StrPart]) -> (K, Type) {
+        let mut pieces = Vec::new();
+        for part in parts {
+            match part {
+                ast::StrPart::Text(text) => pieces.push(ir::Part::Text(text.clone())),
+                ast::StrPart::Expr(expr) => {
+                    let (value, ty) = self.expr(expr, None);
+                    if !self.check_interpolation(&ty, expr.span) {
+                        self.pending.push(Pending::Interpolate {
+                            ty,
+                            span: expr.span,
+                        });
+                    }
+                    pieces.push(ir::Part::Expr(value));
+                }
+            }
+        }
+        let kind = match pieces.as_slice() {
+            [] => K::Str(Rc::new(String::new())),
+            [ir::Part::Text(text)] => K::Str(Rc::new(text.clone())),
+            _ => K::Interp(pieces),
+        };
+        (kind, Type::String)
+    }
+
+    /// Interpolation takes `Int`, `Bool`, and `String` (D-36). Returns
+    /// `false` when the type is not known yet.
+    fn check_interpolation(&mut self, ty: &Type, span: Span) -> bool {
+        match self.resolve(ty) {
+            Type::Var(_) => return false,
+            Type::Int | Type::Bool | Type::String | Type::Unknown | Type::Never => {}
+            other => {
+                let shown = self.show(&other);
+                let text = self.snippet(span);
+                let diagnostic = Diagnostic::new(
+                    Code::Interpolation,
+                    span,
+                    format!(
+                        "`${{...}}` takes an `Int`, a `Bool`, or a `String`, and this has the type `{shown}`"
+                    ),
+                );
+                self.report(match other {
+                    Type::Option(_) => diagnostic.with_fix(format!(
+                        "give it a value for `None` first, as in `{text}.or(default)`"
+                    )),
+                    Type::Result(_) => {
+                        diagnostic.with_fix(format!("add `?` to pass a failure on: `{text}?`"))
+                    }
+                    _ => diagnostic.with_fix("convert the value to text first"),
+                });
+            }
+        }
+        true
+    }
+
+    fn name(&mut self, name: &str, span: Span) -> (K, Type) {
+        if let Some((slot, ty)) = self.read(name) {
+            return (K::Local(slot), ty);
+        }
+        let diagnostic = match self.globals.get(name) {
+            Some(Global::Function(_) | Global::Builtin(_)) => Diagnostic::new(
+                Code::WrongOperation,
+                span,
+                format!("`{name}` is a function, and a function can only be called"),
+            )
+            .with_fix(format!("call it, as in `{name}(...)`")),
+            Some(Global::Module(_)) => Diagnostic::new(
+                Code::WrongOperation,
+                span,
+                format!("`{name}` is a standard module, and it is not a value"),
+            )
+            .with_fix(format!(
+                "call one of its functions, as in `{name}.encode(value)`"
+            )),
+            None => Diagnostic::new(Code::UnknownName, span, format!("`{name}` is not declared")),
+        };
+        self.report(diagnostic);
+        (K::Unit, Type::Unknown)
+    }
+
+    fn variant(
+        &mut self,
+        name: &ast::Ident,
+        args: Option<&[ast::Expr]>,
+        span: Span,
+        hint: Option<&Type>,
+    ) -> (K, Type) {
+        let hint = hint.map(|hint| self.resolve(hint));
+        match (name.name.as_str(), args) {
+            ("Ok", Some([value])) => {
+                let inner = match &hint {
+                    Some(Type::Result(ok)) => Some(&**ok),
+                    _ => None,
+                };
+                let (value, ty) = self.expr(value, inner);
+                (K::Ok(Box::new(value)), Type::result(ty))
+            }
+            ("Some", Some([value])) => {
+                let inner = match &hint {
+                    Some(Type::Option(inner)) => Some(&**inner),
+                    _ => None,
+                };
+                let (value, ty) = self.expr(value, inner);
+                (K::Some(Box::new(value)), Type::option(ty))
+            }
+            ("Err", Some([value])) => {
+                let value = self.error_value(value);
+                let ok = match hint {
+                    Some(Type::Result(ok)) => *ok,
+                    _ => self.fresh(span, Origin::ErrValue),
+                };
+                (K::Err(Box::new(value)), Type::result(ok))
+            }
+            ("None", None) => {
+                let inner = match hint {
+                    Some(Type::Option(inner)) => *inner,
+                    _ => self.fresh(span, Origin::NoneValue),
+                };
+                (K::None, Type::option(inner))
+            }
+            (variant @ ("Ok" | "Some" | "Err"), args) => {
+                let diagnostic = Diagnostic::new(
+                    Code::ArgumentCount,
+                    span,
+                    format!("`{variant}` takes one value"),
+                );
+                self.report(match (variant, args) {
+                    ("Ok", Some([])) => diagnostic.with_fix("write `Ok(unit)`"),
+                    ("Err", _) => diagnostic.with_fix("write `Err(error(\"message\"))`"),
+                    _ => diagnostic.with_fix(format!("write `{variant}(value)`")),
+                });
+                self.check_all(args.unwrap_or_default());
+                (K::Unit, Type::Unknown)
+            }
+            ("None", Some(args)) => {
+                self.report(
+                    Diagnostic::new(Code::ArgumentCount, span, "`None` takes no value")
+                        .with_fix("write `None`"),
+                );
+                self.check_all(args);
+                (K::Unit, Type::Unknown)
+            }
+            (other, args) => {
+                let diagnostic = if self.record_ids.contains_key(other) {
+                    Diagnostic::new(
+                        Code::WrongOperation,
+                        span,
+                        format!("`{other}` is a record, and a record is built with braces"),
+                    )
+                    .with_fix(format!("write `{other} {{ field: value }}`"))
+                } else if let "True" | "False" = other {
+                    let lower = other.to_ascii_lowercase();
+                    Diagnostic::new(
+                        Code::VariantSpelling,
+                        span,
+                        format!("`{other}` is written `{lower}`"),
+                    )
+                    .with_fix(format!("write `{lower}`"))
+                } else {
+                    Diagnostic::new(
+                        Code::UnknownName,
+                        name.span,
+                        format!(
+                            "`{other}` is not a variant: the variants are `Ok`, `Err`, `Some`, and `None`"
+                        ),
+                    )
+                };
+                self.report(diagnostic);
+                self.check_all(args.unwrap_or_default());
+                (K::Unit, Type::Unknown)
+            }
+        }
+    }
+
+    /// The value inside `Err(...)`, which must be an `Error` (D-29).
+    fn error_value(&mut self, value: &ast::Expr) -> ir::Expr {
+        let (value_ir, ty) = self.expr(value, Some(&Type::Error));
+        if self.resolve(&ty) == Type::String {
+            let text = self.snippet(value.span);
+            self.report(
+                Diagnostic::new(
+                    Code::VariantSpelling,
+                    value.span,
+                    "`Err` holds an `Error`, and this is a `String`",
+                )
+                .with_fix(format!("write `Err(error({text}))`")),
+            );
+        } else {
+            self.require(&ty, &Type::Error, value.span);
+        }
+        value_ir
+    }
+
+    /// Checks expressions whose values go nowhere, to report what is wrong
+    /// inside them.
+    fn check_all(&mut self, exprs: &[ast::Expr]) {
+        for expr in exprs {
+            self.expr(expr, None);
+        }
+    }
+
+    fn map(
+        &mut self,
+        entries: &[(ast::Expr, ast::Expr)],
+        span: Span,
+        hint: Option<&Type>,
+    ) -> (K, Type) {
+        let (key, value) = match hint.map(|hint| self.resolve(hint)) {
+            Some(Type::Map(key, value)) => (*key, *value),
+            _ => (
+                self.fresh(span, Origin::EmptyMap),
+                self.fresh(span, Origin::EmptyMap),
+            ),
+        };
+        let entries = entries
+            .iter()
+            .map(|(k, v)| (self.expect(k, &key), self.expect(v, &value)))
+            .collect();
+        if !self.check_map_key(&key, span) {
+            self.pending.push(Pending::MapKey {
+                ty: key.clone(),
+                span,
+            });
+        }
+        (K::Map(entries), Type::map(key, value))
+    }
+
+    /// Map keys are `String` or `Int` (D-30). Returns `false` when the type
+    /// is not known yet.
+    fn check_map_key(&mut self, ty: &Type, span: Span) -> bool {
+        if let Type::Var(_) = self.resolve(ty) {
+            return false;
+        }
+        self.map_key_is_valid(ty, span);
+        true
+    }
+
+    fn map_key_is_valid(&mut self, ty: &Type, span: Span) -> bool {
+        match self.resolve(ty) {
+            Type::String | Type::Int | Type::Unknown | Type::Never | Type::Var(_) => true,
+            other => {
+                let shown = self.show(&other);
+                self.error(
+                    Code::MapKeyType,
+                    span,
+                    format!("the keys of a map are `String` or `Int`, and these are `{shown}`"),
+                );
+                false
+            }
+        }
+    }
+
+    fn record(
+        &mut self,
+        name: &ast::Ident,
+        fields: &[(ast::Ident, ast::Expr)],
+        span: Span,
+    ) -> (K, Type) {
+        let Some(&id) = self.record_ids.get(&name.name) else {
+            self.error(
+                Code::UnknownType,
+                name.span,
+                format!("`{}` is not a record", name.name),
+            );
+            for (_, value) in fields {
+                self.expr(value, None);
+            }
+            return (K::Unit, Type::Unknown);
+        };
+        let declared = self.records[id].fields.clone();
+        let mut given = vec![false; declared.len()];
+        let mut values = Vec::new();
+        for (field, value) in fields {
+            let Some(index) = declared.iter().position(|(name, _)| name == &field.name) else {
+                self.error(
+                    Code::RecordFields,
+                    field.span,
+                    format!(
+                        "the record `{}` has no field `{}`{}",
+                        name.name,
+                        field.name,
+                        listed(
+                            "; its fields are ",
+                            declared.iter().map(|(name, _)| name.as_str())
+                        )
+                    ),
+                );
+                self.expr(value, None);
+                continue;
+            };
+            if std::mem::replace(&mut given[index], true) {
+                self.error(
+                    Code::RecordFields,
+                    field.span,
+                    format!("the field `{}` is given twice", field.name),
+                );
+            }
+            let value = self.expect(value, &declared[index].1);
+            values.push((index, value));
+        }
+        let missing = declared
+            .iter()
+            .zip(&given)
+            .filter(|(_, given)| !**given)
+            .map(|((name, _), _)| name.as_str());
+        let missing = listed("", missing);
+        if !missing.is_empty() {
+            self.report(
+                Diagnostic::new(
+                    Code::RecordFields,
+                    span,
+                    format!("this `{}` does not give a value for {missing}", name.name),
+                )
+                .with_fix("a record literal lists every field"),
+            );
+        }
+        let kind = K::Record {
+            size: declared.len(),
+            fields: values,
+        };
+        (kind, Type::Record(id))
+    }
+
+    fn binary(
+        &mut self,
+        op: BinaryOp,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        span: Span,
+    ) -> (K, Type) {
+        let pair = |left, right| K::Binary(op, Box::new(left), Box::new(right));
+        match op {
+            BinaryOp::And | BinaryOp::Or => {
+                let left = self.expect(left, &Type::Bool);
+                let right = self.expect(right, &Type::Bool);
+                (pair(left, right), Type::Bool)
+            }
+            BinaryOp::Add => {
+                let (left_ir, left_ty) = self.expr(left, None);
+                let (right_ir, right_ty) = self.expr(right, None);
+                let types = (self.resolve(&left_ty), self.resolve(&right_ty));
+                if matches!(types, (Type::Unknown, _) | (_, Type::Unknown)) {
+                    return (K::Unit, Type::Unknown);
+                }
+                if matches!(types, (Type::String, _) | (_, Type::String)) {
+                    let fix = format!(
+                        "write `\"{}{}\"`",
+                        self.interpolated(left),
+                        self.interpolated(right)
+                    );
+                    self.report(
+                        Diagnostic::new(
+                            Code::StringPlus,
+                            span,
+                            "`+` adds numbers, and it does not join strings",
+                        )
+                        .with_fix(fix),
+                    );
+                    return (K::Unit, Type::Unknown);
+                }
+                self.require(&left_ty, &Type::Int, left.span);
+                self.require(&right_ty, &Type::Int, right.span);
+                (pair(left_ir, right_ir), Type::Int)
+            }
+            BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                let left = self.expect(left, &Type::Int);
+                let right = self.expect(right, &Type::Int);
+                (pair(left, right), Type::Int)
+            }
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                let (left_ir, left_ty) = self.expr(left, None);
+                let (right_ir, right_ty) = self.expr(right, Some(&left_ty));
+                if !self.unifier.unify(&left_ty, &right_ty) {
+                    self.error(
+                        Code::Comparison,
+                        span,
+                        format!(
+                            "`{}` compares two values of the same type, and these are `{}` and `{}`",
+                            op.symbol(),
+                            self.show(&left_ty),
+                            self.show(&right_ty)
+                        ),
+                    );
+                } else if !self.check_comparison(&left_ty, op, span) {
+                    self.pending.push(Pending::Compare {
+                        ty: left_ty,
+                        op,
+                        span,
+                    });
+                }
+                (pair(left_ir, right_ir), Type::Bool)
+            }
+        }
+    }
+
+    /// How an operand of `+` is written inside a string.
+    fn interpolated(&self, expr: &ast::Expr) -> String {
+        let text = self.snippet(expr.span);
+        match &expr.kind {
+            ast::ExprKind::Str(_) if text.len() >= 2 => text[1..text.len() - 1].to_string(),
+            _ => format!("${{{text}}}"),
+        }
+    }
+
+    /// Checks that values of a type can be compared with `op`. Returns
+    /// `false` when the type is not known yet.
+    fn check_comparison(&mut self, ty: &Type, op: BinaryOp, span: Span) -> bool {
+        let ordered = !matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+        match self.resolve(ty) {
+            Type::Var(_) => return false,
+            Type::Int | Type::String | Type::Unknown | Type::Never => {}
+            Type::Bool if !ordered => {}
+            other => {
+                let shown = self.show(&other);
+                let accepted = if ordered {
+                    "`Int` and `String`"
+                } else {
+                    "`Int`, `Bool`, and `String`"
+                };
+                self.error(
+                    Code::Comparison,
+                    span,
+                    format!(
+                        "`{}` compares values of the types {accepted}, and these are `{shown}`",
+                        op.symbol()
+                    ),
+                );
+            }
+        }
+        true
+    }
+
+    fn call(&mut self, name: &ast::Ident, args: &[ast::Expr], span: Span) -> (K, Type) {
+        if self.read(&name.name).is_some() {
+            self.error(
+                Code::WrongOperation,
+                name.span,
+                format!(
+                    "`{}` is a variable, and only a function can be called",
+                    name.name
+                ),
+            );
+            self.check_all(args);
+            return (K::Unit, Type::Unknown);
+        }
+        match self.globals.get(&name.name).copied() {
+            Some(Global::Function(function)) => {
+                let params = self.functions[function].params.clone();
+                let ret = self.functions[function].ret.clone();
+                match self.arguments(&name.name, args, &params, span) {
+                    Some(args) => (K::Call { function, args }, ret),
+                    None => (K::Unit, ret),
+                }
+            }
+            Some(Global::Builtin("error")) => {
+                let message = self
+                    .arguments("error", args, &[Type::String], span)
+                    .and_then(|mut args| args.pop());
+                match message {
+                    Some(message) => (K::NewError(Box::new(message)), Type::Error),
+                    None => (K::Unit, Type::Error),
+                }
+            }
+            Some(Global::Builtin(other)) => {
+                self.error(
+                    Code::NotSupportedYet,
+                    name.span,
+                    format!("this version of muga does not support `{other}` yet"),
+                );
+                self.check_all(args);
+                (K::Unit, Type::Unknown)
+            }
+            Some(Global::Module(module)) => {
+                self.report(
+                    Diagnostic::new(
+                        Code::WrongOperation,
+                        name.span,
+                        format!("`{module}` is a standard module, and it cannot be called"),
+                    )
+                    .with_fix(format!(
+                        "call one of its functions, as in `{module}.encode(value)`"
+                    )),
+                );
+                self.check_all(args);
+                (K::Unit, Type::Unknown)
+            }
+            None => {
+                let diagnostic = self.unknown_function(name, args);
+                self.report(diagnostic);
+                self.check_all(args);
+                (K::Unit, Type::Unknown)
+            }
+        }
+    }
+
+    fn unknown_function(&self, name: &ast::Ident, args: &[ast::Expr]) -> Diagnostic {
+        let text = name.name.as_str();
+        let prints = matches!(text, "print" | "println" | "puts" | "echo" | "printf");
+        if let Some((first, rest)) = args.split_first()
+            && builtins::is_method_name(text)
+            && !prints
+        {
+            let rest: Vec<String> = rest.iter().map(|arg| self.snippet(arg.span)).collect();
+            return Diagnostic::new(
+                Code::CallStyle,
+                name.span,
+                format!("`{text}` is called with a dot, on the value it works on"),
+            )
+            .with_fix(format!(
+                "write `{}.{text}({})`",
+                self.snippet(first.span),
+                rest.join(", ")
+            ));
+        }
+        match text {
+            "print" | "println" | "puts" | "echo" | "printf" => Diagnostic::new(
+                Code::UnknownName,
+                name.span,
+                format!("Muga has no `{text}`: output goes through a `Stdout` capability"),
+            )
+            .with_fix("give `main` the parameter `out: Stdout`, pass it to the function that prints, and call `out.println(text)`"),
+            "str" | "string" | "to_string" | "format" => Diagnostic::new(
+                Code::UnknownName,
+                name.span,
+                format!("Muga has no `{text}`: text is built with interpolation"),
+            )
+            .with_fix("write `\"${value}\"`"),
+            _ => Diagnostic::new(
+                Code::UnknownName,
+                name.span,
+                format!("the function `{text}` is not declared"),
+            ),
+        }
+    }
+
+    /// Checks the arguments of a call against the parameter types. Returns
+    /// `None` when the number of arguments is wrong.
+    fn arguments(
+        &mut self,
+        name: &str,
+        args: &[ast::Expr],
+        params: &[Type],
+        span: Span,
+    ) -> Option<Vec<ir::Expr>> {
+        if args.len() != params.len() {
+            let expected = match params.len() {
+                0 => "no arguments".to_string(),
+                1 => "one argument".to_string(),
+                n => format!("{n} arguments"),
+            };
+            self.error(
+                Code::ArgumentCount,
+                span,
+                format!("`{name}` takes {expected}, found {}", args.len()),
+            );
+            self.check_all(args);
+            return None;
+        }
+        let values = args
+            .iter()
+            .zip(params)
+            .map(|(arg, param)| self.expect(arg, param))
+            .collect();
+        Some(values)
+    }
+
+    fn method_call(
+        &mut self,
+        recv: &ast::Expr,
+        name: &ast::Ident,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> (K, Type) {
+        if let Some(module) = self.module_named(recv) {
+            return self.module_call(module, name, args);
+        }
+        let (recv_ir, recv_ty) = self.expr(recv, None);
+        let recv_type = self.resolve(&recv_ty);
+        let method = |site, recv, args| K::Method {
+            site,
+            recv: Box::new(recv),
+            args,
+        };
+        match &recv_type {
+            Type::Unknown | Type::Never => {
+                self.check_all(args);
+                (K::Unit, Type::Unknown)
+            }
+            Type::Var(_) => {
+                // The receiver's type is not known yet. Check the arguments
+                // on their own, and settle the call later.
+                let mut values = Vec::new();
+                let mut types = Vec::new();
+                for arg in args {
+                    let (value, ty) = self.expr(arg, None);
+                    values.push(value);
+                    types.push((ty, arg.span));
+                }
+                let result = self.fresh(span, Origin::Inferred);
+                let site = self.method_sites.len();
+                self.method_sites.push(None);
+                self.pending.push(Pending::Method {
+                    recv: recv_ty,
+                    name: name.clone(),
+                    args: types,
+                    result: result.clone(),
+                    site,
+                    span,
+                });
+                (method(site, recv_ir, values), result)
+            }
+            _ => match builtins::method(&recv_type, &name.name) {
+                Some(signature) => {
+                    let Some(values) = self.arguments(&name.name, args, &signature.params, span)
+                    else {
+                        return (K::Unit, signature.ret);
+                    };
+                    let site = self.method_sites.len();
+                    self.method_sites.push(Some(signature.method));
+                    (method(site, recv_ir, values), signature.ret)
+                }
+                None => {
+                    let diagnostic = self.no_method(&recv_type, name, Some((recv, args)));
+                    self.report(diagnostic);
+                    self.check_all(args);
+                    (K::Unit, Type::Unknown)
+                }
+            },
+        }
+    }
+
+    /// The standard module that an expression names, if it names one.
+    fn module_named(&mut self, expr: &ast::Expr) -> Option<&'static str> {
+        let ast::ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        if self.find(name).is_some() {
+            return None;
+        }
+        match self.globals.get(name) {
+            Some(Global::Module(module)) => Some(module),
+            _ => None,
+        }
+    }
+
+    fn module_call(&mut self, module: &str, name: &ast::Ident, args: &[ast::Expr]) -> (K, Type) {
+        self.error(
+            Code::UnknownMember,
+            name.span,
+            format!("the module `{module}` has no function `{}`", name.name),
+        );
+        self.check_all(args);
+        (K::Unit, Type::Unknown)
+    }
+
+    /// The diagnostic for `recv.name(...)` when the type has no such
+    /// method. `call` holds the receiver and the arguments when the source
+    /// is at hand.
+    fn no_method(
+        &self,
+        recv: &Type,
+        name: &ast::Ident,
+        call: Option<(&ast::Expr, &[ast::Expr])>,
+    ) -> Diagnostic {
+        let shown = self.show(recv);
+        let text = name.name.as_str();
+        if let Type::Record(id) = recv
+            && self.records[*id]
+                .fields
+                .iter()
+                .any(|(field, _)| field == text)
+        {
+            return Diagnostic::new(
+                Code::UnknownMember,
+                name.span,
+                format!(
+                    "`{text}` is a field of `{shown}`, and a field is read without parentheses"
+                ),
+            )
+            .with_fix(format!("write `.{text}`"));
+        }
+        if let Some(Global::Function(_)) = self.globals.get(text) {
+            let diagnostic = Diagnostic::new(
+                Code::CallStyle,
+                name.span,
+                format!("`{text}` is an ordinary function, and it is called without a dot"),
+            );
+            return match call {
+                Some((recv, args)) => {
+                    let mut all = vec![self.snippet(recv.span)];
+                    all.extend(args.iter().map(|arg| self.snippet(arg.span)));
+                    diagnostic.with_fix(format!("write `{text}({})`", all.join(", ")))
+                }
+                None => diagnostic.with_fix(format!("write `{text}(value, ...)`")),
+            };
+        }
+        let methods = builtins::methods_of(recv);
+        let diagnostic = Diagnostic::new(
+            Code::UnknownMember,
+            name.span,
+            format!(
+                "`{shown}` has no method `{text}`{}",
+                listed("; its methods are ", methods.iter().copied())
+            ),
+        );
+        let Some(similar) = builtins::similar_method(recv, text) else {
+            return diagnostic;
+        };
+        let takes = builtins::method(recv, similar).map_or(0, |signature| signature.params.len());
+        match call {
+            Some((recv, args)) if args.len() == takes => {
+                let args: Vec<String> = args.iter().map(|arg| self.snippet(arg.span)).collect();
+                diagnostic.with_fix(format!(
+                    "write `{}.{similar}({})`",
+                    self.snippet(recv.span),
+                    args.join(", ")
+                ))
+            }
+            _ => diagnostic.with_fix(format!("write `.{similar}(...)`")),
+        }
+    }
+
+    fn field(&mut self, recv: &ast::Expr, name: &ast::Ident) -> (K, Type) {
+        if let Some(module) = self.module_named(recv) {
+            self.report(
+                Diagnostic::new(
+                    Code::WrongOperation,
+                    name.span,
+                    format!("`{module}.{}` is not a value", name.name),
+                )
+                .with_fix(format!("call it, as in `{module}.{}(...)`", name.name)),
+            );
+            return (K::Unit, Type::Unknown);
+        }
+        let (recv_ir, recv_ty) = self.expr(recv, None);
+        let site = self.field_sites.len();
+        let (position, ty) = match self.resolve(&recv_ty) {
+            Type::Var(_) => {
+                let result = self.fresh(name.span, Origin::Inferred);
+                self.pending.push(Pending::Field {
+                    recv: recv_ty,
+                    name: name.clone(),
+                    result: result.clone(),
+                    site,
+                });
+                (None, result)
+            }
+            recv_type => match self.field_of(&recv_type, name) {
+                Some((position, ty)) => (Some(position), ty),
+                None => return (K::Unit, Type::Unknown),
+            },
+        };
+        self.field_sites.push(position);
+        let kind = K::Field {
+            recv: Box::new(recv_ir),
+            site,
+        };
+        (kind, ty)
+    }
+
+    /// The position and the type of the field `name` in a value of type
+    /// `recv`. Reports the field that does not exist.
+    fn field_of(&mut self, recv: &Type, name: &ast::Ident) -> Option<(usize, Type)> {
+        let text = name.name.as_str();
+        let shown = self.show(recv);
+        let diagnostic = match recv {
+            Type::Unknown | Type::Never => return None,
+            Type::Record(id) => {
+                let fields = &self.records[*id].fields;
+                if let Some(position) = fields.iter().position(|(field, _)| field == text) {
+                    return Some((position, fields[position].1.clone()));
+                }
+                Diagnostic::new(
+                    Code::UnknownMember,
+                    name.span,
+                    format!(
+                        "the record `{shown}` has no field `{text}`{}",
+                        listed(
+                            "; its fields are ",
+                            fields.iter().map(|(field, _)| field.as_str())
+                        )
+                    ),
+                )
+            }
+            Type::Entry(key, value) => match text {
+                "key" => return Some((0, (**key).clone())),
+                "value" => return Some((1, (**value).clone())),
+                _ => Diagnostic::new(
+                    Code::UnknownMember,
+                    name.span,
+                    format!(
+                        "an entry of a map has no field `{text}`; its fields are `key` and `value`"
+                    ),
+                ),
+            },
+            _ if builtins::method(recv, text).is_some() => Diagnostic::new(
+                Code::UnknownMember,
+                name.span,
+                format!(
+                    "`{text}` is a method of `{shown}`, and a method is called with parentheses"
+                ),
+            )
+            .with_fix(format!("write `.{text}(...)`")),
+            _ => Diagnostic::new(
+                Code::UnknownMember,
+                name.span,
+                format!("`{shown}` has no field `{text}`"),
+            ),
+        };
+        self.report(diagnostic);
+        None
+    }
+
+    fn index(&mut self, recv: &ast::Expr, index: &ast::Expr) -> (K, Type) {
+        let (recv_ir, recv_ty) = self.expr(recv, None);
+        let recv_text = self.snippet(recv.span);
+        let index_text = self.snippet(index.span);
+        let element = match self.resolve(&recv_ty) {
+            Type::List(element) => *element,
+            Type::Var(_) => {
+                let element = self.fresh(recv.span, Origin::Inferred);
+                self.unifier.unify(&recv_ty, &Type::list(element.clone()));
+                element
+            }
+            other => {
+                let shown = self.show(&other);
+                let diagnostic = match other {
+                    Type::Unknown | Type::Never => None,
+                    Type::Map(..) => Some(
+                        Diagnostic::new(
+                            Code::WrongOperation,
+                            recv.span.to(index.span),
+                            "a map is not read with brackets",
+                        )
+                        .with_fix(format!(
+                            "write `{recv_text}.get({index_text})`, which returns an `Option`"
+                        )),
+                    ),
+                    Type::String => Some(
+                        Diagnostic::new(
+                            Code::WrongOperation,
+                            recv.span.to(index.span),
+                            "a `String` is not read with brackets",
+                        )
+                        .with_fix(format!(
+                            "split it into characters first, as in `{recv_text}.chars()[{index_text}]`"
+                        )),
+                    ),
+                    _ => Some(Diagnostic::new(
+                        Code::WrongOperation,
+                        recv.span.to(index.span),
+                        format!("brackets read an element of a list, and this has the type `{shown}`"),
+                    )),
+                };
+                if let Some(diagnostic) = diagnostic {
+                    self.report(diagnostic);
+                }
+                self.expr(index, None);
+                return (K::Unit, Type::Unknown);
+            }
+        };
+        let index = self.expect(index, &Type::Int);
+        let kind = K::Index {
+            recv: Box::new(recv_ir),
+            index: Box::new(index),
+        };
+        (kind, element)
+    }
+
+    fn try_operator(&mut self, inner: &ast::Expr, span: Span) -> (K, Type) {
+        let (inner_ir, ty) = self.expr(inner, None);
+        let question = Span::new(span.end.saturating_sub(1), span.end);
+        let Some(ret) = self.context().ret.clone() else {
+            self.report(
+                Diagnostic::new(
+                    Code::FlowInAnonymousFunction,
+                    question,
+                    "`?` cannot be used inside an anonymous function",
+                )
+                .with_fix("use a `for` loop that builds the result, so that `?` returns from the function"),
+            );
+            return (K::Unit, Type::Unknown);
+        };
+        let text = self.snippet(inner.span);
+        let value = match self.resolve(&ty) {
+            Type::Result(value) => *value,
+            Type::Var(_) => {
+                let value = self.fresh(inner.span, Origin::Inferred);
+                self.unifier.unify(&ty, &Type::result(value.clone()));
+                value
+            }
+            Type::Unknown | Type::Never => Type::Unknown,
+            Type::Option(_) => {
+                self.report(
+                    Diagnostic::new(
+                        Code::TryOnOption,
+                        question,
+                        "`?` passes on the failure of a `Result`, and this is an `Option`",
+                    )
+                    .with_fix(format!("write `{text}.or_err(\"message\")?`")),
+                );
+                Type::Unknown
+            }
+            other => {
+                let shown = self.show(&other);
+                self.report(
+                    Diagnostic::new(
+                        Code::TryNeedsResult,
+                        question,
+                        format!("`?` passes on the failure of a `Result`, and this has the type `{shown}`"),
+                    )
+                    .with_fix("remove the `?`"),
+                );
+                Type::Unknown
+            }
+        };
+        if !matches!(self.resolve(&ret), Type::Result(_) | Type::Unknown) {
+            let shown = self.show(&ret);
+            self.report(
+                Diagnostic::new(
+                    Code::TryNeedsResult,
+                    question,
+                    format!("`?` returns a failure from the function, but the function returns `{shown}`"),
+                )
+                .with_fix(format!("change the return type to `Result[{shown}]`, and wrap the values it returns in `Ok(...)`")),
+            );
+        }
+        (K::Try(Box::new(inner_ir)), value)
+    }
+
+    fn if_expr(
+        &mut self,
+        cond: &ast::Expr,
+        then: &ast::Block,
+        otherwise: Option<&ast::Else>,
+        span: Span,
+        hint: Option<&Type>,
+    ) -> (K, Type) {
+        let cond = self.expect(cond, &Type::Bool);
+        let Some(otherwise) = otherwise else {
+            let (then_ir, then_ty) = self.block(then, None);
+            if !self.unifier.unify(&then_ty, &Type::Unit) {
+                let value = match then.stmts.last() {
+                    Some(ast::Stmt::Expr(tail)) => tail.span,
+                    _ => then.span,
+                };
+                let shown = self.show(&then_ty);
+                self.report(
+                    Diagnostic::new(
+                        Code::TypeMismatch,
+                        value,
+                        format!("an `if` without `else` has no value, but its block ends with a value of type `{shown}`"),
+                    )
+                    .with_fix("add an `else` block that ends with a value of the same type"),
+                );
+            }
+            let kind = K::If {
+                cond: Box::new(cond),
+                then: then_ir,
+                otherwise: None,
+            };
+            return (kind, Type::Unit);
+        };
+        let (then_ir, then_ty) = self.block(then, hint);
+        let (else_ir, else_ty) = match otherwise {
+            ast::Else::Block(block) => self.block(block, hint),
+            ast::Else::If(nested) => {
+                let (nested, ty) = self.expr(nested, hint);
+                let block = ir::Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(nested)),
+                };
+                (block, ty)
+            }
+        };
+        // A branch that returns fits whatever the other branch is.
+        let ty = if self.resolve(&then_ty) == Type::Never {
+            else_ty
+        } else if self.resolve(&else_ty) == Type::Never || self.unifier.unify(&then_ty, &else_ty) {
+            then_ty
+        } else {
+            self.error(
+                Code::TypeMismatch,
+                span,
+                format!(
+                    "the two branches of this `if` have different types: `{}` and `{}`",
+                    self.show(&then_ty),
+                    self.show(&else_ty)
+                ),
+            );
+            Type::Unknown
+        };
+        let kind = K::If {
+            cond: Box::new(cond),
+            then: then_ir,
+            otherwise: Some(else_ir),
+        };
+        (kind, ty)
+    }
+
+    fn lambda(
+        &mut self,
+        params: &[ast::Ident],
+        body: &ast::Block,
+        span: Span,
+        hint: Option<&Type>,
+    ) -> (K, Type) {
+        let (param_types, ret_hint) = match hint.map(|hint| self.resolve(hint)) {
+            Some(Type::Fn(expected, ret)) if expected.len() == params.len() => {
+                (expected, Some(*ret))
+            }
+            Some(Type::Fn(expected, _)) => {
+                self.error(
+                    Code::ArgumentCount,
+                    span,
+                    format!(
+                        "this anonymous function has {} parameters, and it is called with {}",
+                        params.len(),
+                        expected.len()
+                    ),
+                );
+                (vec![Type::Unknown; params.len()], None)
+            }
+            _ => {
+                let fresh = params
+                    .iter()
+                    .map(|param| self.fresh(param.span, Origin::LambdaParam(param.name.clone())))
+                    .collect();
+                (fresh, None)
+            }
+        };
+        self.contexts.push(Context::new(None));
+        for (param, ty) in params.iter().zip(&param_types) {
+            self.declare(param, ty.clone(), LocalKind::LambdaParam);
+        }
+        let (body, body_ty) = self.block(body, ret_hint.as_ref());
+        let context = self.contexts.pop().unwrap_or_else(|| Context::new(None));
+        self.report_unused(&context);
+        let lambda = ir::Lambda {
+            slots: context.locals.len(),
+            captures: context.captures,
+            body,
+        };
+        let ty = Type::Fn(param_types, Box::new(body_ty));
+        (K::Lambda(Rc::new(lambda)), ty)
+    }
+
+    // ----- pending checks -----
+
+    /// Settles the checks that waited for a type, until none of them makes
+    /// progress. What is left waits for a type that the body never
+    /// determines, which `report_undetermined` reports.
+    fn settle_pending(&mut self) {
+        loop {
+            let waiting = std::mem::take(&mut self.pending);
+            let before = waiting.len();
+            let mut still_waiting = Vec::new();
+            for item in waiting {
+                if !self.settle(&item) {
+                    still_waiting.push(item);
+                }
+            }
+            // Settling one check can add others.
+            let progressed = still_waiting.len() < before || !self.pending.is_empty();
+            still_waiting.append(&mut self.pending);
+            self.pending = still_waiting;
+            if !progressed || self.pending.is_empty() {
+                break;
+            }
+        }
+    }
+
+    /// Runs a pending check. Returns `false` when its type is still not
+    /// known.
+    fn settle(&mut self, item: &Pending) -> bool {
+        match item {
+            Pending::Field {
+                recv,
+                name,
+                result,
+                site,
+            } => {
+                let recv = self.resolve(recv);
+                if let Type::Var(_) = recv {
+                    return false;
+                }
+                match self.field_of(&recv, name) {
+                    Some((position, ty)) => {
+                        self.field_sites[*site] = Some(position);
+                        if !self.unifier.unify(result, &ty) {
+                            self.mismatch(name.span, result, &ty);
+                        }
+                    }
+                    None => self.unifier.give_up(result),
+                }
+                true
+            }
+            Pending::Method {
+                recv,
+                name,
+                args,
+                result,
+                site,
+                span,
+            } => {
+                let recv = self.resolve(recv);
+                if let Type::Var(_) = recv {
+                    return false;
+                }
+                if matches!(recv, Type::Unknown | Type::Never) {
+                    self.unifier.give_up(result);
+                    return true;
+                }
+                let Some(signature) = builtins::method(&recv, &name.name) else {
+                    let diagnostic = self.no_method(&recv, name, None);
+                    self.report(diagnostic);
+                    self.unifier.give_up(result);
+                    return true;
+                };
+                if signature.params.len() != args.len() {
+                    self.unifier.give_up(result);
+                    self.error(
+                        Code::ArgumentCount,
+                        *span,
+                        format!(
+                            "`{}` takes {} arguments, found {}",
+                            name.name,
+                            signature.params.len(),
+                            args.len()
+                        ),
+                    );
+                    return true;
+                }
+                for ((arg, arg_span), param) in args.iter().zip(&signature.params) {
+                    if !self.unifier.unify(arg, param) {
+                        self.mismatch(*arg_span, param, arg);
+                    }
+                }
+                self.method_sites[*site] = Some(signature.method);
+                if !self.unifier.unify(result, &signature.ret) {
+                    self.mismatch(*span, result, &signature.ret);
+                }
+                true
+            }
+            Pending::Loop {
+                values,
+                element,
+                span,
+            } => self.loop_element(values, element, *span),
+            Pending::Compare { ty, op, span } => self.check_comparison(ty, *op, *span),
+            Pending::Interpolate { ty, span } => self.check_interpolation(ty, *span),
+            Pending::Discard { ty, span, update } => self.check_discard(ty, *span, update),
+            Pending::MapKey { ty, span } => self.check_map_key(ty, *span),
+        }
+    }
+}
+
+impl Context {
+    fn new(ret: Option<Type>) -> Context {
+        Context {
+            locals: Vec::new(),
+            scopes: vec![Vec::new()],
+            ret,
+            captures: Vec::new(),
+        }
+    }
+}
+
+/// Makes `x = x.f(args)` and `s = "${s}..."` update the value in place
+/// (D-31): the value moves out of the variable, so nothing else holds it
+/// while it is updated. The evaluator computes the arguments, or the rest of
+/// the string, before it moves the value.
+fn update_in_place(slot: usize, value: &mut ir::Expr) {
+    let reads_slot = |expr: &ir::Expr| matches!(expr.kind, K::Local(read) if read == slot);
+    match &mut value.kind {
+        K::Method { recv, .. } if reads_slot(recv) => recv.kind = K::Take(slot),
+        K::Interp(parts) => {
+            if let Some(ir::Part::Expr(first)) = parts.first_mut()
+                && reads_slot(first)
+            {
+                first.kind = K::Take(slot);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Int"
+            | "Bool"
+            | "String"
+            | "Unit"
+            | "Error"
+            | "List"
+            | "Map"
+            | "Option"
+            | "Result"
+            | "Ok"
+            | "Err"
+            | "Some"
+            | "None"
+    ) || Cap::ALL.into_iter().any(|cap| cap.name() == name)
+        || builtins::TYPES_NOT_SUPPORTED_YET.contains(&name)
+}
+
+/// `prefix` followed by the names as `a`, `b`, and `c`. Empty when there
+/// are no names.
+fn listed<'a>(prefix: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<String> = names.map(|name| format!("`{name}`")).collect();
+    let joined = match names.as_slice() {
+        [] => return String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    };
+    format!("{prefix}{joined}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+
+    fn diagnose(text: &str) -> Vec<Diagnostic> {
+        let source = Source::new("tool.muga".to_string(), text.to_string());
+        let mut diagnostics = Vec::new();
+        let tokens = lex(text, &mut diagnostics);
+        let module = parse(&tokens, text, &mut diagnostics).expect("the text parses");
+        let program = check(&module, &source, &mut diagnostics);
+        assert_eq!(program.is_some(), diagnostics.is_empty(), "{text}");
+        diagnostics
+    }
+
+    /// The diagnostics of statements inside a function that has `out`,
+    /// `items: List[Int]`, and `name: String`, and returns `Result[Unit]`.
+    fn diagnose_body(body: &str) -> Vec<Diagnostic> {
+        diagnose(&format!(
+            "fn work(out: Stdout, items: List[Int], name: String): Result[Unit] {{\n  out.println(\"${{items.len()}} ${{name}}\")\n{body}\n  Ok(unit)\n}}\n"
+        ))
+    }
+
+    /// Checks that the text has exactly one diagnostic, with this code, and
+    /// that its message and its fix contain the given pieces.
+    fn expect_one(diagnostics: &[Diagnostic], code: Code, message: &str, fix: &str) {
+        let [diagnostic] = diagnostics else {
+            panic!("expected one diagnostic, found {diagnostics:#?}");
+        };
+        assert_eq!(diagnostic.code, code, "{diagnostic:#?}");
+        assert!(diagnostic.message.contains(message), "{diagnostic:#?}");
+        let found = diagnostic.fix.as_deref().unwrap_or("");
+        assert!(found.contains(fix), "{diagnostic:#?}");
+        assert_eq!(fix.is_empty(), found.is_empty(), "{diagnostic:#?}");
+    }
+
+    fn codes(diagnostics: &[Diagnostic]) -> Vec<Code> {
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect()
+    }
+
+    #[test]
+    fn a_correct_function_has_no_diagnostics() {
+        assert_eq!(
+            diagnose_body("  out.println(\"${items[0] + 1}\")"),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn reassigning_a_let_binding_names_the_line_to_change() {
+        let diagnostics =
+            diagnose_body("  let total = 0\n  total = total + 1\n  out.println(\"${total}\")");
+        expect_one(
+            &diagnostics,
+            Code::ReassignedLet,
+            "`total` is reassigned",
+            "declare it as `let mut total = 0` on line 3",
+        );
+    }
+
+    #[test]
+    fn a_discarded_update_is_answered_with_the_assignment() {
+        let diagnostics = diagnose_body(
+            "  let mut seen = [1]\n  seen = seen.push(2)\n  seen.push(3)\n  out.println(\"${seen.len()}\")",
+        );
+        expect_one(
+            &diagnostics,
+            Code::DiscardedValue,
+            "`List[Int]` is not used",
+            "write `seen = seen.push(3)`",
+        );
+    }
+
+    #[test]
+    fn a_discarded_result_is_answered_with_the_question_mark() {
+        let text = "\
+fn load(name: String): Result[Int] {
+  Err(error(name))
+}
+
+fn work(): Result[Unit] {
+  load(\"a\")
+  Ok(unit)
+}
+";
+        expect_one(
+            &diagnose(text),
+            Code::DiscardedValue,
+            "`Result[Int]` is not used",
+            "`load(\"a\")?`",
+        );
+    }
+
+    #[test]
+    fn plus_on_strings_is_answered_with_interpolation() {
+        let diagnostics = diagnose_body("  out.println(\"hello \" + name)");
+        expect_one(
+            &diagnostics,
+            Code::StringPlus,
+            "does not join strings",
+            "write `\"hello ${name}\"`",
+        );
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_answered_with_the_conversion() {
+        let wrapped = diagnose("fn one(): Result[Int] {\n  1\n}\n");
+        expect_one(
+            &wrapped,
+            Code::TypeMismatch,
+            "expected `Result[Int]`, found `Int`",
+            "`Ok(1)`",
+        );
+
+        let optional = diagnose_body("  out.println(\"${items.get(0) + 1}\")");
+        expect_one(
+            &optional,
+            Code::TypeMismatch,
+            "expected `Int`, found `Option[Int]`",
+            "`items.get(0).or(default)`",
+        );
+
+        let text = diagnose_body("  out.println(items.len())");
+        expect_one(
+            &text,
+            Code::TypeMismatch,
+            "expected `String`, found `Int`",
+            "write `\"${items.len()}\"`",
+        );
+    }
+
+    #[test]
+    fn the_spellings_of_failure_from_other_languages_are_recognized() {
+        let diagnostics = diagnose("fn fail(): Result[Int] {\n  Err(\"no\")\n}\n");
+        expect_one(
+            &diagnostics,
+            Code::VariantSpelling,
+            "`Err` holds an `Error`",
+            "write `Err(error(\"no\"))`",
+        );
+    }
+
+    #[test]
+    fn a_question_mark_needs_a_result_and_a_function_that_returns_one() {
+        let on_option = diagnose_body("  let first = items.get(0)?\n  out.println(\"${first}\")");
+        expect_one(
+            &on_option,
+            Code::TryOnOption,
+            "this is an `Option`",
+            "write `items.get(0).or_err(\"message\")?`",
+        );
+
+        let text = "\
+fn load(): Result[Int] {
+  Ok(1)
+}
+
+fn size(): Int {
+  load()?
+}
+";
+        expect_one(
+            &diagnose(text),
+            Code::TryNeedsResult,
+            "the function returns `Int`",
+            "change the return type to `Result[Int]`",
+        );
+    }
+
+    #[test]
+    fn an_anonymous_function_cannot_leave_the_function_around_it() {
+        let diagnostics = diagnose_body(
+            "  let sorted = items.sort_by(fn(a, b) {\n    return a < b\n  })\n  out.println(\"${sorted.len()}\")",
+        );
+        expect_one(
+            &diagnostics,
+            Code::FlowInAnonymousFunction,
+            "`return` cannot be used inside an anonymous function",
+            "use a `for` loop",
+        );
+    }
+
+    #[test]
+    fn a_name_means_one_thing_in_its_scope() {
+        let again = diagnose_body("  let name = \"other\"\n  out.println(name)");
+        expect_one(
+            &again,
+            Code::AlreadyDeclared,
+            "already declared on line 1",
+            "another name",
+        );
+
+        let module = diagnose_body("  let json = \"{}\"\n  out.println(json)");
+        expect_one(
+            &module,
+            Code::AlreadyDeclared,
+            "`json` is a standard module",
+            "another name",
+        );
+
+        // Two blocks that do not contain each other may use the same name.
+        let apart = diagnose_body(
+            "  if items.len() > 0 {\n    let label = \"some\"\n    out.println(label)\n  } else {\n    let label = \"none\"\n    out.println(label)\n  }",
+        );
+        assert_eq!(apart, Vec::new());
+    }
+
+    #[test]
+    fn bindings_that_are_not_needed_are_reported() {
+        let unused = diagnose_body("  let extra = 1");
+        expect_one(
+            &unused,
+            Code::UnusedBinding,
+            "`extra` is never used",
+            "remove it",
+        );
+
+        let never = diagnose_body("  let mut count = 1\n  out.println(\"${count}\")");
+        expect_one(
+            &never,
+            Code::NeverReassigned,
+            "never reassigned",
+            "`let count = ...`",
+        );
+    }
+
+    #[test]
+    fn a_type_that_nothing_determines_is_reported_where_it_starts() {
+        let diagnostics = diagnose_body("  let empty = []\n  out.println(\"${empty.len()}\")");
+        expect_one(
+            &diagnostics,
+            Code::UndeterminedType,
+            "the element type of this list is never determined",
+            "fixes its type",
+        );
+    }
+
+    #[test]
+    fn a_type_is_inferred_from_a_later_statement() {
+        let text = "\
+record Point { x: Int, y: Int }
+
+fn widest(out: Stdout): Result[Unit] {
+  let mut points = []
+  for point in points {
+    out.println(\"${point.x}\")
+  }
+  points = points.push(Point { x: 1, y: 2 })
+  Ok(unit)
+}
+";
+        assert_eq!(diagnose(text), Vec::new());
+
+        // The later statement also finds the mistake in the earlier one.
+        let wrong = text.replace("point.x", "point.z");
+        expect_one(
+            &diagnose(&wrong),
+            Code::UnknownMember,
+            "the record `Point` has no field `z`; its fields are `x` and `y`",
+            "",
+        );
+    }
+
+    #[test]
+    fn a_method_from_another_language_is_answered_with_the_muga_one() {
+        let renamed = diagnose_body("  out.println(\"${items.length()}\")");
+        expect_one(
+            &renamed,
+            Code::UnknownMember,
+            "`List[Int]` has no method `length`; its methods are `len`, `get`, `push`, and `sort_by`",
+            "write `items.len()`",
+        );
+
+        let prefix = diagnose_body("  out.println(\"${len(items)}\")");
+        expect_one(
+            &prefix,
+            Code::CallStyle,
+            "called with a dot",
+            "write `items.len()`",
+        );
+
+        let print = diagnose_body("  println(name)");
+        expect_one(
+            &print,
+            Code::UnknownName,
+            "Muga has no `println`",
+            "`out.println(text)`",
+        );
+    }
+
+    #[test]
+    fn comparisons_interpolation_and_map_keys_take_simple_types() {
+        let text = "\
+record Point { x: Int, y: Int }
+
+fn same(a: Point, b: Point): Bool {
+  a == b
+}
+";
+        expect_one(
+            &diagnose(text),
+            Code::Comparison,
+            "and these are `Point`",
+            "",
+        );
+
+        let list = diagnose_body("  out.println(\"${items}\")");
+        expect_one(
+            &list,
+            Code::Interpolation,
+            "this has the type `List[Int]`",
+            "convert",
+        );
+
+        let keys =
+            diagnose_body("  let flags = {true: 1}\n  out.println(\"${flags.get(true).or(0)}\")");
+        expect_one(&keys, Code::MapKeyType, "these are `Bool`", "");
+
+        let brackets = diagnose_body("  let ages = {\"a\": 1}\n  out.println(\"${ages[\"a\"]}\")");
+        expect_one(
+            &brackets,
+            Code::WrongOperation,
+            "a map is not read with brackets",
+            "write `ages.get(\"a\")`",
+        );
+    }
+
+    #[test]
+    fn main_takes_capabilities_and_returns_a_result() {
+        let parameter = diagnose("fn main(name: String): Result[Unit] {\n  Err(error(name))\n}\n");
+        expect_one(
+            &parameter,
+            Code::MainSignature,
+            "which is not a capability",
+            "`args.list()`",
+        );
+
+        let unit = diagnose("fn main(out: Stdout): Unit {\n  out.println(\"a\")\n}\n");
+        expect_one(
+            &unit,
+            Code::MainSignature,
+            "it always returns `Result[Unit]`",
+            "`Ok(unit)`",
+        );
+
+        let missing = diagnose("fn main(out: Stdout): Result[Unit] {\n  out.println(\"a\")\n}\n");
+        expect_one(
+            &missing,
+            Code::TypeMismatch,
+            "its body ends without a value of that type",
+            "add `Ok(unit)` as the last line",
+        );
+    }
+
+    #[test]
+    fn records_are_checked_field_by_field() {
+        let text = "\
+record Point { x: Int, y: Int }
+
+fn origin(): Point {
+  Point { x: 0 }
+}
+";
+        expect_one(
+            &diagnose(text),
+            Code::RecordFields,
+            "does not give a value for `y`",
+            "every field",
+        );
+
+        let recursive = diagnose("record Node { next: Option[Node] }\n");
+        expect_one(
+            &recursive,
+            Code::RecursiveRecord,
+            "contains itself through the field `next`",
+            "",
+        );
+    }
+
+    #[test]
+    fn calls_are_checked_against_the_declaration() {
+        let text = "\
+fn double(n: Int): Int {
+  n * 2
+}
+
+fn work(): Int {
+  double(1, 2)
+}
+";
+        expect_one(
+            &diagnose(text),
+            Code::ArgumentCount,
+            "`double` takes one argument, found 2",
+            "",
+        );
+
+        let unknown = diagnose("fn work(): Int {\n  triple(1)\n}\n");
+        expect_one(
+            &unknown,
+            Code::UnknownName,
+            "the function `triple` is not declared",
+            "",
+        );
+    }
+
+    #[test]
+    fn an_anonymous_function_reads_and_never_reassigns_the_variables_around_it() {
+        let diagnostics = diagnose_body(
+            "  let mut calls = 0\n  calls = calls + 1\n  let sorted = items.sort_by(fn(a, b) {\n    calls = calls + 1\n    a < b\n  })\n  out.println(\"${sorted.len()} ${calls}\")",
+        );
+        assert_eq!(codes(&diagnostics), vec![Code::NotAssignable]);
+    }
+
+    #[test]
+    fn one_mistake_is_reported_once() {
+        let diagnostics =
+            diagnose_body("  let size = missing.len() + 1\n  out.println(\"${size}\")");
+        assert_eq!(codes(&diagnostics), vec![Code::UnknownName]);
+    }
+}

@@ -1,30 +1,68 @@
 //! The `muga` command.
 
+mod ast;
+mod builtins;
+mod check;
 mod cli;
+mod diagnostic;
+mod eval;
+mod host;
+mod ir;
+mod lexer;
+mod parser;
+mod source;
+mod types;
+mod value;
 
 use std::env;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::process::ExitCode;
+use std::thread;
+
+/// The stack of the thread that does the work. The evaluator calls itself
+/// for every level of nesting in the program it runs, up to
+/// `eval::MAX_DEPTH`, and this holds that many levels. The memory is used
+/// only as far as the nesting goes.
+const STACK_BYTES: usize = 512 * 1024 * 1024;
+
+/// The status when `muga` itself fails in a way it has no report for.
+const STATUS_CRASHED: u8 = 101;
 
 fn main() -> ExitCode {
+    let worker = thread::Builder::new()
+        .name("muga".to_string())
+        .stack_size(STACK_BYTES)
+        .spawn(work);
+    let status = match worker.map(thread::JoinHandle::join) {
+        Ok(Ok(status)) => status,
+        // The worker has already written why it failed.
+        Ok(Err(_)) => STATUS_CRASHED,
+        Err(error) => {
+            // Nothing can be done when this write fails too.
+            let _ = writeln!(io::stderr(), "muga: cannot start: {error}");
+            cli::STATUS_NOT_STARTED
+        }
+    };
+    ExitCode::from(status)
+}
+
+/// Runs the command line and returns the exit status.
+fn work() -> u8 {
+    let stdout = io::stdout();
+    let out_is_terminal = stdout.is_terminal();
+    let mut out = BufWriter::new(stdout.lock());
+    let mut err = io::stderr().lock();
+    let mut streams = cli::Streams {
+        out: &mut out,
+        err: &mut err,
+        out_is_terminal,
+    };
     let mut args = Vec::new();
     for arg in env::args_os().skip(1) {
         match arg.into_string() {
             Ok(arg) => args.push(arg),
-            Err(_) => return finish(&cli::argument_not_utf8()),
+            Err(_) => return cli::argument_not_utf8(&mut streams),
         }
     }
-    finish(&cli::run(&args))
-}
-
-/// Writes what the invocation produced and turns its status into the exit
-/// code of the process.
-fn finish(outcome: &cli::Outcome) -> ExitCode {
-    let written = io::stdout()
-        .write_all(outcome.stdout.as_bytes())
-        .and_then(|()| io::stderr().write_all(outcome.stderr.as_bytes()));
-    match written {
-        Ok(()) => ExitCode::from(outcome.status),
-        Err(_) => ExitCode::from(cli::STATUS_FAILED),
-    }
+    cli::run(&args, &mut streams)
 }

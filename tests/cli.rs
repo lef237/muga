@@ -36,10 +36,13 @@ fn help_lists_the_four_commands() {
 
 #[test]
 fn a_command_that_is_not_implemented_exits_with_status_2() {
-    let output = muga(&["run", "tool.muga"]);
+    let output = muga(&["test", "tool.muga"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
-    assert_eq!(text(&output.stderr), "muga: `run` is not implemented yet\n");
+    assert_eq!(
+        text(&output.stderr),
+        "muga: `test` is not implemented yet\n"
+    );
 }
 
 #[test]
