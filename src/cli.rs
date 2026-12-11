@@ -1,29 +1,51 @@
 //! Command-line dispatch for `muga`.
 //!
 //! The commands and exit statuses come from `redesign/SPEC.md`, section 12.
-//! No command is implemented yet. This module is the skeleton that the
-//! implementation grows from.
 
-/// What one invocation produced: the text for each stream and the exit
-/// status.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Outcome {
-    pub status: u8,
-    pub stdout: String,
-    pub stderr: String,
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::check;
+use crate::diagnostic::{self, Diagnostic};
+use crate::eval::{self, Bug, Outcome, Stop};
+use crate::host::{Grants, Host, OutputError, Setup};
+use crate::ir;
+use crate::lexer;
+use crate::parser;
+use crate::source::Source;
+use crate::types::Cap;
+use crate::value::{ErrorKind, ErrorValue};
+
+/// What the process gives an invocation: where it writes, and the stack it
+/// runs on.
+pub struct Streams<'a> {
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
+    /// Whether a person reads standard output as it is written.
+    pub out_is_terminal: bool,
+    /// The size of the stack of the thread that runs the invocation.
+    pub stack_bytes: usize,
 }
 
-/// The invocation succeeded.
+/// The invocation succeeded: `main` returned `Ok`.
 pub const STATUS_OK: u8 = 0;
 
-/// The invocation started and then failed.
+/// The invocation started and then failed: `main` returned an `Err`, or
+/// `check` found a problem.
 pub const STATUS_FAILED: u8 = 1;
 
 /// Nothing was started: the command line was wrong, the program had a
 /// compile error, or a grant was missing.
 pub const STATUS_NOT_STARTED: u8 = 2;
 
-const COMMANDS: [&str; 4] = ["run", "check", "test", "fmt"];
+/// The program stopped on a bug.
+pub const STATUS_STOPPED: u8 = 3;
+
+/// The status when the reader of standard output closed the pipe. The
+/// program ends quietly (D-37), and that counts as success (D-42).
+const STATUS_OUTPUT_CLOSED: u8 = STATUS_OK;
 
 const USAGE: &str = "\
 usage: muga <command> [arguments]
@@ -31,112 +53,1191 @@ usage: muga <command> [arguments]
 commands:
   run <file> [grants] [-- args]   check and run a program
   check <file or dir>             report diagnostics without running
-  test [file or dir]              run test blocks
-  fmt [file or dir]               format source files
+  test [file or dir]              run test blocks (not implemented yet)
+  fmt [file or dir]               format source files (not implemented yet)
 
 options:
   --help                          print this text
   --version                       print the version
 ";
 
-/// Runs `muga` with the arguments that follow the program name.
-pub fn run(args: &[String]) -> Outcome {
-    match args.first().map(String::as_str) {
-        None => not_started(format!("muga: no command given\n\n{USAGE}")),
-        Some("--help") => succeeded(USAGE.to_string()),
-        Some("--version") => succeeded(format!("muga {}\n", env!("CARGO_PKG_VERSION"))),
-        Some(command) if COMMANDS.contains(&command) => {
-            not_started(format!("muga: `{command}` is not implemented yet\n"))
+/// How many calls of a call stack are shown from each end when it is long.
+const STACK_SHOWN: usize = 8;
+
+/// Runs `muga` with the arguments that follow the program name. Returns the
+/// exit status.
+pub fn run(args: &[String], streams: &mut Streams<'_>) -> u8 {
+    let status = match args.split_first() {
+        None => not_started(streams, &format!("no command given\n\n{USAGE}")),
+        Some((command, rest)) => match command.as_str() {
+            "--help" => {
+                say(streams.out, USAGE);
+                STATUS_OK
+            }
+            "--version" => {
+                say(
+                    streams.out,
+                    &format!("muga {}\n", env!("CARGO_PKG_VERSION")),
+                );
+                STATUS_OK
+            }
+            "run" => run_command(rest, streams),
+            "check" => check_command(rest, streams),
+            "test" | "fmt" => {
+                not_started(streams, &format!("`{command}` is not implemented yet\n"))
+            }
+            other => not_started(streams, &format!("unknown command `{other}`\n\n{USAGE}")),
+        },
+    };
+    // `run_command` has already reported a failure to write the output of
+    // the program. For the other commands there is nothing left to do about
+    // one.
+    let _ = streams.out.flush();
+    status
+}
+
+/// Reports an argument that cannot be read as UTF-8 text.
+pub fn argument_not_utf8(streams: &mut Streams<'_>) -> u8 {
+    not_started(streams, "an argument is not valid UTF-8\n")
+}
+
+/// Writes text to a stream. A failed write has nowhere to be reported, so
+/// it is dropped: the exit status still tells what happened.
+fn say(stream: &mut dyn Write, text: &str) {
+    let _ = stream.write_all(text.as_bytes());
+}
+
+fn not_started(streams: &mut Streams<'_>, message: &str) -> u8 {
+    say(streams.err, &format!("muga: {message}"));
+    STATUS_NOT_STARTED
+}
+
+// ----- `muga run` -----
+
+/// The command line of `muga run`.
+struct RunOptions<'a> {
+    file: &'a str,
+    grants: Grants,
+    /// The arguments after `--`, which go to the program.
+    args: Vec<String>,
+}
+
+fn run_options(args: &[String]) -> Result<RunOptions<'_>, String> {
+    let Some((file, rest)) = args.split_first() else {
+        return Err("`run` needs a file, as in `muga run tool.muga`".to_string());
+    };
+    if file.starts_with('-') {
+        return Err(format!(
+            "`run` takes the file first, as in `muga run tool.muga`, and `{file}` is not a file"
+        ));
+    }
+    let mut options = RunOptions {
+        file,
+        grants: Grants::default(),
+        args: Vec::new(),
+    };
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let (granted, value_name, example) = match arg.as_str() {
+            "--" => {
+                options.args = rest.cloned().collect();
+                break;
+            }
+            "--read" => (&mut options.grants.read, "a path", "--read input/"),
+            "--write" => (&mut options.grants.write, "a path", "--write output/"),
+            "--exec" => (&mut options.grants.exec, "a program", "--exec git"),
+            "--env" => {
+                return Err("this version of muga does not support `--env` yet".to_string());
+            }
+            option if option.starts_with('-') => {
+                let name = option.split('=').next().unwrap_or(option);
+                return Err(match name {
+                    "--read" | "--write" | "--exec" if name != option => {
+                        format!("`{option}`: write the value after a space, as in `{name} <value>`")
+                    }
+                    _ => format!(
+                        "`run` has no option `{option}`; the grants are `--read <path>`, `--write <path>`, and `--exec <program>`"
+                    ),
+                });
+            }
+            other => {
+                return Err(format!(
+                    "unexpected argument `{other}`; the arguments of the program go after `--`"
+                ));
+            }
+        };
+        match rest.next() {
+            Some(value) if !value.is_empty() && value != "--" => granted.push(value.clone()),
+            _ => return Err(format!("`{arg}` needs {value_name}, as in `{example}`")),
         }
-        Some(other) => not_started(format!("muga: unknown command `{other}`\n\n{USAGE}")),
+    }
+    Ok(options)
+}
+
+fn run_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
+    let options = match run_options(args) {
+        Ok(options) => options,
+        Err(message) => return not_started(streams, &format!("{message}\n")),
+    };
+    let source = match load(Path::new(options.file)) {
+        Ok(source) => source,
+        Err(message) => return not_started(streams, &format!("{message}\n")),
+    };
+    let cwd = match env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            return not_started(
+                streams,
+                &format!("cannot find the working directory: {error}\n"),
+            );
+        }
+    };
+    let setup = Setup {
+        args: options.args,
+        grants: options.grants,
+        cwd,
+    };
+    run_source(&source, setup, streams)
+}
+
+fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
+    let (program, diagnostics) = analyze(source);
+    if !diagnostics.is_empty() {
+        say(streams.err, &diagnostic::render_all(&diagnostics, source));
+        return STATUS_NOT_STARTED;
+    }
+    let Some(program) = program else {
+        return not_started(
+            streams,
+            &format!(
+                "`{}` could not be checked; please report this\n",
+                source.name
+            ),
+        );
+    };
+    let Some(main) = &program.main else {
+        say(
+            streams.err,
+            &format!(
+                "error: `{}` has no `main` function\n  fix: add `fn main(out: Stdout): Result[Unit] {{ ... }}`\n",
+                source.name
+            ),
+        );
+        return STATUS_NOT_STARTED;
+    };
+    if let Some(report) = missing_grants(main, &setup.grants, source) {
+        say(streams.err, &report);
+        return STATUS_NOT_STARTED;
+    }
+    let setup = only_what_main_takes(setup, main);
+    let mut host = Host::new(setup, &mut *streams.out, streams.out_is_terminal);
+    let outcome = eval::run(&program, &mut host, streams.stack_bytes);
+    let flushed = host.finish();
+    match outcome {
+        Outcome::Finished => match flushed {
+            Ok(()) => STATUS_OK,
+            Err(OutputError::Closed) => STATUS_OUTPUT_CLOSED,
+            Err(OutputError::Failed(reason)) => output_failed(streams, &reason),
+        },
+        Outcome::Failed(error) => {
+            say(streams.err, &error_report(&error));
+            STATUS_FAILED
+        }
+        Outcome::Stopped(Stop::OutputClosed) => STATUS_OUTPUT_CLOSED,
+        Outcome::Stopped(Stop::OutputFailed(reason)) => output_failed(streams, &reason),
+        Outcome::Stopped(Stop::Bug(bug)) => {
+            say(streams.err, &bug_report(&bug, source));
+            STATUS_STOPPED
+        }
     }
 }
 
-/// The outcome when an argument cannot be read as UTF-8 text.
-pub fn argument_not_utf8() -> Outcome {
-    not_started("muga: an argument is not valid UTF-8\n".to_string())
+/// The report for a `main` that asks for a capability that the command line
+/// does not grant (D-35). `None` when every capability is granted.
+/// Drops what the command line gives and `main` does not take. A grant for
+/// a capability that is not a parameter of `main` then allows nothing, even
+/// if a value of that capability came to exist in another way.
+fn only_what_main_takes(mut setup: Setup, main: &ir::Main) -> Setup {
+    let takes = |cap: Cap| main.params.iter().any(|param| param.cap == cap);
+    if !takes(Cap::Args) {
+        setup.args.clear();
+    }
+    if !takes(Cap::ReadFiles) {
+        setup.grants.read.clear();
+    }
+    if !takes(Cap::WriteFiles) {
+        setup.grants.write.clear();
+    }
+    if !takes(Cap::Command) {
+        setup.grants.exec.clear();
+    }
+    setup
 }
 
-fn succeeded(stdout: String) -> Outcome {
-    Outcome {
-        status: STATUS_OK,
-        stdout,
-        stderr: String::new(),
+fn missing_grants(main: &ir::Main, grants: &Grants, source: &Source) -> Option<String> {
+    let missing: Vec<(String, &str, &str)> = main
+        .params
+        .iter()
+        .filter(|param| !grants.include(param.cap))
+        .filter_map(|param| {
+            Some((
+                format!("{}:", param.name),
+                param.cap.name(),
+                param.cap.flag()?,
+            ))
+        })
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let name_width = missing.iter().map(|(name, ..)| name.len()).max()?;
+    let type_width = missing.iter().map(|(_, cap, _)| cap.len()).max()?;
+    let mut report = format!(
+        "error: main in {} requires these capabilities:\n",
+        source.name
+    );
+    for (name, cap, flag) in &missing {
+        report.push_str(&format!(
+            "  {name:name_width$} {cap:type_width$}   {flag}\n"
+        ));
+    }
+    report.push_str("run it again with a grant for each, after the file name\n");
+    if missing
+        .iter()
+        .any(|(_, cap, _)| *cap == Cap::Command.name())
+    {
+        report.push_str(
+            "note: `--exec <program>` is the widest grant: the program it names is trusted in full\n",
+        );
+    }
+    Some(report)
+}
+
+fn output_failed(streams: &mut Streams<'_>, reason: &str) -> u8 {
+    say(
+        streams.err,
+        &format!("error: cannot write to standard output: {reason}\n"),
+    );
+    STATUS_FAILED
+}
+
+/// The error that `main` returned: the context that was added last, then
+/// what it was added to, down to the first message.
+fn error_report(error: &ErrorValue) -> String {
+    let mut lines = error.context.iter().rev().chain([&error.message]);
+    let mut text = String::new();
+    if let Some(outermost) = lines.next() {
+        text.push_str(&format!("error: {outermost}\n"));
+    }
+    for cause in lines {
+        text.push_str(&format!("  caused by: {cause}\n"));
+    }
+    if error.kind != ErrorKind::Other {
+        text.push_str(&format!("  kind: {}\n", error.kind.name()));
+    }
+    text
+}
+
+/// The message, the place, and the call stack of a stop (section 9.2).
+fn bug_report(bug: &Bug, source: &Source) -> String {
+    let mut text = format!("error: the program stopped: {}\n", bug.message);
+    text.push_str(&diagnostic::excerpt(source, bug.span));
+    text.push_str("call stack:\n");
+    let hidden = bug.stack.len().saturating_sub(2 * STACK_SHOWN);
+    for (index, entry) in bug.stack.iter().enumerate() {
+        if hidden > 0 && index == STACK_SHOWN {
+            text.push_str(&format!("  ... {hidden} more calls ...\n"));
+        }
+        if hidden > 0 && (STACK_SHOWN..STACK_SHOWN + hidden).contains(&index) {
+            continue;
+        }
+        let (line, column) = source.position(entry.span.start);
+        text.push_str(&format!(
+            "  {} at {}:{line}:{column}\n",
+            entry.function, source.name
+        ));
+    }
+    text
+}
+
+// ----- `muga check` -----
+
+fn check_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
+    let [path] = args else {
+        return not_started(
+            streams,
+            "`check` takes one file or directory, as in `muga check tool.muga`\n",
+        );
+    };
+    let files = match source_files(Path::new(path)) {
+        Ok(files) => files,
+        Err(message) => return not_started(streams, &format!("{message}\n")),
+    };
+    let mut status = STATUS_OK;
+    let mut reported = false;
+    for file in files {
+        let source = match load(&file) {
+            Ok(source) => source,
+            Err(message) => {
+                status = not_started(streams, &format!("{message}\n"));
+                continue;
+            }
+        };
+        let (_, diagnostics) = analyze(&source);
+        if diagnostics.is_empty() {
+            continue;
+        }
+        if std::mem::replace(&mut reported, true) {
+            say(streams.err, "\n");
+        }
+        say(streams.err, &diagnostic::render_all(&diagnostics, &source));
+        if status == STATUS_OK {
+            status = STATUS_FAILED;
+        }
+    }
+    status
+}
+
+/// The file itself, or every `.muga` file under a directory, in ascending
+/// order.
+fn source_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let cannot_read =
+        |path: &Path, error: std::io::Error| format!("cannot read `{}`: {error}", path.display());
+    let metadata = fs::metadata(path).map_err(|error| cannot_read(path, error))?;
+    if !metadata.is_dir() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut files = Vec::new();
+    let mut directories = vec![path.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let entries = fs::read_dir(&directory).map_err(|error| cannot_read(&directory, error))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| cannot_read(&directory, error))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|error| cannot_read(&path, error))?;
+            if file_type.is_dir() {
+                directories.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "muga")
+                && fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
+            {
+                // A link to a file is followed. A link to a directory is
+                // not, so the walk always ends.
+                files.push(path);
+            }
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("no `.muga` file under `{}`", path.display()));
+    }
+    files.sort();
+    Ok(files)
+}
+
+// ----- shared -----
+
+fn load(path: &Path) -> Result<Source, String> {
+    let name = path.display().to_string();
+    let bytes = fs::read(path).map_err(|error| format!("cannot read `{name}`: {error}"))?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Source::new(name, text)),
+        Err(_) => Err(format!("`{name}` is not valid UTF-8")),
     }
 }
 
-fn not_started(stderr: String) -> Outcome {
-    Outcome {
-        status: STATUS_NOT_STARTED,
-        stdout: String::new(),
-        stderr,
-    }
+/// Checks a source file. The program is present when the file has no
+/// diagnostics.
+fn analyze(source: &Source) -> (Option<ir::Program>, Vec<Diagnostic>) {
+    let mut diagnostics = Vec::new();
+    let tokens = lexer::lex(&source.text, &mut diagnostics);
+    let program = parser::parse(&tokens, &source.text, &mut diagnostics)
+        .and_then(|module| check::check(&module, source, &mut diagnostics));
+    (program, diagnostics)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn run_with(args: &[&str]) -> Outcome {
+    /// The smallest stack that a test runs on. The tests here do not nest
+    /// deeply, apart from the one that brings its own thread.
+    const TEST_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+    struct Run {
+        status: u8,
+        out: String,
+        err: String,
+    }
+
+    fn text(bytes: Vec<u8>) -> String {
+        String::from_utf8(bytes).expect("muga writes UTF-8")
+    }
+
+    fn muga(args: &[&str]) -> Run {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-        run(&args)
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run(&args, &mut streams);
+        Run {
+            status,
+            out: text(out),
+            err: text(err),
+        }
+    }
+
+    /// A run with these arguments after `--`, and with no grants.
+    fn setup(args: &[&str]) -> Setup {
+        Setup {
+            args: args.iter().map(ToString::to_string).collect(),
+            grants: Grants::default(),
+            cwd: PathBuf::from("/"),
+        }
+    }
+
+    /// Runs a program from its text, with the arguments that follow `--`.
+    fn program(source: &str, args: &[&str]) -> Run {
+        let source = Source::new("tool.muga".to_string(), source.to_string());
+        let args = setup(args);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run_source(&source, args, &mut streams);
+        Run {
+            status,
+            out: text(out),
+            err: text(err),
+        }
+    }
+
+    /// The output of a program that must succeed.
+    fn output(source: &str) -> String {
+        let run = program(source, &[]);
+        assert_eq!(run.err, "");
+        assert_eq!(run.status, STATUS_OK);
+        run.out
+    }
+
+    /// The output of statements that run inside `main`.
+    fn output_of(body: &str) -> String {
+        output(&format!(
+            "fn main(out: Stdout): Result[Unit] {{\n{body}\n  Ok(unit)\n}}\n"
+        ))
     }
 
     #[test]
     fn no_command_prints_the_usage_and_does_not_start() {
-        let outcome = run_with(&[]);
-        assert_eq!(outcome.status, STATUS_NOT_STARTED);
-        assert_eq!(outcome.stdout, "");
-        assert!(outcome.stderr.starts_with("muga: no command given\n"));
-        assert!(outcome.stderr.contains(USAGE));
+        let run = muga(&[]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert!(run.err.starts_with("muga: no command given\n"));
+        assert!(run.err.contains(USAGE));
     }
 
     #[test]
     fn help_prints_the_usage_to_standard_output() {
-        let outcome = run_with(&["--help"]);
-        assert_eq!(outcome, succeeded(USAGE.to_string()));
+        let run = muga(&["--help"]);
+        assert_eq!(run.status, STATUS_OK);
+        assert_eq!(run.out, USAGE);
+        assert_eq!(run.err, "");
     }
 
     #[test]
     fn version_prints_the_package_version() {
-        let outcome = run_with(&["--version"]);
-        assert_eq!(outcome.status, STATUS_OK);
-        assert_eq!(
-            outcome.stdout,
-            format!("muga {}\n", env!("CARGO_PKG_VERSION"))
-        );
-        assert_eq!(outcome.stderr, "");
+        let run = muga(&["--version"]);
+        assert_eq!(run.status, STATUS_OK);
+        assert_eq!(run.out, format!("muga {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(run.err, "");
     }
 
     #[test]
-    fn every_command_of_the_specification_is_recognized() {
-        for command in COMMANDS {
-            let outcome = run_with(&[command, "tool.muga"]);
-            assert_eq!(outcome.status, STATUS_NOT_STARTED);
-            assert_eq!(
-                outcome.stderr,
-                format!("muga: `{command}` is not implemented yet\n")
-            );
+    fn every_command_of_the_specification_is_in_the_usage() {
+        for command in ["run", "check", "test", "fmt"] {
             assert!(USAGE.contains(&format!("\n  {command} ")));
         }
     }
 
     #[test]
+    fn a_command_that_is_not_implemented_does_not_start() {
+        for command in ["test", "fmt"] {
+            let run = muga(&[command, "tool.muga"]);
+            assert_eq!(run.status, STATUS_NOT_STARTED);
+            assert_eq!(
+                run.err,
+                format!("muga: `{command}` is not implemented yet\n")
+            );
+        }
+    }
+
+    #[test]
     fn an_unknown_command_is_named_in_the_error() {
-        let outcome = run_with(&["build"]);
-        assert_eq!(outcome.status, STATUS_NOT_STARTED);
-        assert_eq!(outcome.stdout, "");
-        assert!(
-            outcome
-                .stderr
-                .starts_with("muga: unknown command `build`\n")
-        );
+        let run = muga(&["build"]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert!(run.err.starts_with("muga: unknown command `build`\n"));
     }
 
     #[test]
     fn an_argument_that_is_not_utf8_does_not_start() {
-        let outcome = argument_not_utf8();
-        assert_eq!(outcome.status, STATUS_NOT_STARTED);
-        assert_eq!(outcome.stderr, "muga: an argument is not valid UTF-8\n");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        assert_eq!(argument_not_utf8(&mut streams), STATUS_NOT_STARTED);
+        assert_eq!(text(err), "muga: an argument is not valid UTF-8\n");
+    }
+
+    #[test]
+    fn run_needs_a_file_before_anything_else() {
+        let run = muga(&["run"]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert!(run.err.contains("`run` needs a file"));
+
+        let run = muga(&["run", "--", "tool.muga"]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert!(run.err.contains("takes the file first"));
+    }
+
+    #[test]
+    fn an_argument_of_the_program_goes_after_two_dashes() {
+        let args = ["tool.muga", "input"].map(str::to_string);
+        let options = run_options(&args);
+        assert!(options.is_err_and(|message| message.contains("go after `--`")));
+
+        let args = ["tool.muga", "--", "input", "--read"].map(str::to_string);
+        let options = run_options(&args).expect("the command line is valid");
+        assert_eq!(options.file, "tool.muga");
+        assert_eq!(options.args, ["input", "--read"]);
+        assert!(options.grants.read.is_empty());
+    }
+
+    #[test]
+    fn grants_are_read_from_repeatable_flags() {
+        let args = [
+            "tool.muga",
+            "--read",
+            "input/",
+            "--exec",
+            "git",
+            "--read",
+            "notes.txt",
+            "--write",
+            "output/",
+            "--",
+            "--exec",
+            "rm",
+        ]
+        .map(str::to_string);
+        let options = run_options(&args).expect("the command line is valid");
+        assert_eq!(options.grants.read, ["input/", "notes.txt"]);
+        assert_eq!(options.grants.write, ["output/"]);
+        assert_eq!(options.grants.exec, ["git"]);
+        assert_eq!(options.args, ["--exec", "rm"]);
+    }
+
+    #[test]
+    fn a_grant_flag_that_is_not_understood_does_not_start() {
+        let message = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            run_options(&args).err().unwrap_or_default()
+        };
+        assert_eq!(
+            message(&["tool.muga", "--read"]),
+            "`--read` needs a path, as in `--read input/`"
+        );
+        assert_eq!(
+            message(&["tool.muga", "--exec", "--", "git"]),
+            "`--exec` needs a program, as in `--exec git`"
+        );
+        assert!(message(&["tool.muga", "--read=input"]).contains("after a space"));
+        assert!(message(&["tool.muga", "--net", "example.com"]).contains("has no option `--net`"));
+        assert!(message(&["tool.muga", "--env", "HOME"]).contains("does not support `--env` yet"));
+    }
+
+    #[test]
+    fn a_capability_without_its_grant_does_not_start() {
+        let source = "\
+fn main(files: ReadFiles, out_files: WriteFiles, commands: Command, out: Stdout): Result[Unit] {
+  out.println(\"started\")
+  out_files.write(\"made.txt\", files.read(\"a.txt\")?)?
+  out.println(commands.run(\"true\", [])?)
+  Ok(unit)
+}
+";
+        let run = program(source, &[]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "\
+error: main in tool.muga requires these capabilities:
+  files:     ReadFiles    --read <path>
+  out_files: WriteFiles   --write <path>
+  commands:  Command      --exec <program>
+run it again with a grant for each, after the file name
+note: `--exec <program>` is the widest grant: the program it names is trusted in full
+"
+        );
+    }
+
+    #[test]
+    fn only_the_missing_grants_are_listed() {
+        let source = Source::new(
+            "tool.muga".to_string(),
+            "fn main(files: ReadFiles, commands: Command, out: Stdout): Result[Unit] {\n  out.println(commands.run(\"true\", [files.read(\"a\")?])?)\n  Ok(unit)\n}\n"
+                .to_string(),
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let mut granted = setup(&[]);
+        granted.grants.exec.push("true".to_string());
+        let status = run_source(&source, granted, &mut streams);
+        assert_eq!(status, STATUS_NOT_STARTED);
+        assert_eq!(
+            text(err),
+            "\
+error: main in tool.muga requires these capabilities:
+  files: ReadFiles   --read <path>
+run it again with a grant for each, after the file name
+"
+        );
+    }
+
+    #[test]
+    fn an_error_that_is_not_plain_shows_its_kind() {
+        let error = ErrorValue {
+            message: "cannot read `a`: it does not exist".to_string(),
+            kind: ErrorKind::NotFound,
+            context: vec!["cannot load the settings".to_string()],
+        };
+        assert_eq!(
+            error_report(&error),
+            "error: cannot load the settings\n  caused by: cannot read `a`: it does not exist\n  kind: NotFound\n"
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_exist_does_not_start() {
+        let run = muga(&["run", "no-such-file.muga"]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert!(
+            run.err
+                .starts_with("muga: cannot read `no-such-file.muga`: ")
+        );
+    }
+
+    #[test]
+    fn a_program_prints_through_stdout() {
+        let run = program(
+            "fn main(out: Stdout): Result[Unit] {\n  out.println(\"hello\")\n  Ok(unit)\n}\n",
+            &[],
+        );
+        assert_eq!(run.status, STATUS_OK);
+        assert_eq!(run.out, "hello\n");
+        assert_eq!(run.err, "");
+    }
+
+    #[test]
+    fn the_arguments_after_two_dashes_reach_the_program() {
+        let source = "\
+fn main(args: Args, out: Stdout): Result[Unit] {
+  for arg in args.list() {
+    out.println(\"<${arg}>\")
+  }
+  Ok(unit)
+}
+";
+        let run = program(source, &["a", "b c"]);
+        assert_eq!(run.out, "<a>\n<b c>\n");
+    }
+
+    #[test]
+    fn an_err_from_main_is_written_with_its_context_and_status_1() {
+        let source = "\
+fn load(name: String): Result[Int] {
+  Err(error(\"${name} is missing\"))
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"start\")
+  let size = load(\"config\").context(\"cannot load\").context(\"cannot start\")?
+  out.println(\"${size}\")
+  Ok(unit)
+}
+";
+        let run = program(source, &[]);
+        assert_eq!(run.status, STATUS_FAILED);
+        assert_eq!(run.out, "start\n");
+        assert_eq!(
+            run.err,
+            "error: cannot start\n  caused by: cannot load\n  caused by: config is missing\n"
+        );
+    }
+
+    #[test]
+    fn a_compile_error_is_reported_and_nothing_runs() {
+        let source = "\
+fn main(out: Stdout): Result[Unit] {
+  let total = 0
+  out.println(\"start\")
+  total = total + 1
+  out.println(\"${total}\")
+  Ok(unit)
+}
+";
+        let run = program(source, &[]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "\
+error[E012]: `total` is reassigned, but it was declared with `let`
+  --> tool.muga:4:3
+   |
+ 4 |   total = total + 1
+   |   ^^^^^
+  fix: declare it as `let mut total = 0` on line 2
+"
+        );
+    }
+
+    #[test]
+    fn a_file_without_main_does_not_start() {
+        let run = program("fn double(n: Int): Int {\n  n * 2\n}\n", &[]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert!(
+            run.err
+                .starts_with("error: `tool.muga` has no `main` function\n")
+        );
+    }
+
+    #[test]
+    fn an_index_out_of_range_stops_with_the_place_and_the_call_stack() {
+        let source = "\
+fn third(items: List[Int]): Int {
+  items[2]
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"before\")
+  out.println(\"${third([1, 2])}\")
+  Ok(unit)
+}
+";
+        let run = program(source, &[]);
+        assert_eq!(run.status, STATUS_STOPPED);
+        assert_eq!(run.out, "before\n");
+        assert_eq!(
+            run.err,
+            "\
+error: the program stopped: the index 2 is out of range: the list has 2 elements
+  --> tool.muga:2:3
+   |
+ 2 |   items[2]
+   |   ^^^^^^^^
+call stack:
+  third at tool.muga:2:3
+  main at tool.muga:7:18
+"
+        );
+    }
+
+    #[test]
+    fn overflow_and_division_by_zero_stop_the_program() {
+        let overflow = program(
+            "fn main(out: Stdout): Result[Unit] {\n  out.println(\"${9223372036854775807 + 1}\")\n  Ok(unit)\n}\n",
+            &[],
+        );
+        assert_eq!(overflow.status, STATUS_STOPPED);
+        assert!(
+            overflow
+                .err
+                .contains("the result of `+` does not fit in an `Int`")
+        );
+
+        let zero = program(
+            "fn main(args: Args, out: Stdout): Result[Unit] {\n  out.println(\"${1 / args.list().len()}\")\n  Ok(unit)\n}\n",
+            &[],
+        );
+        assert_eq!(zero.status, STATUS_STOPPED);
+        assert!(zero.err.contains("`/` divides by zero"));
+    }
+
+    #[test]
+    fn integer_division_truncates_toward_zero() {
+        let out = output_of("  out.println(\"${-7 / 2} ${-7 % 2} ${7 / -2} ${7 % -2}\")");
+        assert_eq!(out, "-3 -1 -3 1\n");
+    }
+
+    #[test]
+    fn operators_bind_in_the_usual_order() {
+        let out = output_of(
+            "  out.println(\"${1 + 2 * 3} ${(1 + 2) * 3} ${1 + 2 == 3 && !(2 < 1) || false}\")",
+        );
+        assert_eq!(out, "7 9 true\n");
+    }
+
+    #[test]
+    fn the_right_side_of_and_and_or_runs_only_when_needed() {
+        let source = "\
+fn loud(out: Stdout, value: Bool): Bool {
+  out.println(\"called\")
+  value
+}
+
+fn main(out: Stdout): Result[Unit] {
+  let both = false && loud(out, true)
+  let either = true || loud(out, false)
+  out.println(\"${both} ${either}\")
+  Ok(unit)
+}
+";
+        assert_eq!(output(source), "false true\n");
+    }
+
+    #[test]
+    fn if_is_an_expression_and_else_if_chains() {
+        let source = "\
+fn size(n: Int): String {
+  if n < 10 {
+    \"small\"
+  } else if n < 100 {
+    \"medium\"
+  } else {
+    \"large\"
+  }
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"${size(5)} ${size(50)} ${size(500)}\")
+  Ok(unit)
+}
+";
+        assert_eq!(output(source), "small medium large\n");
+    }
+
+    #[test]
+    fn loops_walk_ranges_lists_and_maps() {
+        let body = "\
+  let mut sum = 0
+  for i in 1..4 {
+    sum = sum + i
+  }
+  let mut joined = \"\"
+  for word in [\"a\", \"b\"] {
+    joined = \"${joined}${word}\"
+  }
+  let mut ages = {}
+  ages = ages.set(\"bob\", 30)
+  ages = ages.set(\"alice\", 25)
+  ages = ages.set(\"bob\", 31)
+  for entry in ages {
+    out.println(\"${entry.key}=${entry.value}\")
+  }
+  let mut n = 3
+  while n > 0 {
+    n = n - 1
+  }
+  out.println(\"${sum} ${joined} ${n}\")";
+        assert_eq!(output_of(body), "bob=31\nalice=25\n6 ab 0\n");
+    }
+
+    #[test]
+    fn an_update_never_changes_another_variable() {
+        let body = "\
+  let first = [1]
+  let mut second = first
+  second = second.push(2)
+  let mut text = \"a\"
+  let kept = text
+  text = \"${text}b\"
+  out.println(\"${first.len()} ${second.len()} ${kept} ${text}\")";
+        assert_eq!(output_of(body), "1 2 a ab\n");
+    }
+
+    #[test]
+    fn a_loop_walks_the_list_it_started_with() {
+        let body = "\
+  let mut items = [1, 2]
+  for item in items {
+    items = items.push(item)
+  }
+  out.println(\"${items.len()}\")";
+        assert_eq!(output_of(body), "4\n");
+    }
+
+    #[test]
+    fn an_update_sees_the_old_value_while_its_arguments_run() {
+        let body = "\
+  let mut items = [1, 2]
+  items = items.push(items.len())
+  let mut text = \"ab\"
+  text = \"${text}${text}\"
+  out.println(\"${items[2]} ${text}\")";
+        assert_eq!(output_of(body), "2 abab\n");
+    }
+
+    #[test]
+    fn get_returns_an_option_and_or_supplies_a_default() {
+        let body = "\
+  let items = [10, 20]
+  let ages = {\"alice\": 25}
+  out.println(\"${items.get(1).or(0)} ${items.get(2).or(0)} ${items.get(-1).or(0)}\")
+  out.println(\"${ages.get(\"alice\").or(0)} ${ages.get(\"bob\").or(0)}\")";
+        assert_eq!(output_of(body), "20 0 0\n25 0\n");
+    }
+
+    #[test]
+    fn or_err_turns_none_into_a_failure() {
+        let source = "\
+fn main(args: Args, out: Stdout): Result[Unit] {
+  let name = args.list().get(0).or_err(\"usage: tool <name>\")?
+  out.println(name)
+  Ok(unit)
+}
+";
+        let missing = program(source, &[]);
+        assert_eq!(missing.status, STATUS_FAILED);
+        assert_eq!(missing.err, "error: usage: tool <name>\n");
+        assert_eq!(program(source, &["muga"]).out, "muga\n");
+    }
+
+    #[test]
+    fn strings_split_into_lines_words_and_characters() {
+        let body = "\
+  out.println(\"${\"a\\nb\\n\".lines().len()} ${\"a\r\\nb\".lines().len()} ${\"\".lines().len()}\")
+  out.println(\"${\"a\r\\nb\".lines()[0]}|\")
+  out.println(\"${\"  two   words \".words().len()} ${\"\".words().len()}\")
+  for ch in \"aé\".chars() {
+    out.println(ch)
+  }";
+        assert_eq!(output_of(body), "2 2 0\na|\n2 0\na\né\n");
+    }
+
+    #[test]
+    fn strings_compare_by_unicode_scalar_value() {
+        let body = "\
+  out.println(\"${\"Zoe\" < \"alice\"} ${\"a\" < \"ab\"} ${\"é\" < \"z\"} ${\"a\" == \"a\"} ${\"b\" >= \"a\"}\")";
+        assert_eq!(output_of(body), "true true false true true\n");
+    }
+
+    #[test]
+    fn sort_by_is_stable_and_reads_the_variables_around_it() {
+        let source = "\
+record Person { name: String, age: Int }
+
+fn main(out: Stdout): Result[Unit] {
+  let people = [
+    Person { name: \"carol\", age: 30 },
+    Person { name: \"alice\", age: 25 },
+    Person { name: \"bob\", age: 30 },
+    Person { name: \"dave\", age: 25 },
+  ]
+  let descending = true
+  let sorted = people.sort_by(fn(a, b) {
+    if descending {
+      a.age > b.age
+    } else {
+      a.age < b.age
+    }
+  })
+  for person in sorted {
+    out.println(\"${person.name} ${person.age}\")
+  }
+  out.println(\"${people[0].name}\")
+  Ok(unit)
+}
+";
+        assert_eq!(
+            output(source),
+            "carol 30\nbob 30\nalice 25\ndave 25\ncarol\n"
+        );
+    }
+
+    #[test]
+    fn return_leaves_the_function_from_inside_a_loop() {
+        let source = "\
+fn first_negative(items: List[Int]): Option[Int] {
+  for item in items {
+    if item < 0 {
+      return Some(item)
+    }
+  }
+  None
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"${first_negative([1, -2, -3]).or(0)} ${first_negative([1]).or(0)}\")
+  Ok(unit)
+}
+";
+        assert_eq!(output(source), "-2 0\n");
+    }
+
+    #[test]
+    fn a_type_is_inferred_from_the_rest_of_the_function() {
+        let source = "\
+record Point { x: Int, y: Int }
+
+fn main(out: Stdout): Result[Unit] {
+  let mut points = []
+  let mut widest = 0
+  for point in points {
+    if point.x > widest {
+      widest = point.x
+    }
+  }
+  points = points.push(Point { x: 3, y: 4 })
+  out.println(\"${widest} ${points[0].y}\")
+  Ok(unit)
+}
+";
+        assert_eq!(output(source), "0 4\n");
+    }
+
+    #[test]
+    fn json_encode_writes_compact_json_in_the_order_of_the_data() {
+        let source = "\
+record Person { name: String, age: Option[Int] }
+
+fn main(out: Stdout): Result[Unit] {
+  let people = [Person { name: \"Ann \\\"A\\\"\", age: Some(30) }, Person { name: \"Bo\", age: None }]
+  let mut scores = {}
+  scores = scores.set(\"z\", [1, 2])
+  scores = scores.set(\"a\", [])
+  out.println(json.encode(people))
+  out.println(json.encode(scores))
+  Ok(unit)
+}
+";
+        assert_eq!(
+            output(source),
+            "[{\"name\":\"Ann \\\"A\\\"\",\"age\":30},{\"name\":\"Bo\",\"age\":null}]\n{\"z\":[1,2],\"a\":[]}\n"
+        );
+    }
+
+    /// On a stack that is too small for `eval::MAX_DEPTH` levels, the
+    /// program stops before the stack ends.
+    #[test]
+    fn nesting_stops_before_a_small_stack_ends() {
+        const SMALL_STACK_BYTES: usize = 16 * 1024 * 1024;
+        let worker = std::thread::Builder::new()
+            .stack_size(SMALL_STACK_BYTES)
+            .spawn(|| {
+                let source = Source::new(
+                    "forever.muga".to_string(),
+                    "\
+fn forever(n: Int): Int {
+  forever(n + 1) + 1
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"${forever(0)}\")
+  Ok(unit)
+}
+"
+                    .to_string(),
+                );
+                let mut err = Vec::new();
+                let mut streams = Streams {
+                    out: &mut Vec::new(),
+                    err: &mut err,
+                    out_is_terminal: false,
+                    stack_bytes: SMALL_STACK_BYTES,
+                };
+                let status = run_source(&source, setup(&[]), &mut streams);
+                (status, text(err))
+            })
+            .expect("the thread starts");
+        let (status, err) = worker.join().expect("the stack was not used up");
+        assert_eq!(status, STATUS_STOPPED);
+        assert!(err.contains("the calls are nested too deeply"), "{err}");
+    }
+
+    #[test]
+    fn a_grant_that_main_does_not_take_allows_nothing() {
+        let main = ir::Main {
+            function: 0,
+            params: vec![ir::MainParam {
+                name: "files".to_string(),
+                cap: Cap::ReadFiles,
+            }],
+        };
+        let mut given = setup(&["argument"]);
+        given.grants.read.push("input".to_string());
+        given.grants.write.push("output".to_string());
+        given.grants.exec.push("git".to_string());
+        let kept = only_what_main_takes(given, &main);
+        assert_eq!(kept.grants.read, ["input"]);
+        assert!(kept.grants.write.is_empty());
+        assert!(kept.grants.exec.is_empty());
+        assert!(kept.args.is_empty());
+    }
+
+    struct ClosedPipe;
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_ends_the_program_quietly() {
+        let source = Source::new(
+            "tool.muga".to_string(),
+            "fn main(out: Stdout): Result[Unit] {\n  while true {\n    out.println(\"line\")\n  }\n  Ok(unit)\n}\n"
+                .to_string(),
+        );
+        let mut err = Vec::new();
+        let mut streams = Streams {
+            out: &mut ClosedPipe,
+            err: &mut err,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run_source(&source, setup(&[]), &mut streams);
+        assert_eq!(status, STATUS_OUTPUT_CLOSED);
+        assert_eq!(text(err), "");
+    }
+
+    #[test]
+    fn a_long_call_stack_is_shortened_in_the_middle() {
+        let source = Source::new("tool.muga".to_string(), "fn f() {}\n".to_string());
+        let entry = |index: usize| eval::StackEntry {
+            function: format!("f{index}"),
+            span: crate::source::Span::new(0, 2),
+        };
+        let bug = Bug {
+            message: "it broke".to_string(),
+            span: crate::source::Span::new(0, 2),
+            stack: (0..20).map(entry).collect(),
+        };
+        let report = bug_report(&bug, &source);
+        assert!(report.contains("  f7 at tool.muga:1:1\n  ... 4 more calls ...\n  f12 at"));
+        assert!(report.ends_with("  f19 at tool.muga:1:1\n"));
     }
 }

@@ -1,0 +1,1015 @@
+//! The tree-walking evaluator (D-23).
+//!
+//! Everything that leaves a function early travels as a value: `return` and
+//! `?` as `Flow::Return`, and a stop as `Flow::Stop`. Nothing unwinds, so
+//! every scope on the way out is left in the ordinary way
+//! (`redesign/SPEC.md`, section 13).
+
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use crate::host::{Host, OutputError};
+use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
+use crate::json;
+use crate::source::Span;
+use crate::types::Cap;
+use crate::value::{Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned};
+
+/// How deeply evaluation may nest, counting each expression and each loop
+/// that is running inside another. A function that calls itself without an
+/// end reaches this limit and stops the program, instead of overflowing the
+/// stack of the evaluator. `main.rs` sizes that stack for this many levels.
+pub const MAX_DEPTH: usize = 50_000;
+
+/// The part of its stack that the evaluator keeps free. A level of nesting
+/// that would reach into it stops the program in the same way as
+/// `MAX_DEPTH`. The limit that a program normally meets is `MAX_DEPTH`,
+/// which is the same on every machine. This one only matters where a level
+/// takes more stack than the stack was sized for. The reserve also covers
+/// what a level calls without counting: one operation of the standard
+/// library, and the report of the stop.
+const STACK_RESERVE_FRACTION: usize = 4;
+
+/// Where the stack is now, as an address. The stack of every supported
+/// machine grows towards lower addresses, so the difference between two
+/// marks is the stack used between them.
+#[inline(never)]
+fn stack_mark() -> usize {
+    let mark = 0_u8;
+    std::hint::black_box(std::ptr::from_ref(&mark)).addr()
+}
+
+/// How a run ended.
+pub enum Outcome {
+    /// `main` returned `Ok`.
+    Finished,
+    /// `main` returned an `Err`.
+    Failed(Rc<ErrorValue>),
+    Stopped(Stop),
+}
+
+/// Why a program stopped before `main` returned.
+pub enum Stop {
+    Bug(Bug),
+    /// The reader of standard output closed the pipe (D-37).
+    OutputClosed,
+    /// Standard output could not be written for another reason.
+    OutputFailed(String),
+}
+
+/// A stop on a bug (section 9.2).
+pub struct Bug {
+    pub message: String,
+    pub span: Span,
+    /// The functions that were running, the innermost first.
+    pub stack: Vec<StackEntry>,
+}
+
+pub struct StackEntry {
+    pub function: String,
+    /// Where the function was: the place of the stop for the innermost
+    /// function, and the place of the call for the others.
+    pub span: Span,
+}
+
+/// Runs `main`. `stack_bytes` is the size of the stack of this thread.
+pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Outcome {
+    let usable = stack_bytes - stack_bytes / STACK_RESERVE_FRACTION;
+    let mut machine = Machine {
+        program,
+        host,
+        depth: 0,
+        stack_floor: stack_mark().saturating_sub(usable),
+        calls: Vec::new(),
+    };
+    let nowhere = Span::new(0, 0);
+    let Some(main) = &program.main else {
+        return Outcome::Stopped(machine.defect(nowhere, "the program has no `main`"));
+    };
+    let args = main
+        .params
+        .iter()
+        .map(|param| Value::Cap(param.cap))
+        .collect();
+    match machine.call_function(main.function, args, nowhere) {
+        Ok(Value::Ok(_)) => Outcome::Finished,
+        Ok(Value::Err(error)) => Outcome::Failed(error),
+        Ok(_) | Err(Flow::Return(_)) => {
+            Outcome::Stopped(machine.defect(nowhere, "`main` did not return a `Result`"))
+        }
+        Err(Flow::Stop(stop)) => Outcome::Stopped(*stop),
+    }
+}
+
+/// What ends the evaluation of an expression early.
+enum Flow {
+    /// `return`, and `?` on a failure: the value that the function returns.
+    Return(Value),
+    Stop(Box<Stop>),
+}
+
+type Eval<T> = Result<T, Flow>;
+
+/// The locals of one call, by slot.
+type Frame = Vec<Value>;
+
+#[derive(Clone, Copy)]
+enum Callee {
+    Function(usize),
+    Lambda,
+}
+
+/// A call that is running.
+struct Call {
+    callee: Callee,
+    /// Where the call is written.
+    site: Span,
+}
+
+struct Machine<'p, 'h, 'o> {
+    program: &'p ir::Program,
+    host: &'h mut Host<'o>,
+    depth: usize,
+    /// The lowest address that a level of nesting may start at.
+    stack_floor: usize,
+    calls: Vec<Call>,
+}
+
+impl Machine<'_, '_, '_> {
+    // ----- stops -----
+
+    /// A stop on a bug in the program.
+    fn bug(&self, span: Span, message: impl Into<String>) -> Flow {
+        Flow::Stop(Box::new(self.stop_at(span, message.into())))
+    }
+
+    /// A stop on a defect in muga itself: the typed IR promised something
+    /// that does not hold. The program stops instead of going on with a
+    /// wrong value.
+    fn broken(&self, span: Span, what: &str) -> Flow {
+        Flow::Stop(Box::new(self.defect(span, what)))
+    }
+
+    fn defect(&self, span: Span, what: &str) -> Stop {
+        self.stop_at(
+            span,
+            format!("muga failed while it ran this program ({what}); please report this"),
+        )
+    }
+
+    fn stop_at(&self, span: Span, message: String) -> Stop {
+        let mut stack = Vec::with_capacity(self.calls.len());
+        let mut at = span;
+        for call in self.calls.iter().rev() {
+            let function = match call.callee {
+                Callee::Function(index) => match self.program.functions.get(index) {
+                    Some(function) => function.name.clone(),
+                    None => "an unknown function".to_string(),
+                },
+                Callee::Lambda => "an anonymous function".to_string(),
+            };
+            stack.push(StackEntry { function, span: at });
+            at = call.site;
+        }
+        Stop::Bug(Bug {
+            message,
+            span,
+            stack,
+        })
+    }
+
+    // ----- values of a known type -----
+
+    fn int(&self, value: Value, span: Span) -> Eval<i64> {
+        match value {
+            Value::Int(number) => Ok(number),
+            _ => Err(self.broken(span, "a value is not an `Int`")),
+        }
+    }
+
+    fn boolean(&self, value: Value, span: Span) -> Eval<bool> {
+        match value {
+            Value::Bool(truth) => Ok(truth),
+            _ => Err(self.broken(span, "a value is not a `Bool`")),
+        }
+    }
+
+    fn text(&self, value: Value, span: Span) -> Eval<Rc<String>> {
+        match value {
+            Value::Str(text) => Ok(text),
+            _ => Err(self.broken(span, "a value is not a `String`")),
+        }
+    }
+
+    fn items(&self, value: Value, span: Span) -> Eval<Rc<Vec<Value>>> {
+        match value {
+            Value::List(items) => Ok(items),
+            _ => Err(self.broken(span, "a value is not a `List`")),
+        }
+    }
+
+    fn map(&self, value: Value, span: Span) -> Eval<Rc<MapValue>> {
+        match value {
+            Value::Map(map) => Ok(map),
+            _ => Err(self.broken(span, "a value is not a `Map`")),
+        }
+    }
+
+    fn key(&self, value: &Value, span: Span) -> Eval<Key> {
+        Key::of(value).ok_or_else(|| self.broken(span, "a value is not a key of a map"))
+    }
+
+    fn one(&self, args: Vec<Value>, span: Span) -> Eval<Value> {
+        match <[Value; 1]>::try_from(args) {
+            Ok([only]) => Ok(only),
+            Err(_) => Err(self.broken(span, "a call does not have one argument")),
+        }
+    }
+
+    fn two(&self, args: Vec<Value>, span: Span) -> Eval<(Value, Value)> {
+        match <[Value; 2]>::try_from(args) {
+            Ok([first, second]) => Ok((first, second)),
+            Err(_) => Err(self.broken(span, "a call does not have two arguments")),
+        }
+    }
+
+    // ----- locals -----
+
+    fn load(&self, frame: &Frame, slot: usize, span: Span) -> Eval<Value> {
+        match frame.get(slot) {
+            Some(value) => Ok(value.clone()),
+            None => Err(self.broken(span, "a variable has no slot")),
+        }
+    }
+
+    fn store(&self, frame: &mut Frame, slot: usize, value: Value, span: Span) -> Eval<()> {
+        match frame.get_mut(slot) {
+            Some(place) => {
+                *place = value;
+                Ok(())
+            }
+            None => Err(self.broken(span, "a variable has no slot")),
+        }
+    }
+
+    // ----- statements -----
+
+    fn block(&mut self, frame: &mut Frame, block: &ir::Block) -> Eval<Value> {
+        for stmt in &block.stmts {
+            self.stmt(frame, stmt)?;
+        }
+        match &block.tail {
+            Some(tail) => self.expr(frame, tail),
+            None => Ok(Value::Unit),
+        }
+    }
+
+    fn stmt(&mut self, frame: &mut Frame, stmt: &ir::Stmt) -> Eval<()> {
+        match stmt {
+            ir::Stmt::Set { slot, value } => {
+                let new = self.expr(frame, value)?;
+                self.store(frame, *slot, new, value.span)
+            }
+            ir::Stmt::For { slot, iter, body } => {
+                let span = match iter {
+                    ir::Iter::Range(start, _) => start.span,
+                    ir::Iter::Values(values) => values.span,
+                };
+                self.deeper(span)?;
+                let result = self.for_loop(frame, *slot, iter, body);
+                self.depth -= 1;
+                result
+            }
+            ir::Stmt::While { cond, body } => {
+                self.deeper(cond.span)?;
+                let result = self.while_loop(frame, cond, body);
+                self.depth -= 1;
+                result
+            }
+            ir::Stmt::Expr(expr) => self.expr(frame, expr).map(|_| ()),
+        }
+    }
+
+    fn for_loop(
+        &mut self,
+        frame: &mut Frame,
+        slot: usize,
+        iter: &ir::Iter,
+        body: &ir::Block,
+    ) -> Eval<()> {
+        match iter {
+            ir::Iter::Range(start, end) => {
+                let first = self.expr(frame, start)?;
+                let first = self.int(first, start.span)?;
+                let limit = self.expr(frame, end)?;
+                let limit = self.int(limit, end.span)?;
+                for number in first..limit {
+                    self.store(frame, slot, Value::Int(number), start.span)?;
+                    self.block(frame, body)?;
+                }
+                Ok(())
+            }
+            ir::Iter::Values(values) => {
+                let span = values.span;
+                // The loop holds the collection, so an update inside the
+                // body leaves what the loop walks through unchanged.
+                match self.expr(frame, values)? {
+                    Value::List(items) => {
+                        for item in items.iter() {
+                            self.store(frame, slot, item.clone(), span)?;
+                            self.block(frame, body)?;
+                        }
+                        Ok(())
+                    }
+                    Value::Map(map) => {
+                        for position in 0..map.len() {
+                            let Some((key, value)) = map.entry(position) else {
+                                break;
+                            };
+                            let entry = Value::Entry(Rc::new((key.value(), value.clone())));
+                            self.store(frame, slot, entry, span)?;
+                            self.block(frame, body)?;
+                        }
+                        Ok(())
+                    }
+                    _ => Err(self.broken(span, "a loop walks through a value of another type")),
+                }
+            }
+        }
+    }
+
+    fn while_loop(&mut self, frame: &mut Frame, cond: &ir::Expr, body: &ir::Block) -> Eval<()> {
+        while self.condition(frame, cond)? {
+            self.block(frame, body)?;
+        }
+        Ok(())
+    }
+
+    fn condition(&mut self, frame: &mut Frame, cond: &ir::Expr) -> Eval<bool> {
+        let value = self.expr(frame, cond)?;
+        self.boolean(value, cond.span)
+    }
+
+    // ----- expressions -----
+
+    /// Enters one more level of nesting. The caller leaves it again with
+    /// `self.depth -= 1` once the level is done, whatever its result.
+    fn deeper(&mut self, span: Span) -> Eval<()> {
+        if self.depth >= MAX_DEPTH || stack_mark() < self.stack_floor {
+            return Err(self.bug(
+                span,
+                "the calls are nested too deeply; a function probably calls itself without an end",
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn expr(&mut self, frame: &mut Frame, expr: &ir::Expr) -> Eval<Value> {
+        self.deeper(expr.span)?;
+        let result = self.expr_kind(frame, expr);
+        self.depth -= 1;
+        result
+    }
+
+    fn expr_kind(&mut self, frame: &mut Frame, expr: &ir::Expr) -> Eval<Value> {
+        let span = expr.span;
+        match &expr.kind {
+            K::Unit => Ok(Value::Unit),
+            K::Int(number) => Ok(Value::Int(*number)),
+            K::Bool(truth) => Ok(Value::Bool(*truth)),
+            K::Str(text) => Ok(Value::Str(Rc::clone(text))),
+            K::Interp(parts) => self.interpolate(frame, parts, span),
+            K::Local(slot) => self.load(frame, *slot, span),
+            K::Take(slot) => {
+                let value = self.load(frame, *slot, span)?;
+                self.store(frame, *slot, Value::Unit, span)?;
+                Ok(value)
+            }
+            K::List(items) => self.list(frame, items),
+            K::Map(entries) => self.map_literal(frame, entries),
+            K::Record {
+                record,
+                size,
+                fields,
+            } => self.record(frame, *record, *size, fields, span),
+            K::Field { recv, site } => self.field(frame, recv, *site, span),
+            K::Index { recv, index } => self.index(frame, recv, index, span),
+            K::Unary(op, operand) => self.unary(frame, *op, operand, span),
+            K::Binary(op, left, right) => self.binary(frame, *op, left, right, span),
+            K::Call { function, args } => {
+                let args = self.values(frame, args)?;
+                self.call_function(*function, args, span)
+            }
+            K::Method { site, recv, args } => self.method(frame, *site, recv, args, span),
+            K::NewError(message) => {
+                let message = self.expr(frame, message)?;
+                let message = self.text(message, span)?;
+                Ok(Value::Error(Rc::new(ErrorValue::new(message.as_str()))))
+            }
+            K::JsonEncode(value) => {
+                let value = self.expr(frame, value)?;
+                match json::encode(&value, &self.program.records) {
+                    Some(text) => Ok(Value::string(text)),
+                    None => Err(self.broken(span, "a value has no JSON form")),
+                }
+            }
+            K::Some(value) => self.expr(frame, value).map(Value::some),
+            K::None => Ok(Value::None),
+            K::Ok(value) => self.expr(frame, value).map(Value::ok),
+            K::Err(error) => match self.expr(frame, error)? {
+                Value::Error(error) => Ok(Value::Err(error)),
+                _ => Err(self.broken(span, "`Err` holds a value that is not an `Error`")),
+            },
+            K::Try(inner) => match self.expr(frame, inner)? {
+                Value::Ok(value) => Ok(owned(value)),
+                failure @ Value::Err(_) => Err(Flow::Return(failure)),
+                _ => Err(self.broken(span, "`?` follows a value that is not a `Result`")),
+            },
+            K::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                if self.condition(frame, cond)? {
+                    self.block(frame, then)
+                } else if let Some(otherwise) = otherwise {
+                    self.block(frame, otherwise)
+                } else {
+                    Ok(Value::Unit)
+                }
+            }
+            K::Return(value) => {
+                let value = self.expr(frame, value)?;
+                Err(Flow::Return(value))
+            }
+            K::Lambda(lambda) => {
+                let mut captured = Vec::with_capacity(lambda.captures.len());
+                for capture in &lambda.captures {
+                    captured.push(self.load(frame, capture.outer, span)?);
+                }
+                Ok(Value::Closure(Rc::new(Closure {
+                    lambda: Rc::clone(lambda),
+                    captured,
+                })))
+            }
+        }
+    }
+
+    fn values(&mut self, frame: &mut Frame, exprs: &[ir::Expr]) -> Eval<Vec<Value>> {
+        let mut values = Vec::with_capacity(exprs.len());
+        for expr in exprs {
+            values.push(self.expr(frame, expr)?);
+        }
+        Ok(values)
+    }
+
+    fn interpolate(&mut self, frame: &mut Frame, parts: &[ir::Part], span: Span) -> Eval<Value> {
+        // `s = "${s}..."` appends to the string that `s` holds (D-31).
+        if let Some((ir::Part::Expr(first), rest)) = parts.split_first()
+            && let K::Take(slot) = first.kind
+        {
+            let start = self.load(frame, slot, first.span)?;
+            let mut text = self.text(start, first.span)?;
+            let mut added = String::new();
+            self.append(frame, rest, &mut added)?;
+            // The variable gives its string up, so the append does not copy
+            // it when nothing else holds it.
+            self.store(frame, slot, Value::Unit, span)?;
+            Rc::make_mut(&mut text).push_str(&added);
+            return Ok(Value::Str(text));
+        }
+        let mut text = String::new();
+        self.append(frame, parts, &mut text)?;
+        Ok(Value::string(text))
+    }
+
+    fn append(&mut self, frame: &mut Frame, parts: &[ir::Part], text: &mut String) -> Eval<()> {
+        for part in parts {
+            match part {
+                ir::Part::Text(piece) => text.push_str(piece),
+                ir::Part::Expr(expr) => match self.expr(frame, expr)? {
+                    Value::Str(piece) => text.push_str(&piece),
+                    Value::Int(number) => text.push_str(&number.to_string()),
+                    Value::Bool(truth) => text.push_str(if truth { "true" } else { "false" }),
+                    _ => return Err(self.broken(expr.span, "a value cannot be interpolated")),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    fn list(&mut self, frame: &mut Frame, items: &[ir::Expr]) -> Eval<Value> {
+        self.values(frame, items).map(Value::list)
+    }
+
+    fn map_literal(&mut self, frame: &mut Frame, entries: &[(ir::Expr, ir::Expr)]) -> Eval<Value> {
+        let mut map = MapValue::default();
+        for (key_expr, value_expr) in entries {
+            let key = self.expr(frame, key_expr)?;
+            let key = self.key(&key, key_expr.span)?;
+            let value = self.expr(frame, value_expr)?;
+            map.set(key, value);
+        }
+        Ok(Value::Map(Rc::new(map)))
+    }
+
+    fn record(
+        &mut self,
+        frame: &mut Frame,
+        record: usize,
+        size: usize,
+        fields: &[(usize, ir::Expr)],
+        span: Span,
+    ) -> Eval<Value> {
+        let mut values = vec![Value::Unit; size];
+        for (position, field) in fields {
+            let value = self.expr(frame, field)?;
+            self.store(&mut values, *position, value, span)?;
+        }
+        Ok(Value::Record(Rc::new(RecordValue {
+            record,
+            fields: values,
+        })))
+    }
+
+    fn field(
+        &mut self,
+        frame: &mut Frame,
+        recv: &ir::Expr,
+        site: usize,
+        span: Span,
+    ) -> Eval<Value> {
+        let record = self.expr(frame, recv)?;
+        let position = self.program.field_sites.get(site).copied();
+        match (record, position) {
+            (Value::Record(record), Some(position)) => self.load(&record.fields, position, span),
+            (Value::Entry(entry), Some(0)) => Ok(entry.0.clone()),
+            (Value::Entry(entry), Some(1)) => Ok(entry.1.clone()),
+            _ => Err(self.broken(span, "a field is read from a value that has none")),
+        }
+    }
+
+    fn index(
+        &mut self,
+        frame: &mut Frame,
+        recv: &ir::Expr,
+        index: &ir::Expr,
+        span: Span,
+    ) -> Eval<Value> {
+        let items = self.expr(frame, recv)?;
+        let items = self.items(items, recv.span)?;
+        let position = self.expr(frame, index)?;
+        let position = self.int(position, index.span)?;
+        let found = usize::try_from(position)
+            .ok()
+            .and_then(|position| items.get(position));
+        match found {
+            Some(value) => Ok(value.clone()),
+            None => Err(self.bug(
+                span,
+                format!(
+                    "the index {position} is out of range: the list has {}",
+                    counted(items.len(), "element")
+                ),
+            )),
+        }
+    }
+
+    fn unary(
+        &mut self,
+        frame: &mut Frame,
+        op: UnaryOp,
+        operand: &ir::Expr,
+        span: Span,
+    ) -> Eval<Value> {
+        let value = self.expr(frame, operand)?;
+        match op {
+            UnaryOp::Not => Ok(Value::Bool(!self.boolean(value, span)?)),
+            UnaryOp::Neg => match self.int(value, span)?.checked_neg() {
+                Some(number) => Ok(Value::Int(number)),
+                None => Err(self.bug(span, "the result of `-` does not fit in an `Int`")),
+            },
+        }
+    }
+
+    fn binary(
+        &mut self,
+        frame: &mut Frame,
+        op: BinaryOp,
+        left: &ir::Expr,
+        right: &ir::Expr,
+        span: Span,
+    ) -> Eval<Value> {
+        // `&&` and `||` evaluate the right side only when it decides the
+        // result.
+        match op {
+            BinaryOp::And => {
+                let both = self.condition(frame, left)? && self.condition(frame, right)?;
+                return Ok(Value::Bool(both));
+            }
+            BinaryOp::Or => {
+                let either = self.condition(frame, left)? || self.condition(frame, right)?;
+                return Ok(Value::Bool(either));
+            }
+            _ => {}
+        }
+        let left = self.expr(frame, left)?;
+        let right = self.expr(frame, right)?;
+        match (left, right) {
+            (Value::Int(a), Value::Int(b)) => self.arithmetic(op, a, b, span),
+            // Strings are ordered by their Unicode scalar values, which is
+            // the order of their UTF-8 bytes.
+            (Value::Str(a), Value::Str(b)) => self.compare(op, a.as_str().cmp(b.as_str()), span),
+            (Value::Bool(a), Value::Bool(b)) => self.compare(op, a.cmp(&b), span),
+            _ => Err(self.broken(span, "an operator has operands of another type")),
+        }
+    }
+
+    fn arithmetic(&self, op: BinaryOp, a: i64, b: i64, span: Span) -> Eval<Value> {
+        let result = match op {
+            BinaryOp::Add => a.checked_add(b),
+            BinaryOp::Sub => a.checked_sub(b),
+            BinaryOp::Mul => a.checked_mul(b),
+            BinaryOp::Div | BinaryOp::Rem if b == 0 => {
+                return Err(self.bug(span, format!("`{}` divides by zero", op.symbol())));
+            }
+            BinaryOp::Div => a.checked_div(b),
+            // The one remainder that overflows, of the smallest `Int` by
+            // -1, is 0.
+            BinaryOp::Rem => Some(a.checked_rem(b).unwrap_or(0)),
+            _ => return self.compare(op, a.cmp(&b), span),
+        };
+        match result {
+            Some(number) => Ok(Value::Int(number)),
+            None => Err(self.bug(
+                span,
+                format!("the result of `{}` does not fit in an `Int`", op.symbol()),
+            )),
+        }
+    }
+
+    fn compare(&self, op: BinaryOp, order: Ordering, span: Span) -> Eval<Value> {
+        let truth = match op {
+            BinaryOp::Eq => order == Ordering::Equal,
+            BinaryOp::Ne => order != Ordering::Equal,
+            BinaryOp::Lt => order == Ordering::Less,
+            BinaryOp::Le => order != Ordering::Greater,
+            BinaryOp::Gt => order == Ordering::Greater,
+            BinaryOp::Ge => order != Ordering::Less,
+            _ => return Err(self.broken(span, "an operator does not compare")),
+        };
+        Ok(Value::Bool(truth))
+    }
+
+    // ----- calls -----
+
+    fn call_function(&mut self, index: usize, args: Vec<Value>, site: Span) -> Eval<Value> {
+        let Some(function) = self.program.functions.get(index) else {
+            return Err(self.broken(site, "a call names a function that does not exist"));
+        };
+        let mut frame = args;
+        frame.resize(function.slots.max(frame.len()), Value::Unit);
+        self.enter(Callee::Function(index), site, &mut frame, &function.body)
+    }
+
+    fn call_closure(&mut self, closure: &Closure, args: Vec<Value>, site: Span) -> Eval<Value> {
+        let lambda = &closure.lambda;
+        let mut frame = args;
+        frame.resize(lambda.slots.max(frame.len()), Value::Unit);
+        for (capture, value) in lambda.captures.iter().zip(&closure.captured) {
+            self.store(&mut frame, capture.inner, value.clone(), site)?;
+        }
+        self.enter(Callee::Lambda, site, &mut frame, &lambda.body)
+    }
+
+    fn enter(
+        &mut self,
+        callee: Callee,
+        site: Span,
+        frame: &mut Frame,
+        body: &ir::Block,
+    ) -> Eval<Value> {
+        self.calls.push(Call { callee, site });
+        let result = self.block(frame, body);
+        self.calls.pop();
+        match result {
+            Err(Flow::Return(value)) => Ok(value),
+            other => other,
+        }
+    }
+
+    fn method(
+        &mut self,
+        frame: &mut Frame,
+        site: usize,
+        recv: &ir::Expr,
+        args: &[ir::Expr],
+        span: Span,
+    ) -> Eval<Value> {
+        let Some(method) = self.program.method_sites.get(site).copied() else {
+            return Err(self.broken(span, "a call names a method that does not exist"));
+        };
+        // In `x = x.f(args)` the variable gives its value up once the
+        // arguments are evaluated, so the update does not copy the value
+        // when nothing else holds it (D-31).
+        if let K::Take(slot) = recv.kind {
+            let value = self.load(frame, slot, recv.span)?;
+            let args = self.values(frame, args)?;
+            self.store(frame, slot, Value::Unit, recv.span)?;
+            return self.apply(method, value, args, span);
+        }
+        let value = self.expr(frame, recv)?;
+        let args = self.values(frame, args)?;
+        self.apply(method, value, args, span)
+    }
+
+    /// Requires the capability that an operation of the host acts through.
+    /// The type checker has already required it. This check is here so that
+    /// a defect of the checker cannot turn another value into authority.
+    fn capability(&self, recv: &Value, cap: Cap, span: Span) -> Eval<()> {
+        match recv {
+            Value::Cap(held) if *held == cap => Ok(()),
+            _ => Err(self.broken(span, "an operation is used without its capability")),
+        }
+    }
+
+    fn apply(&mut self, method: Method, recv: Value, args: Vec<Value>, span: Span) -> Eval<Value> {
+        match method {
+            Method::ArgsList => {
+                self.capability(&recv, Cap::Args, span)?;
+                let args = self.host.args.iter().map(Value::string).collect();
+                Ok(Value::list(args))
+            }
+            Method::StdoutPrintln => {
+                self.capability(&recv, Cap::Stdout, span)?;
+                let text = self.one(args, span)?;
+                let text = self.text(text, span)?;
+                match self.host.println(&text) {
+                    Ok(()) => Ok(Value::Unit),
+                    Err(OutputError::Closed) => Err(Flow::Stop(Box::new(Stop::OutputClosed))),
+                    Err(OutputError::Failed(reason)) => {
+                        Err(Flow::Stop(Box::new(Stop::OutputFailed(reason))))
+                    }
+                }
+            }
+            Method::FilesRead => {
+                self.capability(&recv, Cap::ReadFiles, span)?;
+                let path = self.one(args, span)?;
+                let path = self.text(path, span)?;
+                Ok(result(self.host.read(&path).map(Value::string)))
+            }
+            Method::FilesWalk => {
+                self.capability(&recv, Cap::ReadFiles, span)?;
+                let dir = self.one(args, span)?;
+                let dir = self.text(dir, span)?;
+                let files = self.host.walk(&dir);
+                Ok(result(files.map(|files| {
+                    Value::list(files.into_iter().map(Value::string).collect())
+                })))
+            }
+            Method::FilesWrite => {
+                self.capability(&recv, Cap::WriteFiles, span)?;
+                let (path, text) = self.two(args, span)?;
+                let path = self.text(path, span)?;
+                let text = self.text(text, span)?;
+                Ok(result(self.host.write(&path, &text).map(|()| Value::Unit)))
+            }
+            Method::CommandRun => {
+                self.capability(&recv, Cap::Command, span)?;
+                let (program, program_args) = self.two(args, span)?;
+                let program = self.text(program, span)?;
+                let mut strings = Vec::new();
+                for arg in self.items(program_args, span)?.iter() {
+                    strings.push(owned(self.text(arg.clone(), span)?));
+                }
+                Ok(result(self.host.run(&program, &strings).map(Value::string)))
+            }
+            Method::StringLines => {
+                let text = self.text(recv, span)?;
+                Ok(Value::list(text.lines().map(Value::string).collect()))
+            }
+            Method::StringWords => {
+                let text = self.text(recv, span)?;
+                Ok(Value::list(
+                    text.split_whitespace().map(Value::string).collect(),
+                ))
+            }
+            Method::StringChars => {
+                let text = self.text(recv, span)?;
+                Ok(Value::list(text.chars().map(Value::string).collect()))
+            }
+            Method::ListLen => {
+                let items = self.items(recv, span)?;
+                match i64::try_from(items.len()) {
+                    Ok(length) => Ok(Value::Int(length)),
+                    Err(_) => Err(self.broken(span, "a list is longer than an `Int` can count")),
+                }
+            }
+            Method::ListGet => {
+                let items = self.items(recv, span)?;
+                let position = self.one(args, span)?;
+                let position = self.int(position, span)?;
+                let found = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| items.get(position));
+                Ok(found.map_or(Value::None, |value| Value::some(value.clone())))
+            }
+            Method::ListPush => {
+                let mut items = self.items(recv, span)?;
+                let item = self.one(args, span)?;
+                Rc::make_mut(&mut items).push(item);
+                Ok(Value::List(items))
+            }
+            Method::ListSortBy => {
+                let items = self.items(recv, span)?;
+                let before = self.one(args, span)?;
+                let sorted = self.sort(owned(items), &before, span)?;
+                Ok(Value::list(sorted))
+            }
+            Method::MapGet => {
+                let map = self.map(recv, span)?;
+                let key = self.one(args, span)?;
+                let key = self.key(&key, span)?;
+                Ok(map
+                    .get(&key)
+                    .map_or(Value::None, |value| Value::some(value.clone())))
+            }
+            Method::MapSet => {
+                let mut map = self.map(recv, span)?;
+                let (key, value) = self.two(args, span)?;
+                let key = self.key(&key, span)?;
+                Rc::make_mut(&mut map).set(key, value);
+                Ok(Value::Map(map))
+            }
+            Method::OptionOr => {
+                let default = self.one(args, span)?;
+                match recv {
+                    Value::Some(value) => Ok(owned(value)),
+                    Value::None => Ok(default),
+                    _ => Err(self.broken(span, "a value is not an `Option`")),
+                }
+            }
+            Method::OptionOrErr => {
+                let message = self.one(args, span)?;
+                let message = self.text(message, span)?;
+                match recv {
+                    Value::Some(value) => Ok(Value::Ok(value)),
+                    Value::None => Ok(Value::Err(Rc::new(ErrorValue::new(message.as_str())))),
+                    _ => Err(self.broken(span, "a value is not an `Option`")),
+                }
+            }
+            Method::ResultContext => {
+                let message = self.one(args, span)?;
+                let message = self.text(message, span)?;
+                match recv {
+                    Value::Err(mut error) => {
+                        Rc::make_mut(&mut error).context.push(owned(message));
+                        Ok(Value::Err(error))
+                    }
+                    success @ Value::Ok(_) => Ok(success),
+                    _ => Err(self.broken(span, "a value is not a `Result`")),
+                }
+            }
+        }
+    }
+
+    /// A stable merge sort. It calls into the program to compare, so it
+    /// passes a stop on, and an order that contradicts itself still ends
+    /// with every value in the list.
+    fn sort(&mut self, items: Vec<Value>, before: &Value, span: Span) -> Eval<Vec<Value>> {
+        let Value::Closure(before) = before else {
+            return Err(self.broken(span, "`sort_by` did not get a function"));
+        };
+        let count = items.len();
+        let mut sorted = items;
+        let mut merged = Vec::with_capacity(count);
+        let mut width = 1;
+        while width < count {
+            merged.clear();
+            for run in sorted.chunks(width.saturating_mul(2)) {
+                let (left, right) = run.split_at(width.min(run.len()));
+                let mut left = left.iter().peekable();
+                let mut right = right.iter().peekable();
+                while let (Some(&a), Some(&b)) = (left.peek(), right.peek()) {
+                    // The right value goes first only when it must, so
+                    // values that compare as equal keep their order.
+                    let args = vec![b.clone(), a.clone()];
+                    let right_first = self.call_closure(before, args, span)?;
+                    if self.boolean(right_first, span)? {
+                        merged.push(b.clone());
+                        right.next();
+                    } else {
+                        merged.push(a.clone());
+                        left.next();
+                    }
+                }
+                merged.extend(left.cloned());
+                merged.extend(right.cloned());
+            }
+            std::mem::swap(&mut sorted, &mut merged);
+            width = width.saturating_mul(2);
+        }
+        Ok(sorted)
+    }
+}
+
+/// The `Result` value for what the host returned.
+fn result(outcome: Result<Value, ErrorValue>) -> Value {
+    match outcome {
+        Ok(value) => Value::ok(value),
+        Err(error) => Value::Err(Rc::new(error)),
+    }
+}
+
+/// `1 element`, `3 elements`.
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{Grants, Setup};
+    use std::path::PathBuf;
+
+    fn expr(kind: K) -> ir::Expr {
+        ir::Expr {
+            kind,
+            span: Span::new(0, 0),
+        }
+    }
+
+    /// A program whose `main` takes `Stdout`, and whose body calls an
+    /// operation of the host on `recv`. The type checker accepts no such
+    /// program. This is the form that a defect of the checker would give.
+    fn calls_the_host_on(recv: K, method: Method) -> ir::Program {
+        let call = K::Method {
+            site: 0,
+            recv: Box::new(expr(recv)),
+            args: vec![expr(K::Str(Rc::new("secret.txt".to_string())))],
+        };
+        let body = ir::Block {
+            stmts: vec![ir::Stmt::Expr(expr(call))],
+            tail: Some(Box::new(expr(K::Ok(Box::new(expr(K::Unit)))))),
+        };
+        ir::Program {
+            functions: vec![ir::Function {
+                name: "main".to_string(),
+                slots: 1,
+                body,
+            }],
+            records: Vec::new(),
+            field_sites: Vec::new(),
+            method_sites: vec![method],
+            main: Some(ir::Main {
+                function: 0,
+                params: vec![ir::MainParam {
+                    name: "out".to_string(),
+                    cap: Cap::Stdout,
+                }],
+            }),
+        }
+    }
+
+    fn stop_message(program: &ir::Program) -> String {
+        let setup = Setup {
+            args: Vec::new(),
+            grants: Grants {
+                read: vec!["/".to_string()],
+                ..Grants::default()
+            },
+            cwd: PathBuf::from("/"),
+        };
+        let mut out = Vec::new();
+        let mut host = Host::new(setup, &mut out, false);
+        match run(program, &mut host, 2 * 1024 * 1024) {
+            Outcome::Stopped(Stop::Bug(bug)) => bug.message,
+            _ => "the program did not stop".to_string(),
+        }
+    }
+
+    /// An operation of the host acts only through the capability that the
+    /// runtime gave `main`, whatever the type checker let through.
+    #[test]
+    fn an_operation_of_the_host_needs_its_capability_at_run_time() {
+        // A value that is no capability.
+        let made_up = calls_the_host_on(K::Unit, Method::FilesRead);
+        assert!(
+            stop_message(&made_up).contains("an operation is used without its capability"),
+            "{}",
+            stop_message(&made_up)
+        );
+        // Another capability: `main` holds `Stdout` in slot 0.
+        let another = calls_the_host_on(K::Local(0), Method::FilesRead);
+        assert!(
+            stop_message(&another).contains("an operation is used without its capability"),
+            "{}",
+            stop_message(&another)
+        );
+    }
+}

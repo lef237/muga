@@ -20,7 +20,9 @@ NN-short-name/
 
 - Only the "Statement" section of a task file is given to the agent, together
   with the guide.
-- The reference solutions are sketches. No implementation has run them yet.
+- The reference solutions were written by hand before an implementation
+  existed. The implementation now runs them unchanged: `tests/e2e/tasks.rs`
+  runs every case of the three task files with the minimum grants.
   Everything they use is settled by the decisions up to D-40.
 - The expected outputs were checked on 2026-12-11 against independent
   programs: a Python script for tasks 01 and 02, and `git` itself for task
@@ -32,11 +34,11 @@ The numbers follow the candidate list in [../PLAN.md](../PLAN.md).
 
 | Task | Grants | Status |
 |---|---|---|
-| [01 Count lines and words](./01-count-lines-words.md) | `--read` | written, sketched |
-| [02 Convert CSV to JSON](./02-csv-to-json.md) | `--read`, `--write` | written, sketched |
+| [01 Count lines and words](./01-count-lines-words.md) | `--read` | written, runs |
+| [02 Convert CSV to JSON](./02-csv-to-json.md) | `--read`, `--write` | written, runs |
 | 03 Validate a JSON configuration file | `--read` | not written |
 | 04 List the N largest files | `--read` | not written |
-| [05 Summarize the git log by author](./05-git-log-authors.md) | `--exec` | written, sketched |
+| [05 Summarize the git log by author](./05-git-log-authors.md) | `--exec` | written, runs |
 | 06 Rename files that match a pattern | `--read`, `--write` | not written |
 | 07 Search files for a pattern | `--read`, standard input | not written |
 | 08 Collect `TODO` comments into a report | `--read`, `--write` | not written |

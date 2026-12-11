@@ -9,7 +9,9 @@ checks.
 - `scripts/release-gate.sh`: local quality gate, and the check that CI runs.
   It runs formatting, clippy, tests, a build, a `muga --version` smoke check,
   and offline packaging verification. With `--with-publish-dry-run` it also
-  runs the crates.io publish dry run.
+  runs the crates.io publish dry run. The packaging steps build in
+  `target/release-gate/`, so that they leave the build in `target/debug/` as
+  it is.
 - `scripts/clippy-check.sh`: clippy policy wrapper used by the release gate.
 
 ## Privacy Guard

@@ -1,0 +1,1998 @@
+//! Builds the syntax tree from tokens (`redesign/SPEC.md`, sections 1 to 8).
+//!
+//! The parser also answers habits from other languages with the Muga form
+//! (section 12). Where the intent is clear it reports the habit and carries
+//! on as if the Muga form had been written, so one run reports as much as it
+//! can.
+
+use crate::ast::{
+    BinaryOp, Block, Else, Expr, ExprKind, FnDecl, ForIter, Ident, Item, Module, Param, RecordDecl,
+    Stmt, StrPart, TypeExpr, UnaryOp,
+};
+use crate::builtins::STANDARD_MODULES;
+use crate::diagnostic::{Code, Diagnostic};
+use crate::lexer::{StrPiece, Token, TokenKind};
+use crate::source::Span;
+
+/// How deeply expressions, blocks, and types may nest.
+const MAX_DEPTH: usize = 150;
+
+/// How many operators or postfix steps one chain may have, as in
+/// `a + b + c` or `a.b().c()`.
+const MAX_CHAIN: usize = 250;
+
+type Parse<T> = Result<T, Diagnostic>;
+
+/// Parses a module. Returns `None` when part of the file could not be
+/// parsed, so that later stages do not report names that are only missing
+/// because of that.
+pub fn parse(tokens: &[Token], text: &str, diagnostics: &mut Vec<Diagnostic>) -> Option<Module> {
+    let (eof, tokens) = tokens.split_last()?;
+    let mut parser = Parser {
+        tokens,
+        eof,
+        pos: 0,
+        text,
+        diagnostics,
+        wrapped: false,
+        no_record: false,
+        depth: 0,
+        semicolon_reported: false,
+    };
+    parser.module()
+}
+
+struct Parser<'t, 'd> {
+    /// The tokens without the final `Eof`.
+    tokens: &'t [Token],
+    eof: &'t Token,
+    pos: usize,
+    text: &'t str,
+    diagnostics: &'d mut Vec<Diagnostic>,
+    /// Inside `(`, `[`, or a literal in braces, where a line break ends
+    /// nothing.
+    wrapped: bool,
+    /// In the condition of `if` and `while` and in the header of `for`, a
+    /// capitalized name before `{` does not start a record literal.
+    no_record: bool,
+    depth: usize,
+    semicolon_reported: bool,
+}
+
+impl<'t> Parser<'t, '_> {
+    // ----- tokens -----
+
+    fn peek(&self) -> &'t Token {
+        self.tokens.get(self.pos).unwrap_or(self.eof)
+    }
+
+    fn peek_at(&self, ahead: usize) -> &'t Token {
+        self.tokens.get(self.pos + ahead).unwrap_or(self.eof)
+    }
+
+    fn kind(&self) -> &'t TokenKind {
+        &self.peek().kind
+    }
+
+    fn bump(&mut self) -> &'t Token {
+        let token = self.peek();
+        if self.pos < self.tokens.len() {
+            self.pos += 1;
+        }
+        token
+    }
+
+    fn at(&self, kind: &TokenKind) -> bool {
+        self.kind() == kind
+    }
+
+    fn eat(&mut self, kind: &TokenKind) -> bool {
+        let found = self.at(kind);
+        if found {
+            self.bump();
+        }
+        found
+    }
+
+    fn expect(&mut self, kind: &TokenKind, expected: &str) -> Parse<&'t Token> {
+        if self.at(kind) {
+            Ok(self.bump())
+        } else {
+            Err(self.unexpected(expected))
+        }
+    }
+
+    /// The span of the token before the current one.
+    fn prev_span(&self) -> Span {
+        match self.pos.checked_sub(1).and_then(|pos| self.tokens.get(pos)) {
+            Some(token) => token.span,
+            None => self.peek().span,
+        }
+    }
+
+    /// Whether the next token starts a new line where that matters.
+    fn breaks_line(&self) -> bool {
+        self.peek().nl_before && !self.wrapped
+    }
+
+    fn text_of(&self, span: Span) -> &'t str {
+        self.text.get(span.start..span.end).unwrap_or("")
+    }
+
+    // ----- diagnostics -----
+
+    fn report(&mut self, diagnostic: Diagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    fn unexpected(&self, expected: &str) -> Diagnostic {
+        Diagnostic::new(
+            Code::Syntax,
+            self.peek().span,
+            format!("expected {expected}, found {}", self.kind().describe()),
+        )
+    }
+
+    fn not_yet(&self, span: Span, what: &str) -> Diagnostic {
+        Diagnostic::new(
+            Code::NotSupportedYet,
+            span,
+            format!("this version of muga does not support {what} yet"),
+        )
+    }
+
+    fn arrow_function(&self, span: Span) -> Diagnostic {
+        Diagnostic::new(
+            Code::ArrowFunction,
+            span,
+            "an anonymous function is written with `fn`",
+        )
+        .with_fix("write `fn(x) { ... }`")
+    }
+
+    fn enter(&mut self) -> Parse<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(self.too_deep());
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    fn too_deep(&self) -> Diagnostic {
+        Diagnostic::new(
+            Code::TooDeep,
+            self.peek().span,
+            "this code is nested too deeply",
+        )
+        .with_fix("move part of it into a variable or a function")
+    }
+
+    fn too_long(&self) -> Diagnostic {
+        Diagnostic::new(
+            Code::TooDeep,
+            self.peek().span,
+            format!("this expression joins more than {MAX_CHAIN} parts"),
+        )
+        .with_fix("split it into several statements")
+    }
+
+    /// Runs `parse` where line breaks end nothing.
+    fn wrapped<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
+        let saved = (self.wrapped, self.no_record);
+        self.wrapped = true;
+        self.no_record = false;
+        let result = parse(self);
+        (self.wrapped, self.no_record) = saved;
+        result
+    }
+
+    /// Parses `item, item, ...` up to `close`, and leaves `close` in place. A
+    /// comma may follow the last item.
+    fn list<T>(
+        &mut self,
+        close: &TokenKind,
+        mut item: impl FnMut(&mut Self) -> Parse<T>,
+    ) -> Parse<Vec<T>> {
+        let mut items = Vec::new();
+        while !self.at(close) {
+            items.push(item(self)?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    // ----- items -----
+
+    fn module(&mut self) -> Option<Module> {
+        let mut items = Vec::new();
+        let mut complete = true;
+        while !self.at(&TokenKind::Eof) {
+            self.wrapped = false;
+            self.no_record = false;
+            self.depth = 0;
+            match self.item() {
+                Ok(item) => items.push(item),
+                Err(diagnostic) => {
+                    self.report(diagnostic);
+                    complete = false;
+                    self.skip_to_next_item();
+                }
+            }
+        }
+        complete.then_some(Module { items })
+    }
+
+    /// After an error, moves to the next token that starts an item in the
+    /// first column.
+    fn skip_to_next_item(&mut self) {
+        loop {
+            self.bump();
+            let token = self.peek();
+            let starts_item = match &token.kind {
+                TokenKind::Eof => break,
+                TokenKind::Fn | TokenKind::Record | TokenKind::Enum => true,
+                TokenKind::Lower(word) => word == "import" || word == "test",
+                _ => false,
+            };
+            let first_column = token.span.start == 0
+                || self.text.as_bytes().get(token.span.start - 1) == Some(&b'\n');
+            if starts_item && first_column {
+                break;
+            }
+        }
+    }
+
+    fn item(&mut self) -> Parse<Item> {
+        let token = self.peek();
+        match &token.kind {
+            TokenKind::Fn => self.function().map(Item::Fn),
+            TokenKind::Record => self.record().map(Item::Record),
+            TokenKind::Enum => Err(self.not_yet(token.span, "`enum`")),
+            TokenKind::Let => Err(self.not_yet(token.span, "top-level constants")),
+            TokenKind::Lower(word) => Err(self.top_level_word(word, token.span)),
+            _ => Err(self.unexpected("`fn` or `record` at the top level")),
+        }
+    }
+
+    fn top_level_word(&self, word: &str, span: Span) -> Diagnostic {
+        let next = self.peek_at(1);
+        match (word, &next.kind) {
+            ("import", TokenKind::Lower(module)) if STANDARD_MODULES.contains(&module.as_str()) => {
+                Diagnostic::new(
+                    Code::ImportStandardModule,
+                    span.to(next.span),
+                    format!(
+                        "`{module}` is a standard module, and it is available without `import`"
+                    ),
+                )
+                .with_fix("remove this line")
+            }
+            ("import", _) => self.not_yet(span, "`import`"),
+            ("test", TokenKind::Str(_)) => self.not_yet(span, "`test` blocks"),
+            ("const", _) => self.not_yet(span, "top-level constants"),
+            ("def" | "func" | "function" | "fun", _) => {
+                Diagnostic::new(Code::Syntax, span, "a function is declared with `fn`")
+                    .with_fix("write `fn name(param: Type): ReturnType { ... }`")
+            }
+            ("struct" | "class" | "type" | "interface", _) => {
+                Diagnostic::new(Code::Syntax, span, "a record is declared with `record`")
+                    .with_fix("write `record Name { field: Type }`")
+            }
+            _ => self.unexpected("`fn` or `record` at the top level"),
+        }
+    }
+
+    fn function(&mut self) -> Parse<FnDecl> {
+        self.bump();
+        let name = self.value_name("a function name")?;
+        if self.at(&TokenKind::LBracket) || self.at(&TokenKind::Lt) {
+            return Err(self.not_yet(self.peek().span, "functions with type parameters"));
+        }
+        self.expect(&TokenKind::LParen, "`(`")?;
+        let params = self.wrapped(|p| p.list(&TokenKind::RParen, Self::param))?;
+        self.expect(&TokenKind::RParen, "`,` or `)`")?;
+        let ret = self.return_type()?;
+        let body = self.block()?;
+        Ok(FnDecl {
+            name,
+            params,
+            ret,
+            body,
+        })
+    }
+
+    fn param(&mut self) -> Parse<Param> {
+        let token = self.peek();
+        if token.kind == TokenKind::Lower("self".to_string()) {
+            return Err(self.not_yet(token.span, "`self` functions"));
+        }
+        let name = self.value_name("a parameter name")?;
+        if !self.eat(&TokenKind::Colon) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                name.span,
+                format!("the parameter `{}` needs a type", name.name),
+            )
+            .with_fix(format!("write `{}: Type`", name.name)));
+        }
+        let ty = self.type_expr()?;
+        Ok(Param { name, ty })
+    }
+
+    fn return_type(&mut self) -> Parse<TypeExpr> {
+        let token = self.peek();
+        match token.kind {
+            TokenKind::Colon => {
+                self.bump();
+                self.type_expr()
+            }
+            TokenKind::Arrow => {
+                self.bump();
+                let ty = self.type_expr()?;
+                let fix = format!("write `): {}`", self.text_of(ty.span));
+                self.report(
+                    Diagnostic::new(
+                        Code::ReturnType,
+                        token.span,
+                        "the return type follows `:`, not `->`",
+                    )
+                    .with_fix(fix),
+                );
+                Ok(ty)
+            }
+            TokenKind::LBrace => {
+                let span = self.prev_span();
+                self.report(
+                    Diagnostic::new(
+                        Code::ReturnType,
+                        span,
+                        "this function does not state its return type",
+                    )
+                    .with_fix("write `): Unit {` when the function returns no value"),
+                );
+                Ok(TypeExpr {
+                    name: Ident {
+                        name: "Unit".to_string(),
+                        span,
+                    },
+                    args: Vec::new(),
+                    span,
+                })
+            }
+            _ => Err(self.unexpected("`:` and the return type")),
+        }
+    }
+
+    fn record(&mut self) -> Parse<RecordDecl> {
+        self.bump();
+        let name = self.type_name("a record name")?;
+        if self.at(&TokenKind::LBracket) || self.at(&TokenKind::Lt) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.peek().span,
+                "a record cannot have type parameters",
+            ));
+        }
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let fields = self.wrapped(|p| p.list(&TokenKind::RBrace, Self::field))?;
+        if matches!(self.kind(), TokenKind::Lower(_)) && self.peek().nl_before {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.prev_span(),
+                "the fields of a record are separated by commas",
+            )
+            .with_fix("end each field with `,`"));
+        }
+        self.expect(&TokenKind::RBrace, "`,` or `}`")?;
+        Ok(RecordDecl { name, fields })
+    }
+
+    fn field(&mut self) -> Parse<Param> {
+        let name = self.value_name("a field name")?;
+        self.expect(&TokenKind::Colon, "`:` and the type of the field")?;
+        let ty = self.type_expr()?;
+        Ok(Param { name, ty })
+    }
+
+    // ----- names and types -----
+
+    /// A name that is being declared in `snake_case`.
+    fn value_name(&mut self, expected: &str) -> Parse<Ident> {
+        let token = self.peek();
+        let name = match &token.kind {
+            TokenKind::Lower(name) if name == "_" => {
+                return Err(self.not_yet(token.span, "`_` in place of a name"));
+            }
+            TokenKind::Lower(name) | TokenKind::Upper(name) => name,
+            _ => return Err(self.unexpected(expected)),
+        };
+        self.bump();
+        if name.contains(|c: char| c.is_ascii_uppercase()) {
+            let better = to_snake_case(name);
+            self.report(
+                Diagnostic::new(
+                    Code::NameCase,
+                    token.span,
+                    format!("`{name}` is not in `snake_case`, which values and functions use"),
+                )
+                .with_fix(format!("rename it to `{better}`")),
+            );
+        }
+        Ok(Ident {
+            name: name.clone(),
+            span: token.span,
+        })
+    }
+
+    /// A name that is being declared in `PascalCase`.
+    fn type_name(&mut self, expected: &str) -> Parse<Ident> {
+        let token = self.peek();
+        let (TokenKind::Lower(name) | TokenKind::Upper(name)) = &token.kind else {
+            return Err(self.unexpected(expected));
+        };
+        self.bump();
+        if matches!(token.kind, TokenKind::Lower(_)) || name.contains('_') {
+            let better = to_pascal_case(name);
+            self.report(
+                Diagnostic::new(
+                    Code::NameCase,
+                    token.span,
+                    format!("`{name}` is not in `PascalCase`, which types use"),
+                )
+                .with_fix(format!("rename it to `{better}`")),
+            );
+        }
+        Ok(Ident {
+            name: name.clone(),
+            span: token.span,
+        })
+    }
+
+    fn type_expr(&mut self) -> Parse<TypeExpr> {
+        self.enter()?;
+        let result = self.type_expr_inner();
+        self.leave();
+        result
+    }
+
+    fn type_expr_inner(&mut self) -> Parse<TypeExpr> {
+        let token = self.peek();
+        let name = match &token.kind {
+            TokenKind::Upper(name) => name.clone(),
+            TokenKind::Lower(name) => {
+                let better = type_name_for(name);
+                self.report(
+                    Diagnostic::new(
+                        Code::NameCase,
+                        token.span,
+                        format!("`{name}` is not a type: the names of types are capitalized"),
+                    )
+                    .with_fix(format!("write `{better}`")),
+                );
+                better
+            }
+            TokenKind::Fn => return Err(self.not_yet(token.span, "function types")),
+            TokenKind::LParen => {
+                return Err(
+                    Diagnostic::new(Code::Tuple, token.span, "Muga has no tuple types").with_fix(
+                        "declare a record for the values; the type with no value is `Unit`",
+                    ),
+                );
+            }
+            TokenKind::LBracket => {
+                return Err(Diagnostic::new(
+                    Code::Syntax,
+                    token.span,
+                    "a list type is written `List[T]`",
+                )
+                .with_fix("write `List[...]` with the element type in the brackets"));
+            }
+            _ => return Err(self.unexpected("a type")),
+        };
+        self.bump();
+        let mut args = Vec::new();
+        if self.at(&TokenKind::LBracket) && !self.breaks_line() {
+            self.bump();
+            args = self.wrapped(|p| p.list(&TokenKind::RBracket, Self::type_expr))?;
+            self.expect(&TokenKind::RBracket, "`,` or `]`")?;
+        }
+        let next = self.peek();
+        if next.kind == TokenKind::Lt && !self.breaks_line() {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                next.span,
+                "type arguments are written in brackets",
+            )
+            .with_fix(format!("write `{name}[...]`")));
+        }
+        if next.kind == TokenKind::Question && !self.breaks_line() {
+            return Err(
+                Diagnostic::new(Code::Syntax, next.span, "Muga has no `?` types")
+                    .with_fix(format!("write `Option[{name}]`")),
+            );
+        }
+        Ok(TypeExpr {
+            name: Ident {
+                name,
+                span: token.span,
+            },
+            args,
+            span: token.span.to(self.prev_span()),
+        })
+    }
+
+    // ----- blocks and statements -----
+
+    fn block(&mut self) -> Parse<Block> {
+        let open = self.peek();
+        if open.kind != TokenKind::LBrace {
+            return Err(self.unexpected("`{`"));
+        }
+        if self.breaks_line() {
+            self.report(
+                Diagnostic::new(
+                    Code::Layout,
+                    open.span,
+                    "this `{` starts a line, so it does not continue the line before it",
+                )
+                .with_fix("put the `{` at the end of the line before it"),
+            );
+        }
+        self.bump();
+        self.enter()?;
+        let saved = (self.wrapped, self.no_record);
+        self.wrapped = false;
+        self.no_record = false;
+        let stmts = self.statements(open.span);
+        (self.wrapped, self.no_record) = saved;
+        self.leave();
+        let stmts = stmts?;
+        let close = self.bump();
+        Ok(Block {
+            stmts,
+            span: open.span.to(close.span),
+        })
+    }
+
+    /// The statements of a block, up to its `}`.
+    fn statements(&mut self, open: Span) -> Parse<Vec<Stmt>> {
+        let mut stmts = Vec::new();
+        loop {
+            match self.kind() {
+                TokenKind::RBrace => return Ok(stmts),
+                TokenKind::Eof => {
+                    return Err(Diagnostic::new(
+                        Code::Syntax,
+                        open,
+                        "this `{` is never closed",
+                    ));
+                }
+                _ => {}
+            }
+            stmts.push(self.stmt()?);
+            self.end_of_statement()?;
+        }
+    }
+
+    fn end_of_statement(&mut self) -> Parse<()> {
+        let token = self.peek();
+        if token.kind == TokenKind::Semicolon {
+            self.bump();
+            if !self.semicolon_reported {
+                self.semicolon_reported = true;
+                self.report(
+                    Diagnostic::new(
+                        Code::Semicolon,
+                        token.span,
+                        "Muga has no `;`: a statement ends at the line break",
+                    )
+                    .with_fix("remove every `;`, and put each statement on its own line"),
+                );
+            }
+            return Ok(());
+        }
+        if token.nl_before || matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) {
+            return Ok(());
+        }
+        let word_operator = match &token.kind {
+            TokenKind::Lower(word) if word == "and" => Some("&&"),
+            TokenKind::Lower(word) if word == "or" => Some("||"),
+            _ => None,
+        };
+        if let Some(operator) = word_operator {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                token.span,
+                format!("Muga has no `{}` operator", self.text_of(token.span)),
+            )
+            .with_fix(format!("write `{operator}`")));
+        }
+        Err(Diagnostic::new(
+            Code::Syntax,
+            token.span,
+            format!(
+                "expected the statement to end here, found {}",
+                token.kind.describe()
+            ),
+        )
+        .with_fix("put each statement on its own line"))
+    }
+
+    fn stmt(&mut self) -> Parse<Stmt> {
+        let token = self.peek();
+        match &token.kind {
+            TokenKind::Let => {
+                self.bump();
+                let mutable = self.eat(&TokenKind::Mut);
+                self.binding(mutable)
+            }
+            TokenKind::For => self.for_stmt(),
+            TokenKind::While => self.while_stmt(),
+            TokenKind::Fn
+                if matches!(
+                    self.peek_at(1).kind,
+                    TokenKind::Lower(_) | TokenKind::Upper(_)
+                ) =>
+            {
+                Err(Diagnostic::new(
+                    Code::Syntax,
+                    token.span,
+                    "a named function is declared at the top level, not inside another function",
+                ))
+            }
+            TokenKind::Break => Err(self.not_yet(token.span, "`break`")),
+            TokenKind::Continue => Err(self.not_yet(token.span, "`continue`")),
+            TokenKind::Lower(word) if word == "const" || word == "var" => {
+                let next = self.peek_at(1);
+                if matches!(next.kind, TokenKind::Lower(_)) && !next.nl_before {
+                    self.keyword_from_elsewhere(word == "var")
+                } else {
+                    self.expr_stmt()
+                }
+            }
+            _ => self.expr_stmt(),
+        }
+    }
+
+    /// `const x = ...` and `var x = ...`.
+    fn keyword_from_elsewhere(&mut self, mutable: bool) -> Parse<Stmt> {
+        let keyword = self.bump();
+        let stmt = self.binding(mutable)?;
+        let name = match &stmt {
+            Stmt::Let { name, .. } => name.name.as_str(),
+            _ => "x",
+        };
+        let diagnostic = if mutable {
+            Diagnostic::new(Code::VarKeyword, keyword.span, "Muga has no `var`")
+                .with_fix(format!("write `let mut {name} = ...`"))
+        } else {
+            Diagnostic::new(Code::ConstKeyword, keyword.span, "Muga has no `const`")
+                .with_fix(format!("write `let {name} = ...`"))
+        };
+        self.report(diagnostic);
+        Ok(stmt)
+    }
+
+    /// The part of a `let` after the keywords: `name = value`.
+    fn binding(&mut self, mutable: bool) -> Parse<Stmt> {
+        if self.at(&TokenKind::LParen) {
+            return Err(Diagnostic::new(
+                Code::Tuple,
+                self.peek().span,
+                "Muga has no tuples, so a `let` declares one name",
+            )
+            .with_fix("return a record, bind it to one name, and read its fields"));
+        }
+        let name = self.value_name("the name of the variable")?;
+        if self.at(&TokenKind::Colon) {
+            let colon = self.bump();
+            let ty = self.type_expr()?;
+            self.report(
+                Diagnostic::new(
+                    Code::LocalTypeAnnotation,
+                    colon.span.to(ty.span),
+                    "a local variable carries no type annotation: its type is inferred",
+                )
+                .with_fix(format!(
+                    "write `let {}{} = ...`",
+                    if mutable { "mut " } else { "" },
+                    name.name
+                )),
+            );
+        }
+        if !self.eat(&TokenKind::Assign) {
+            return Err(Diagnostic::new(
+                Code::MissingValue,
+                name.span,
+                format!("`{}` is declared without a value", name.name),
+            )
+            .with_fix(format!(
+                "give it a value where it is declared, as in `let {} = ...`",
+                name.name
+            )));
+        }
+        let value = self.expr()?;
+        Ok(Stmt::Let {
+            mutable,
+            name,
+            value,
+        })
+    }
+
+    fn for_stmt(&mut self) -> Parse<Stmt> {
+        self.bump();
+        if self.at(&TokenKind::LParen) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.peek().span,
+                "a `for` loop is written `for name in values`",
+            )
+            .with_fix("write `for i in 0..n { ... }` to count, or `while condition { ... }`"));
+        }
+        let var = self.value_name("the name of the loop variable")?;
+        if self.at(&TokenKind::Comma) {
+            return Err(Diagnostic::new(
+                Code::Tuple,
+                self.peek().span,
+                "a `for` loop has one variable",
+            )
+            .with_fix(
+                "loop over a map with `for entry in map` and read `entry.key` and `entry.value`; count with `for i in 0..list.len()`",
+            ));
+        }
+        self.expect(&TokenKind::In, "`in`")?;
+        let saved = self.no_record;
+        self.no_record = true;
+        let iter = self.for_iter();
+        self.no_record = saved;
+        let iter = iter?;
+        let body = self.block()?;
+        Ok(Stmt::For { var, iter, body })
+    }
+
+    fn for_iter(&mut self) -> Parse<ForIter> {
+        let first = self.expr()?;
+        if !self.eat(&TokenKind::DotDot) {
+            return Ok(ForIter::Values(first));
+        }
+        if self.at(&TokenKind::Assign) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.peek().span,
+                "a range is written `a..b` and leaves out `b`",
+            )
+            .with_fix("write `a..b + 1` to include `b`"));
+        }
+        let end = self.expr()?;
+        Ok(ForIter::Range(first, end))
+    }
+
+    fn while_stmt(&mut self) -> Parse<Stmt> {
+        self.bump();
+        let cond = self.condition()?;
+        let body = self.block()?;
+        Ok(Stmt::While { cond, body })
+    }
+
+    /// An expression before the `{` of a block.
+    fn condition(&mut self) -> Parse<Expr> {
+        let saved = self.no_record;
+        self.no_record = true;
+        let cond = self.expr();
+        self.no_record = saved;
+        cond
+    }
+
+    /// An expression statement, an assignment, or a habit that looks like
+    /// one.
+    fn expr_stmt(&mut self) -> Parse<Stmt> {
+        let target = self.expr()?;
+        if self.breaks_line() {
+            return Ok(Stmt::Expr(target));
+        }
+        let operator = self.peek();
+        match operator.kind {
+            TokenKind::Assign => {
+                self.bump();
+                let value = self.expr()?;
+                let name = self.assignment_target(target)?;
+                Ok(Stmt::Assign { name, value })
+            }
+            TokenKind::ColonAssign => {
+                self.bump();
+                let value = self.expr()?;
+                let name = self.assignment_target(target)?;
+                self.report(
+                    Diagnostic::new(Code::VarKeyword, operator.span, "Muga has no `:=`")
+                        .with_fix(format!("write `let mut {} = ...`", name.name)),
+                );
+                Ok(Stmt::Let {
+                    mutable: true,
+                    name,
+                    value,
+                })
+            }
+            TokenKind::CompoundAssign(symbol) => {
+                self.bump();
+                let value = self.expr()?;
+                let name = self.assignment_target(target)?;
+                let fix = format!(
+                    "write `{} = {} {symbol} {}`",
+                    name.name,
+                    name.name,
+                    self.text_of(value.span)
+                );
+                self.report(
+                    Diagnostic::new(
+                        Code::CompoundAssignment,
+                        operator.span,
+                        format!("Muga has no `{symbol}=`"),
+                    )
+                    .with_fix(fix),
+                );
+                Ok(self.update(name, symbol, value))
+            }
+            TokenKind::Increment(symbol) => {
+                self.bump();
+                let name = self.assignment_target(target)?;
+                self.report(
+                    Diagnostic::new(
+                        Code::CompoundAssignment,
+                        operator.span,
+                        format!("Muga has no `{symbol}{symbol}`"),
+                    )
+                    .with_fix(format!("write `{} = {} {symbol} 1`", name.name, name.name)),
+                );
+                let one = Expr {
+                    kind: ExprKind::Int(1),
+                    span: operator.span,
+                };
+                Ok(self.update(name, symbol, one))
+            }
+            _ => Ok(Stmt::Expr(target)),
+        }
+    }
+
+    /// `name = name <symbol> value`
+    fn update(&self, name: Ident, symbol: char, value: Expr) -> Stmt {
+        let op = match symbol {
+            '+' => BinaryOp::Add,
+            '-' => BinaryOp::Sub,
+            '*' => BinaryOp::Mul,
+            _ => BinaryOp::Div,
+        };
+        let current = Expr {
+            kind: ExprKind::Name(name.name.clone()),
+            span: name.span,
+        };
+        let span = name.span.to(value.span);
+        let value = Expr {
+            kind: ExprKind::Binary(op, Box::new(current), Box::new(value)),
+            span,
+        };
+        Stmt::Assign { name, value }
+    }
+
+    fn assignment_target(&self, target: Expr) -> Parse<Ident> {
+        let diagnostic = match target.kind {
+            ExprKind::Name(name) => {
+                return Ok(Ident {
+                    name,
+                    span: target.span,
+                });
+            }
+            ExprKind::Field { .. } => Diagnostic::new(
+                Code::NotAssignable,
+                target.span,
+                "a field cannot be assigned: a value never changes in place",
+            )
+            .with_fix("build a new record, and assign it to a `let mut` variable"),
+            ExprKind::Index { .. } => Diagnostic::new(
+                Code::NotAssignable,
+                target.span,
+                "an element cannot be assigned: a value never changes in place",
+            )
+            .with_fix(
+                "for a map, write `entries = entries.set(key, value)`; for a list, build a new list in a loop",
+            ),
+            _ => Diagnostic::new(
+                Code::NotAssignable,
+                target.span,
+                "only a variable can be assigned",
+            ),
+        };
+        Err(diagnostic)
+    }
+
+    // ----- expressions -----
+
+    fn expr(&mut self) -> Parse<Expr> {
+        self.enter()?;
+        let result = self.binary(1);
+        self.leave();
+        result
+    }
+
+    fn binary(&mut self, min_precedence: u8) -> Parse<Expr> {
+        let mut left = self.unary()?;
+        let mut links = 0;
+        loop {
+            if self.breaks_line() {
+                break;
+            }
+            let Some((op, precedence)) = binary_operator(self.kind()) else {
+                break;
+            };
+            if precedence < min_precedence {
+                break;
+            }
+            self.bump();
+            links += 1;
+            if links > MAX_CHAIN {
+                return Err(self.too_long());
+            }
+            let right = self.binary(precedence + 1)?;
+            if precedence == COMPARISON
+                && !self.breaks_line()
+                && binary_operator(self.kind()).is_some_and(|(_, next)| next == COMPARISON)
+            {
+                return Err(Diagnostic::new(
+                    Code::Syntax,
+                    self.peek().span,
+                    "comparisons cannot be chained",
+                )
+                .with_fix("join two comparisons with `&&`"));
+            }
+            let span = left.span.to(right.span);
+            left = Expr {
+                kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn unary(&mut self) -> Parse<Expr> {
+        let token = self.peek();
+        let op = match token.kind {
+            TokenKind::Bang => UnaryOp::Not,
+            TokenKind::Minus => UnaryOp::Neg,
+            _ => return self.postfix(),
+        };
+        self.bump();
+        // The smallest `Int` has no positive counterpart, so it is read
+        // together with its sign.
+        if op == UnaryOp::Neg && self.at(&TokenKind::IntLimit) {
+            let number = self.bump();
+            return Ok(Expr {
+                kind: ExprKind::Int(i64::MIN),
+                span: token.span.to(number.span),
+            });
+        }
+        self.enter()?;
+        let operand = self.unary();
+        self.leave();
+        let operand = operand?;
+        let span = token.span.to(operand.span);
+        Ok(Expr {
+            kind: ExprKind::Unary(op, Box::new(operand)),
+            span,
+        })
+    }
+
+    fn postfix(&mut self) -> Parse<Expr> {
+        let mut expr = self.primary()?;
+        let mut links = 0;
+        loop {
+            let token = self.peek();
+            // A line that starts with `.` continues the line before it.
+            if token.kind != TokenKind::Dot && self.breaks_line() {
+                break;
+            }
+            expr = match token.kind {
+                TokenKind::Dot => self.member(expr)?,
+                TokenKind::LBracket => self.index(expr)?,
+                TokenKind::Question => {
+                    self.bump();
+                    let span = expr.span.to(token.span);
+                    Expr {
+                        kind: ExprKind::Try(Box::new(expr)),
+                        span,
+                    }
+                }
+                TokenKind::LParen => {
+                    return Err(Diagnostic::new(
+                        Code::WrongOperation,
+                        token.span,
+                        "only a function that has a name can be called",
+                    ));
+                }
+                TokenKind::ColonColon => {
+                    return Err(
+                        Diagnostic::new(Code::Syntax, token.span, "Muga has no `::`")
+                            .with_fix("read a field or call a method with `.`"),
+                    );
+                }
+                _ => break,
+            };
+            links += 1;
+            if links > MAX_CHAIN {
+                return Err(self.too_long());
+            }
+        }
+        Ok(expr)
+    }
+
+    /// `.name` or `.name(args)` after `recv`.
+    fn member(&mut self, recv: Expr) -> Parse<Expr> {
+        self.bump();
+        let token = self.peek();
+        let name = match &token.kind {
+            TokenKind::Lower(name) => Ident {
+                name: name.clone(),
+                span: token.span,
+            },
+            TokenKind::Int(_) => {
+                return Err(
+                    Diagnostic::new(Code::Tuple, token.span, "Muga has no tuples")
+                        .with_fix("use a record, and read its fields by name"),
+                );
+            }
+            _ => return Err(self.unexpected("the name of a field or a method")),
+        };
+        self.bump();
+        if self.at(&TokenKind::LParen) && !self.breaks_line() {
+            if name.name == "with"
+                && matches!(self.peek_at(1).kind, TokenKind::Lower(_))
+                && self.peek_at(2).kind == TokenKind::Colon
+            {
+                return Err(self
+                    .not_yet(name.span, "`with`")
+                    .with_fix("write a new record with every field"));
+            }
+            let args = self.args()?;
+            let span = recv.span.to(self.prev_span());
+            return Ok(Expr {
+                kind: ExprKind::MethodCall {
+                    recv: Box::new(recv),
+                    name,
+                    args,
+                },
+                span,
+            });
+        }
+        let span = recv.span.to(name.span);
+        Ok(Expr {
+            kind: ExprKind::Field {
+                recv: Box::new(recv),
+                name,
+            },
+            span,
+        })
+    }
+
+    /// `[index]` after `recv`.
+    fn index(&mut self, recv: Expr) -> Parse<Expr> {
+        // Brackets that start with a type name hold type arguments (D-33).
+        if matches!(self.peek_at(1).kind, TokenKind::Upper(_)) {
+            return Err(self.not_yet(self.peek().span, "type arguments in a call"));
+        }
+        self.bump();
+        let index = self.wrapped(Self::expr)?;
+        self.expect(&TokenKind::RBracket, "`]`")?;
+        let span = recv.span.to(self.prev_span());
+        Ok(Expr {
+            kind: ExprKind::Index {
+                recv: Box::new(recv),
+                index: Box::new(index),
+            },
+            span,
+        })
+    }
+
+    /// `(a, b, ...)`
+    fn args(&mut self) -> Parse<Vec<Expr>> {
+        self.bump();
+        let args = self.wrapped(|p| p.list(&TokenKind::RParen, Self::argument))?;
+        self.expect(&TokenKind::RParen, "`,` or `)`")?;
+        Ok(args)
+    }
+
+    fn argument(&mut self) -> Parse<Expr> {
+        let name = self.peek();
+        if matches!(name.kind, TokenKind::Lower(_)) && self.peek_at(1).kind == TokenKind::Colon {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                name.span.to(self.peek_at(1).span),
+                "an argument is not written with a name",
+            )
+            .with_fix("pass the values in the order of the parameters"));
+        }
+        self.expr()
+    }
+
+    fn primary(&mut self) -> Parse<Expr> {
+        let token = self.peek();
+        let span = token.span;
+        let kind = match &token.kind {
+            TokenKind::Int(value) => ExprKind::Int(*value),
+            TokenKind::IntLimit => {
+                return Err(Diagnostic::new(
+                    Code::InvalidNumber,
+                    span,
+                    "this number is too large for an `Int`, which holds 64 bits",
+                ));
+            }
+            TokenKind::True => ExprKind::Bool(true),
+            TokenKind::False => ExprKind::Bool(false),
+            TokenKind::Unit => ExprKind::Unit,
+            TokenKind::Float => return Err(self.not_yet(span, "`Float` numbers")),
+            TokenKind::Str(pieces) => {
+                self.bump();
+                return self.string(pieces, span);
+            }
+            TokenKind::Lower(name) => return self.lower_name(name, span),
+            TokenKind::Upper(name) => return self.upper_name(name, span),
+            TokenKind::LParen => return self.parenthesized(),
+            TokenKind::LBracket => return self.list_literal(),
+            TokenKind::LBrace => return self.map_literal(),
+            TokenKind::Fn => return self.lambda(),
+            TokenKind::If => return self.if_expr(),
+            TokenKind::Return => return self.return_expr(),
+            TokenKind::Match => return Err(self.not_yet(span, "`match`")),
+            TokenKind::Pipe | TokenKind::OrOr => return Err(self.arrow_function(span)),
+            TokenKind::Else => {
+                return Err(Diagnostic::new(
+                    Code::Syntax,
+                    span,
+                    "this `else` does not follow the block of an `if`",
+                ));
+            }
+            other => {
+                if token.nl_before && binary_operator(other).is_some() {
+                    return Err(Diagnostic::new(
+                        Code::Layout,
+                        span,
+                        format!("a line cannot start with {}", other.describe()),
+                    )
+                    .with_fix(
+                        "end the line before it with the operator to continue an expression",
+                    ));
+                }
+                return Err(self.unexpected("an expression"));
+            }
+        };
+        self.bump();
+        Ok(Expr { kind, span })
+    }
+
+    fn string(&mut self, pieces: &'t [StrPiece], span: Span) -> Parse<Expr> {
+        let mut parts = Vec::new();
+        for piece in pieces {
+            match piece {
+                StrPiece::Text(text) => parts.push(StrPart::Text(text.clone())),
+                StrPiece::Code { tokens, span } => {
+                    let Some((eof, tokens)) = tokens.split_last() else {
+                        continue;
+                    };
+                    if tokens.is_empty() {
+                        return Err(Diagnostic::new(
+                            Code::Syntax,
+                            *span,
+                            "this `${}` holds no expression",
+                        ));
+                    }
+                    let mut inner = Parser {
+                        tokens,
+                        eof,
+                        pos: 0,
+                        text: self.text,
+                        diagnostics: &mut *self.diagnostics,
+                        wrapped: true,
+                        no_record: false,
+                        depth: self.depth,
+                        semicolon_reported: self.semicolon_reported,
+                    };
+                    let expr = inner.expr()?;
+                    if !inner.at(&TokenKind::Eof) {
+                        return Err(inner.unexpected("`}`"));
+                    }
+                    parts.push(StrPart::Expr(expr));
+                }
+            }
+        }
+        Ok(Expr {
+            kind: ExprKind::Str(parts),
+            span,
+        })
+    }
+
+    fn lower_name(&mut self, name: &'t str, span: Span) -> Parse<Expr> {
+        self.bump();
+        let next = self.peek();
+        let same_line = !self.breaks_line();
+        match name {
+            "null" | "nil" | "undefined" => {
+                return Err(Diagnostic::new(
+                    Code::NullValue,
+                    span,
+                    format!("Muga has no `{name}`"),
+                )
+                .with_fix("use an `Option`: `None` for no value, and `Some(value)` otherwise"));
+            }
+            "try"
+                if same_line && matches!(next.kind, TokenKind::Lower(_) | TokenKind::Upper(_)) =>
+            {
+                let operand = self.unary()?;
+                let fix = format!("write `{}?`", self.text_of(operand.span));
+                self.report(
+                    Diagnostic::new(
+                        Code::PrefixTry,
+                        span,
+                        "Muga has no `try` before an expression",
+                    )
+                    .with_fix(fix),
+                );
+                let span = span.to(operand.span);
+                return Ok(Expr {
+                    kind: ExprKind::Try(Box::new(operand)),
+                    span,
+                });
+            }
+            "none" if !same_line || next.kind != TokenKind::LParen => {
+                self.report(
+                    Diagnostic::new(Code::VariantSpelling, span, "`none` is written `None`")
+                        .with_fix("write `None`"),
+                );
+                return Ok(variant("None", span, None));
+            }
+            _ => {}
+        }
+        if same_line {
+            match next.kind {
+                TokenKind::FatArrow => return Err(self.arrow_function(span)),
+                TokenKind::ColonColon => {
+                    return Err(Diagnostic::new(Code::Syntax, next.span, "Muga has no `::`")
+                        .with_fix("call a function of a standard module with `.`, as in `json.encode(value)`"));
+                }
+                TokenKind::LParen => {
+                    let args = self.args()?;
+                    return self.call(name, span, args);
+                }
+                _ => {}
+            }
+        }
+        Ok(Expr {
+            kind: ExprKind::Name(name.to_string()),
+            span,
+        })
+    }
+
+    /// `name(args)`, where `span` covers the name.
+    fn call(&mut self, name: &str, span: Span, args: Vec<Expr>) -> Parse<Expr> {
+        let whole = span.to(self.prev_span());
+        match name {
+            "dict" | "map" if args.is_empty() => {
+                return Err(empty_collection(whole, "map", "{}"));
+            }
+            "list" if args.is_empty() => {
+                return Err(empty_collection(whole, "list", "[]"));
+            }
+            "ok" | "err" | "some" => {
+                let better = to_pascal_case(name);
+                self.report(
+                    Diagnostic::new(
+                        Code::VariantSpelling,
+                        span,
+                        format!("`{name}(...)` is written `{better}(...)`"),
+                    )
+                    .with_fix(format!("write `{better}`")),
+                );
+                let mut expr = variant(&better, span, Some(args));
+                expr.span = whole;
+                return Ok(expr);
+            }
+            _ => {}
+        }
+        Ok(Expr {
+            kind: ExprKind::Call {
+                name: Ident {
+                    name: name.to_string(),
+                    span,
+                },
+                args,
+            },
+            span: whole,
+        })
+    }
+
+    fn upper_name(&mut self, name: &'t str, span: Span) -> Parse<Expr> {
+        self.bump();
+        let next = self.peek();
+        if matches!(next.kind, TokenKind::Dot | TokenKind::ColonColon) {
+            return Err(self.qualified(name, span));
+        }
+        if self.breaks_line() {
+            return Ok(variant(name, span, None));
+        }
+        match next.kind {
+            TokenKind::LBrace if !self.no_record => self.record_literal(name, span),
+            TokenKind::LParen => {
+                let args = self.args()?;
+                let mut expr = variant(name, span, Some(args));
+                expr.span = span.to(self.prev_span());
+                Ok(expr)
+            }
+            _ => Ok(variant(name, span, None)),
+        }
+    }
+
+    /// `Name.member` and `Name::member`, which Muga does not have.
+    fn qualified(&self, name: &str, span: Span) -> Diagnostic {
+        let separator = self.peek();
+        let member = self.peek_at(1);
+        let whole = span.to(member.span);
+        match &member.kind {
+            TokenKind::Upper(variant) => Diagnostic::new(
+                Code::QualifiedVariant,
+                whole,
+                format!("a variant is written without the name of its type: `{variant}`"),
+            )
+            .with_fix(format!("write `{variant}`")),
+            TokenKind::Lower(function) if function == "new" => match name {
+                "Map" | "HashMap" | "BTreeMap" | "Dict" | "Object" => {
+                    empty_collection(whole, "map", "{}")
+                }
+                "List" | "Vec" | "Array" | "ArrayList" => empty_collection(whole, "list", "[]"),
+                "String" => Diagnostic::new(
+                    Code::EmptyCollectionSpelling,
+                    whole,
+                    "an empty string is written `\"\"`",
+                )
+                .with_fix("write `\"\"`"),
+                _ => no_type_calls(separator),
+            },
+            _ => no_type_calls(separator),
+        }
+    }
+
+    fn record_literal(&mut self, name: &str, span: Span) -> Parse<Expr> {
+        self.bump();
+        let fields = self.wrapped(|p| p.list(&TokenKind::RBrace, Self::field_value))?;
+        self.expect(&TokenKind::RBrace, "`,` or `}`")?;
+        Ok(Expr {
+            kind: ExprKind::Record {
+                name: Ident {
+                    name: name.to_string(),
+                    span,
+                },
+                fields,
+            },
+            span: span.to(self.prev_span()),
+        })
+    }
+
+    /// `field: value` in a record literal.
+    fn field_value(&mut self) -> Parse<(Ident, Expr)> {
+        let token = self.peek();
+        let TokenKind::Lower(name) = &token.kind else {
+            return Err(self.unexpected("the name of a field"));
+        };
+        self.bump();
+        if !self.eat(&TokenKind::Colon) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                token.span,
+                format!("the field `{name}` needs a value"),
+            )
+            .with_fix(format!("write `{name}: {name}`")));
+        }
+        let value = self.expr()?;
+        Ok((
+            Ident {
+                name: name.clone(),
+                span: token.span,
+            },
+            value,
+        ))
+    }
+
+    fn parenthesized(&mut self) -> Parse<Expr> {
+        let open = self.bump();
+        if self.closes_before_fat_arrow() {
+            return Err(self.arrow_function(open.span));
+        }
+        if self.at(&TokenKind::RParen) {
+            let close = self.bump();
+            let span = open.span.to(close.span);
+            self.report(
+                Diagnostic::new(Code::VariantSpelling, span, "`()` is written `unit`")
+                    .with_fix("write `unit`"),
+            );
+            return Ok(Expr {
+                kind: ExprKind::Unit,
+                span,
+            });
+        }
+        let inner = self.wrapped(Self::expr)?;
+        if self.at(&TokenKind::Comma) {
+            return Err(Diagnostic::new(
+                Code::Tuple,
+                open.span.to(self.peek().span),
+                "Muga has no tuples",
+            )
+            .with_fix("declare a record, and group the values in it"));
+        }
+        let close = self.expect(&TokenKind::RParen, "`)`")?;
+        Ok(Expr {
+            kind: inner.kind,
+            span: open.span.to(close.span),
+        })
+    }
+
+    /// After `(`: whether the matching `)` is followed by `=>`, as in
+    /// `(a, b) => ...`.
+    fn closes_before_fat_arrow(&self) -> bool {
+        let mut open = 0usize;
+        for ahead in 0..64 {
+            let token = self.peek_at(ahead);
+            match token.kind {
+                TokenKind::LParen => open += 1,
+                TokenKind::RParen if open == 0 => {
+                    return self.peek_at(ahead + 1).kind == TokenKind::FatArrow;
+                }
+                TokenKind::RParen => open -= 1,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn list_literal(&mut self) -> Parse<Expr> {
+        let open = self.bump();
+        if self.at(&TokenKind::Colon) && self.peek_at(1).kind == TokenKind::RBracket {
+            let whole = open.span.to(self.peek_at(1).span);
+            return Err(empty_collection(whole, "map", "{}"));
+        }
+        let items = self.wrapped(|p| p.list(&TokenKind::RBracket, Self::expr))?;
+        let close = self.expect(&TokenKind::RBracket, "`,` or `]`")?;
+        Ok(Expr {
+            kind: ExprKind::List(items),
+            span: open.span.to(close.span),
+        })
+    }
+
+    fn map_literal(&mut self) -> Parse<Expr> {
+        let open = self.bump();
+        let entries = self.wrapped(|p| p.list(&TokenKind::RBrace, Self::map_entry))?;
+        let close = self.expect(&TokenKind::RBrace, "`,` or `}`")?;
+        Ok(Expr {
+            kind: ExprKind::Map(entries),
+            span: open.span.to(close.span),
+        })
+    }
+
+    fn map_entry(&mut self) -> Parse<(Expr, Expr)> {
+        let key = self.expr()?;
+        self.expect(&TokenKind::Colon, "`:` after the key of a map entry")?;
+        let value = self.expr()?;
+        Ok((key, value))
+    }
+
+    fn lambda(&mut self) -> Parse<Expr> {
+        let start = self.bump().span;
+        if matches!(self.kind(), TokenKind::Lower(_) | TokenKind::Upper(_)) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                start,
+                "a named function is declared at the top level, not inside an expression",
+            ));
+        }
+        self.expect(&TokenKind::LParen, "`(`")?;
+        let params = self.wrapped(|p| p.list(&TokenKind::RParen, Self::lambda_param))?;
+        self.expect(&TokenKind::RParen, "`,` or `)`")?;
+        if self.at(&TokenKind::Colon) || self.at(&TokenKind::Arrow) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.peek().span,
+                "an anonymous function does not state its return type",
+            )
+            .with_fix("write `fn(x) { ... }`"));
+        }
+        let body = self.block()?;
+        let span = start.to(body.span);
+        Ok(Expr {
+            kind: ExprKind::Lambda { params, body },
+            span,
+        })
+    }
+
+    fn lambda_param(&mut self) -> Parse<Ident> {
+        let name = self.value_name("a parameter name")?;
+        if self.at(&TokenKind::Colon) {
+            return Err(self.not_yet(
+                self.peek().span,
+                "type annotations on the parameters of an anonymous function",
+            ));
+        }
+        Ok(name)
+    }
+
+    fn if_expr(&mut self) -> Parse<Expr> {
+        self.if_branch(1)
+    }
+
+    /// An `if`. `branch` counts it among the `else if` branches of one
+    /// chain, which is as long as its author wrote it and not nested.
+    fn if_branch(&mut self, branch: usize) -> Parse<Expr> {
+        let start = self.bump().span;
+        if self.at(&TokenKind::Let) {
+            return Err(
+                Diagnostic::new(Code::IfLet, start.to(self.peek().span), "Muga has no `if let`")
+                    .with_fix(
+                        "on an `Option`, use `.or(default)` or `.or_err(\"message\")?`; on a `Result`, use `?`",
+                    ),
+            );
+        }
+        let cond = self.condition()?;
+        let then = self.block()?;
+        let mut otherwise = None;
+        let next = self.peek();
+        if next.kind == TokenKind::Else {
+            if self.breaks_line() {
+                self.report(
+                    Diagnostic::new(
+                        Code::Layout,
+                        next.span,
+                        "this `else` starts a line, so it does not continue the `if` before it",
+                    )
+                    .with_fix("write `} else {` on one line"),
+                );
+            }
+            self.bump();
+            if self.at(&TokenKind::If) {
+                if branch >= MAX_CHAIN {
+                    return Err(Diagnostic::new(
+                        Code::TooDeep,
+                        self.peek().span,
+                        format!("this `if` has more than {MAX_CHAIN} branches"),
+                    )
+                    .with_fix("move some of the branches into a function"));
+                }
+                let nested = self.if_branch(branch + 1)?;
+                otherwise = Some(Else::If(Box::new(nested)));
+            } else {
+                otherwise = Some(Else::Block(self.block()?));
+            }
+        } else if let TokenKind::Lower(word) = &next.kind
+            && matches!(word.as_str(), "elif" | "elsif" | "elseif")
+            && !self.breaks_line()
+        {
+            return Err(
+                Diagnostic::new(Code::Syntax, next.span, format!("Muga has no `{word}`"))
+                    .with_fix("write `else if`"),
+            );
+        }
+        let span = start.to(self.prev_span());
+        Ok(Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                then,
+                otherwise,
+            },
+            span,
+        })
+    }
+
+    fn return_expr(&mut self) -> Parse<Expr> {
+        let start = self.bump().span;
+        let ends_here = self.breaks_line()
+            || matches!(
+                self.kind(),
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::Eof
+            );
+        if ends_here {
+            return Err(
+                Diagnostic::new(Code::MissingValue, start, "`return` needs a value")
+                    .with_fix("write `return unit` in a function that returns `Unit`"),
+            );
+        }
+        let value = self.expr()?;
+        let span = start.to(value.span);
+        Ok(Expr {
+            kind: ExprKind::Return(Box::new(value)),
+            span,
+        })
+    }
+}
+
+fn variant(name: &str, span: Span, args: Option<Vec<Expr>>) -> Expr {
+    Expr {
+        kind: ExprKind::Variant {
+            name: Ident {
+                name: name.to_string(),
+                span,
+            },
+            args,
+        },
+        span,
+    }
+}
+
+fn empty_collection(span: Span, what: &str, literal: &str) -> Diagnostic {
+    Diagnostic::new(
+        Code::EmptyCollectionSpelling,
+        span,
+        format!("an empty {what} is written `{literal}`"),
+    )
+    .with_fix(format!("write `{literal}`"))
+}
+
+fn no_type_calls(separator: &Token) -> Diagnostic {
+    if separator.kind == TokenKind::ColonColon {
+        Diagnostic::new(Code::Syntax, separator.span, "Muga has no `::`")
+    } else {
+        Diagnostic::new(
+            Code::Syntax,
+            separator.span,
+            "nothing can be called or read through the name of a type",
+        )
+    }
+}
+
+const COMPARISON: u8 = 3;
+
+/// The binary operator a token stands for, and its precedence. A higher
+/// precedence binds tighter.
+fn binary_operator(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
+    let operator = match kind {
+        TokenKind::OrOr => (BinaryOp::Or, 1),
+        TokenKind::AndAnd => (BinaryOp::And, 2),
+        TokenKind::EqEq => (BinaryOp::Eq, COMPARISON),
+        TokenKind::NotEq => (BinaryOp::Ne, COMPARISON),
+        TokenKind::Lt => (BinaryOp::Lt, COMPARISON),
+        TokenKind::LtEq => (BinaryOp::Le, COMPARISON),
+        TokenKind::Gt => (BinaryOp::Gt, COMPARISON),
+        TokenKind::GtEq => (BinaryOp::Ge, COMPARISON),
+        TokenKind::Plus => (BinaryOp::Add, 4),
+        TokenKind::Minus => (BinaryOp::Sub, 4),
+        TokenKind::Star => (BinaryOp::Mul, 5),
+        TokenKind::Slash => (BinaryOp::Div, 5),
+        TokenKind::Percent => (BinaryOp::Rem, 5),
+        _ => return None,
+    };
+    Some(operator)
+}
+
+/// `LoadConfig` and `totalLines` become `load_config` and `total_lines`.
+fn to_snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut snake = String::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase() {
+            let after_lower =
+                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+            let starts_word = i > 0
+                && chars[i - 1].is_ascii_uppercase()
+                && chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if after_lower || starts_word {
+                snake.push('_');
+            }
+            snake.push(ch.to_ascii_lowercase());
+        } else {
+            snake.push(ch);
+        }
+    }
+    snake
+}
+
+/// `user_info` and `user` become `UserInfo` and `User`.
+fn to_pascal_case(name: &str) -> String {
+    let mut pascal = String::new();
+    for word in name.split('_') {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            pascal.push(first.to_ascii_uppercase());
+            pascal.push_str(chars.as_str());
+        }
+    }
+    pascal
+}
+
+/// The type that a lowercase type name most likely stands for.
+fn type_name_for(name: &str) -> String {
+    let known = match name {
+        "int" | "i32" | "i64" | "integer" | "number" => "Int",
+        "str" | "string" => "String",
+        "bool" | "boolean" => "Bool",
+        "float" | "f64" | "double" => "Float",
+        "void" => "Unit",
+        _ => return to_pascal_case(name),
+    };
+    known.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    fn parse_text(text: &str) -> (Option<Module>, Vec<Diagnostic>) {
+        let mut diagnostics = Vec::new();
+        let tokens = lex(text, &mut diagnostics);
+        let module = parse(&tokens, text, &mut diagnostics);
+        (module, diagnostics)
+    }
+
+    fn codes(text: &str) -> Vec<Code> {
+        parse_text(text).1.iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn the_smallest_int_is_written_with_its_sign() {
+        let stmts = body_of("fn f(): Int {\n  -9223372036854775808\n}\n");
+        assert!(
+            matches!(
+                stmts.as_slice(),
+                [Stmt::Expr(Expr {
+                    kind: ExprKind::Int(i64::MIN),
+                    ..
+                })]
+            ),
+            "the body is not the smallest `Int`"
+        );
+        assert_eq!(
+            codes("fn f(): Int {\n  9223372036854775808\n}\n"),
+            vec![Code::InvalidNumber]
+        );
+    }
+
+    #[test]
+    fn a_long_chain_is_too_long_and_not_too_deep() {
+        let sum = vec!["1"; MAX_CHAIN + 2].join(" + ");
+        let (_, diagnostics) = parse_text(&format!("fn f(): Int {{\n  {sum}\n}}\n"));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic, found {diagnostics:#?}");
+        };
+        assert!(diagnostic.message.contains("joins more than 250 parts"));
+
+        let branches = |count: usize| {
+            let mut text = String::from("fn f(n: Int): Int {\n  if n == 0 {\n    0\n  }");
+            for branch in 1..count {
+                text.push_str(&format!(" else if n == {branch} {{\n    {branch}\n  }}"));
+            }
+            text.push_str(" else {\n    -1\n  }\n}\n");
+            text
+        };
+        assert_eq!(codes(&branches(MAX_CHAIN)), Vec::new());
+        let (_, diagnostics) = parse_text(&branches(MAX_CHAIN + 1));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic, found {diagnostics:#?}");
+        };
+        assert!(diagnostic.message.contains("more than 250 branches"));
+    }
+
+    #[test]
+    fn an_argument_with_a_name_is_answered() {
+        let (_, named) = parse_text("fn f(): Int {\n  g(count: 1)\n}\n");
+        assert!(
+            matches!(named.as_slice(), [d] if d.message.contains("not written with a name")),
+            "{named:#?}"
+        );
+        let (_, with) = parse_text("fn f(u: User): User {\n  u.with(age: 31)\n}\n");
+        assert!(
+            matches!(with.as_slice(), [d] if d.code == Code::NotSupportedYet && d.message.contains("`with`")),
+            "{with:#?}"
+        );
+        let (_, element) = parse_text("fn f(): Unit {\n  m[\"a\"] = 1\n}\n");
+        assert!(
+            matches!(element.as_slice(), [d] if d.fix.as_deref().is_some_and(|fix| fix.contains(".set(key, value)"))),
+            "{element:#?}"
+        );
+    }
+
+    fn body_of(text: &str) -> Vec<Stmt> {
+        let (module, diagnostics) = parse_text(text);
+        assert_eq!(diagnostics, Vec::new(), "{text}");
+        let mut items = module.expect("the module parses").items;
+        match items.pop() {
+            Some(Item::Fn(function)) => function.body.stmts,
+            _ => panic!("expected a function in {text}"),
+        }
+    }
+
+    #[test]
+    fn the_reference_solutions_parse() {
+        for text in [
+            include_str!("../redesign/tasks/01-count-lines-words/solution.muga"),
+            include_str!("../redesign/tasks/02-csv-to-json/solution.muga"),
+            include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
+        ] {
+            let (module, diagnostics) = parse_text(text);
+            assert_eq!(diagnostics, Vec::new());
+            assert!(module.is_some());
+        }
+    }
+
+    #[test]
+    fn a_line_continues_after_an_operator_and_before_a_dot() {
+        let stmts = body_of("fn f(): Int {\n  let x = 1 +\n    2\n  x\n    .abs()\n}\n");
+        assert_eq!(stmts.len(), 2);
+        assert!(matches!(
+            &stmts[1],
+            Stmt::Expr(Expr {
+                kind: ExprKind::MethodCall { .. },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_line_break_ends_a_statement() {
+        let stmts = body_of("fn f(): Unit {\n  g()\n  (h())\n}\n");
+        assert_eq!(stmts.len(), 2);
+    }
+
+    #[test]
+    fn multiplication_binds_tighter_than_comparison_and_logic() {
+        let stmts = body_of("fn f(): Bool {\n  a + b * 2 < c && d || e\n}\n");
+        let Stmt::Expr(expr) = &stmts[0] else {
+            panic!("expected an expression");
+        };
+        let ExprKind::Binary(BinaryOp::Or, left, _) = &expr.kind else {
+            panic!("expected `||` at the top");
+        };
+        let ExprKind::Binary(BinaryOp::And, left, _) = &left.kind else {
+            panic!("expected `&&` under `||`");
+        };
+        assert!(matches!(left.kind, ExprKind::Binary(BinaryOp::Lt, _, _)));
+    }
+
+    #[test]
+    fn a_capitalized_name_before_a_block_is_not_a_record_literal() {
+        let stmts = body_of("fn f(): Unit {\n  if x == None {\n    g()\n  }\n}\n");
+        assert_eq!(stmts.len(), 1);
+    }
+
+    #[test]
+    fn habits_from_other_languages_are_reported_and_parsing_goes_on() {
+        let text = "\
+fn f(a: Int) -> Int {
+  const b = 1;
+  var c = 2
+  d := 3
+  c += 1
+  let e: Int = try g()
+  ok(none)
+}
+";
+        let (module, diagnostics) = parse_text(text);
+        assert!(module.is_some());
+        let codes: Vec<Code> = diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(
+            codes,
+            vec![
+                Code::ReturnType,
+                Code::ConstKeyword,
+                Code::Semicolon,
+                Code::VarKeyword,
+                Code::VarKeyword,
+                Code::CompoundAssignment,
+                Code::LocalTypeAnnotation,
+                Code::PrefixTry,
+                Code::VariantSpelling,
+                Code::VariantSpelling,
+            ]
+        );
+    }
+
+    #[test]
+    fn habits_that_have_no_muga_reading_stop_the_item() {
+        let cases = [
+            ("fn f(): Unit {\n  let x = null\n}\n", Code::NullValue),
+            ("fn f(): Unit {\n  let (a, b) = g()\n}\n", Code::Tuple),
+            ("fn f(): Unit {\n  let p = (1, 2)\n}\n", Code::Tuple),
+            ("fn f(): Unit {\n  xs.map(x => x)\n}\n", Code::ArrowFunction),
+            (
+                "fn f(): Unit {\n  xs.map((a, b) => a)\n}\n",
+                Code::ArrowFunction,
+            ),
+            ("fn f(): Unit {\n  xs.map(|x| x)\n}\n", Code::ArrowFunction),
+            (
+                "fn f(): Unit {\n  if let Some(x) = y {\n  }\n}\n",
+                Code::IfLet,
+            ),
+            (
+                "fn f(): Unit {\n  let m = Map.new()\n}\n",
+                Code::EmptyCollectionSpelling,
+            ),
+            (
+                "fn f(): Unit {\n  let m = HashMap::new()\n}\n",
+                Code::EmptyCollectionSpelling,
+            ),
+            (
+                "fn f(): Unit {\n  let m = dict()\n}\n",
+                Code::EmptyCollectionSpelling,
+            ),
+            (
+                "fn f(): Unit {\n  let m = [:]\n}\n",
+                Code::EmptyCollectionSpelling,
+            ),
+            (
+                "fn f(): Unit {\n  let s = Shape.Circle(r)\n}\n",
+                Code::QualifiedVariant,
+            ),
+            (
+                "fn f(): Unit {\n  let s = Shape::Circle(r)\n}\n",
+                Code::QualifiedVariant,
+            ),
+            ("import json\n", Code::ImportStandardModule),
+            ("fn f(): Unit {\n  u.age = 31\n}\n", Code::NotAssignable),
+            ("fn f(): Unit {\n  return\n}\n", Code::MissingValue),
+            ("fn f(): Unit {\n  let x = 1.5\n}\n", Code::NotSupportedYet),
+            ("enum Shape { Empty }\n", Code::NotSupportedYet),
+        ];
+        for (text, code) in cases {
+            let (module, diagnostics) = parse_text(text);
+            assert!(module.is_none(), "{text}");
+            let codes: Vec<Code> = diagnostics.iter().map(|d| d.code).collect();
+            assert_eq!(codes, vec![code], "{text}");
+        }
+    }
+
+    #[test]
+    fn names_in_the_wrong_case_are_reported_with_the_right_one() {
+        let (_, diagnostics) = parse_text(
+            "fn LoadConfig(maxSize: int): Unit {\n}\nrecord user_info { Name: String }\n",
+        );
+        let fixes: Vec<&str> = diagnostics
+            .iter()
+            .filter_map(|d| d.fix.as_deref())
+            .collect();
+        assert_eq!(
+            fixes,
+            vec![
+                "rename it to `load_config`",
+                "rename it to `max_size`",
+                "write `Int`",
+                "rename it to `UserInfo`",
+                "rename it to `name`",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_in_one_function_does_not_hide_the_next() {
+        let text = "fn f(): Unit {\n  let x = null\n}\n\nfn g(): Unit {\n  let y = nil\n}\n";
+        assert_eq!(codes(text), vec![Code::NullValue, Code::NullValue]);
+    }
+
+    #[test]
+    fn layout_that_does_not_continue_a_line_is_reported() {
+        assert_eq!(
+            codes("fn f(): Unit {\n  if a {\n  }\n  else {\n  }\n}\n"),
+            vec![Code::Layout]
+        );
+        assert_eq!(
+            codes("fn f(): Int {\n  let x = 1\n    + 2\n  x\n}\n"),
+            vec![Code::Layout]
+        );
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_and_not_a_crash() {
+        let text = format!(
+            "fn f(): Int {{\n  {}1{}\n}}\n",
+            "(".repeat(500),
+            ")".repeat(500)
+        );
+        assert_eq!(codes(&text), vec![Code::TooDeep]);
+    }
+}

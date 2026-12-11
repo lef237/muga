@@ -1,8 +1,9 @@
 # Proposed Defaults For The Open Questions
 
 Status: proposed on 2026-12-11. Everything the three-task slice needs was
-accepted on the same day and is now recorded as decisions. The rows under
-[Still Proposed](#still-proposed) are not settled.
+accepted on the same day and is now recorded as decisions. So were the
+defaults for the eight questions that the implementation of the slice raised.
+The rows under [Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -34,6 +35,19 @@ The other 18 defaults that the slice needs were accepted as one batch.
 | O-40, and O-1 for the slice: the standard library | D-39 |
 | O-29: the review gate | D-40 |
 
+Implementing the slice raised eight more questions, O-46 to O-53. The
+implementation followed the default that was proposed for each, and the
+maintainer accepted all eight as proposed. Three of them had real trade-offs:
+O-46, O-47, and O-53. The options that were considered are recorded with the
+decisions.
+
+| Questions | Decision |
+|---|---|
+| O-46, O-48: the order of strings, and the types that `==` and `<` accept | D-41 |
+| O-47, O-51: the exit status after a closed pipe, and the statuses of `muga check` | D-42 |
+| O-49, O-50: which bindings must be used, and `return` without a value | D-43 |
+| O-52, O-53: the output of a child process, and links that lead out of the grants | D-44 |
+
 ## Still Proposed
 
 No slice task needs these. Each row is reviewed when the work that needs it
@@ -47,7 +61,7 @@ The **When** column says what that work is:
 
 | ID | Proposed default | When |
 |---|---|---|
-| O-1 | What D-39 left: an operation is added only when the reference solution of a task uses it. This includes the file operations and file name patterns of task 06, and the exact order that `<` uses on strings. | later |
+| O-1 | What D-39 left: an operation is added only when the reference solution of a task uses it. This includes the file operations and file name patterns of task 06. | later |
 | O-5 | `fn(Int): Bool`. | later |
 | O-7 | `let _ = expr`. | later |
 | O-9 | Both exist. They act on the innermost loop, and there are no labels. | later |

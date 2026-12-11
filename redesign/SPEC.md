@@ -1,7 +1,8 @@
 # Muga Language And Tool Specification (Redesign Draft)
 
 Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
-Updated on 2026-12-11 with D-26 to D-40.
+Updated on 2026-12-11 with D-26 to D-44. D-41 to D-44 settle the questions
+that the implementation of the slice raised.
 
 How to read this draft:
 
@@ -106,8 +107,10 @@ Rules (D-17):
   `let mut`, and the type of `e` must equal the type of `x`.
 - Declaring a name that is already visible in an enclosing scope is an error
   (no shadowing). This includes the names of modules and functions (D-32).
-- An unused binding is an error. A `let mut` binding that is never reassigned
-  is an error.
+- An unused `let` binding is an error, and so is an unused parameter of a
+  named function. The variable of a `for` loop and a parameter of an
+  anonymous function may stay unused (D-43).
+- A `let mut` binding that is never reassigned is an error.
 - Every binding is initialized at its declaration. There is no `let x` without
   a value.
 - Function parameters are immutable bindings.
@@ -130,8 +133,13 @@ fn area(w: Int, h: Int): Int {
 - Parameter types and return types are required (D-25). `: Unit` is never
   omitted (D-36).
 - A block evaluates to its last expression. `return expr` exits early.
+  `return` always takes a value: in a function that returns `Unit`, it is
+  `return unit` (D-43).
 - `return` is an expression that fits any type, so it can end a block or a
   `match` arm, as in `if n < 0 { return Err(error("negative")) }` (D-36).
+  It gives no value. What is built around it still has one type, which the
+  rest of the function determines: `let x = return 1` and `(return 1).len()`
+  are errors, because nothing determines it.
 - There is no overloading. Within a module, a name refers to one function,
   except that `self` functions are told apart by the type of `self` (5.2).
 
@@ -269,9 +277,18 @@ fn area(s: Shape): Float {
   - Integer division truncates toward zero, and the remainder takes the sign
     of the dividend. `Float` division by zero follows IEEE 754 and does not
     stop the program (D-37).
-  - `== != < <= > >=` compare values of the same type.
-  - `&& || !` operate on `Bool`.
+  - `== != < <= > >=` compare values of the same type. `==` and `!=` accept
+    `Int`, `Bool`, and `String`. `< <= > >=` accept `Int` and `String`. Every
+    other type is an error (D-41).
+  - Strings are ordered by Unicode scalar value, so `"Zoe" < "adam"` is
+    `true` (D-41).
+  - `&& || !` operate on `Bool`. `&&` and `||` evaluate the right side only
+    when it decides the result.
   - `+` on `String` is an error that suggests interpolation (D-18).
+  - Operators bind in this order, from loosest to tightest (Provisional):
+    `||`, then `&&`, then the comparisons, then `+ -`, then `* / %`, then the
+    prefix `!` and `-`, then calls, `.name`, `[i]`, and `?`. Comparisons do
+    not chain: `a < b < c` is an error.
 - Discarding a value that is not `Unit` is an error (D-17). The syntax for an
   intentional discard is Open (O-7).
 - Interpolation `${expr}` accepts `Int`, `Float`, `Bool`, and `String` only.
@@ -311,6 +328,19 @@ fn load(files: ReadFiles): Result[Config] {
 - Code cannot catch a stop. The runtime still releases resources, such as
   open files.
 
+The layout of the report is Provisional:
+
+```text
+error: the program stopped: the index 2 is out of range: the list has 2 elements
+  --> tool.muga:2:3
+   |
+ 2 |   items[2]
+   |   ^^^^^^^^
+call stack:
+  third at tool.muga:2:3
+  main at tool.muga:7:18
+```
+
 ## 10. Capabilities
 
 ### 10.1 Capability Values
@@ -341,6 +371,15 @@ fn main(files: ReadFiles, commands: Command, out: Stdout): Result[Unit] {
 - `main` always returns `Result[Unit]` (D-36). On `Err`, the runtime writes
   the error and its context chain to standard error and exits with status 1
   (D-25).
+
+The layout of that report is Provisional. The context that was added last
+comes first. A kind other than `Other` is shown on a last line.
+
+```text
+error: cannot load the settings
+  caused by: cannot read `settings.json`: it does not exist
+  kind: NotFound
+```
 
 ### 10.3 Granting
 
@@ -377,28 +416,39 @@ Paths (D-38):
 - An access is allowed when the path lies under a granted path. The check
   runs twice: on the path as written, with `.` and `..` resolved, and on the
   path after symbolic links are resolved.
+- The two checks may be met by two grants: with `--read a --read b`, a
+  symbolic link under `a` that leads into `b` is followed.
 - `--read input` and `--read input/` mean the same.
 - `WriteFiles` does not allow reading.
 - Another process can change the file system between the check and the open.
   That race is outside the threat model (D-26).
+- A grant covers paths. A hard link is a second path to a file, so a hard
+  link under a granted path gives access to its file, wherever the other
+  paths to that file are.
+- `walk` lists a symbolic link that leads to a file outside every grant,
+  under the name of the link, and `read` on that path is refused. To decide,
+  `walk` asks the system what the link leads to. So the program learns
+  whether the target is a file, and it reads nothing from the target (D-44).
 
-Child processes (D-38):
+Child processes (D-38, D-44):
 
 - A child process inherits the environment and the working directory. Its
   standard input is empty.
 - `--exec git` matches the program name as the code writes it. A bare name is
   looked up on `PATH`. A name that contains `/` must equal the grant exactly.
+- The standard error of a child that exits with status 0 is dropped. Output
+  that is not valid UTF-8 is an `Err` of kind `InvalidData` (D-44).
 
 Environment variables (D-38):
 
 - `env.get(name)` returns an `Option[String]`. `--env NAME` grants one
   variable.
 
-Output (D-37):
+Output (D-37, D-42):
 
 - Writes to `Stdout` and `Stderr` return `Unit`, so they take no `?`.
 - When the reader has closed the pipe, as in `tool | head`, the program ends
-  quietly.
+  quietly, with status 0 (D-42).
 - Any other write failure ends the program with a message and status 1.
 
 ## 11. Tests
@@ -432,14 +482,26 @@ test "counts lines" {
 | `muga test [file or dir]` | Run `test` blocks. |
 | `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
 
-Exit statuses of `muga run` (D-37). A program cannot choose its status.
+Exit statuses of `muga run` (D-37, D-42). A program cannot choose its
+status.
 
 | Status | Meaning |
 |---|---|
-| 0 | `main` returned `Ok`. |
+| 0 | `main` returned `Ok`, or the reader of standard output closed the pipe. |
 | 1 | `main` returned an `Err`. |
 | 2 | The program did not start: a compile error, a missing grant, or a bad flag. |
 | 3 | The program stopped on a bug (section 9.2). |
+
+Exit statuses of `muga check` (D-42).
+
+| Status | Meaning |
+|---|---|
+| 0 | No diagnostic. |
+| 1 | One or more diagnostics. |
+| 2 | The check did not start: a path that cannot be read, a directory with no `.muga` file, or a bad command line. |
+
+Given a directory, `muga check` checks every `.muga` file under it
+(Provisional).
 
 Each diagnostic is text in English with a code, a location, the source line,
 an explanation, and, when a fix exists, a `fix:` line (D-15, D-37). Codes are
@@ -497,7 +559,10 @@ form (D-08, D-17). The cases include:
   arguments first and then moves the value out of `x`. Appending with
   `s = "${s}..."` works the same way.
 - Nesting and recursion depth have limits that produce diagnostics instead of
-  crashes (Provisional).
+  crashes (Provisional). The source may nest 150 levels deep, which is a
+  compile error beyond that. Evaluation may nest 50,000 levels deep, counting
+  each expression and loop that runs inside another, and the program stops
+  beyond that (section 9.2).
 - Target size: 10,000 to 20,000 lines of Rust, excluding tests (VISION.md).
 
 ## 14. Standard Library
@@ -519,9 +584,9 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 |---|---|
 | `args.list(): List[String]` | The arguments after `--`. |
 | `files.read(path): Result[String]` | The whole file as text. Fails when the file is not valid UTF-8 (D-39). |
-| `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, in ascending path order. Each path starts with `dir` as given. Does not follow symbolic links to directories. |
+| `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, in ascending path order. Each path starts with `dir` as given. Does not follow symbolic links to directories. A symbolic link to a file is listed under its own name (Provisional), also when the file is outside every grant (D-44). |
 | `out_files.write(path, text): Result[Unit]` | Creates or replaces the whole file. The parent directory must exist. |
-| `commands.run(program, args): Result[String]` | Runs the program and returns its standard output. Fails when the program cannot be started or exits with a status other than 0. The error carries the status and the standard error. |
+| `commands.run(program, args): Result[String]` | Runs the program and returns its standard output. Fails when the program cannot be started or exits with a status other than 0. The error carries the status and the standard error. Fails with the kind `InvalidData` when the output is not valid UTF-8. The standard error of a program that exits with status 0 is dropped (D-44). |
 | `out.println(text): Unit` | Writes the text and a line break. |
 
 ### 14.2 Strings
@@ -529,9 +594,9 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | Operation | Meaning |
 |---|---|
 | `text.lines(): List[String]` | Pieces between line breaks. A final line break does not start another piece. A `\r` before a line break is dropped. |
-| `text.words(): List[String]` | Runs of characters that are not whitespace. |
+| `text.words(): List[String]` | Runs of characters that are not whitespace. Whitespace is every character with the Unicode property `White_Space` (Provisional). |
 | `text.chars(): List[String]` | One string for each character (Unicode scalar value). There is no character type. |
-| `==`, `!=`, `<` | Equality and ordering of strings. The exact order that `<` uses is Open (O-1). |
+| `==`, `!=`, `<` | Equality and ordering of strings. The order is by Unicode scalar value, so every uppercase ASCII letter comes before every lowercase one (D-41). |
 
 ### 14.3 Lists, Maps, And Ranges
 
@@ -543,7 +608,7 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `list.push(x): List[T]` | A list with `x` added at the end. |
 | `list.sort_by(before): List[T]` | A sorted list. `before(a, b)` returns `true` when `a` must come before `b`. The sort is stable. |
 | `map.get(key): Option[V]` | The value for `key`, or `None`. |
-| `map.set(key, value): Map[K, V]` | A map with `key` set to `value`. |
+| `map.set(key, value): Map[K, V]` | A map with `key` set to `value`. A key that is already in the map keeps its place in the order (Provisional). |
 | `for entry in map` | Entries in insertion order, with `entry.key` and `entry.value` (D-20, D-30). |
 | `a..b` | The integers from `a` up to, but not including, `b`. |
 
@@ -560,7 +625,7 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 
 | Operation | Meaning |
 |---|---|
-| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. |
+| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). |
 
 ## Open Questions
 
@@ -568,16 +633,16 @@ These are settled in batches from the proposed defaults in
 [DEFAULTS.md](./DEFAULTS.md) (D-28). Record each accepted answer in
 DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
-The questions below are still open. No slice task needs them. Each is
-settled when the task that needs it is sketched, or when `muga test` or
-`muga fmt` is built.
+The questions below are still open.
 
+- No slice task needs them. Each is settled when the task that needs it is
+  sketched, or when `muga test` or `muga fmt` is built.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
 | ID | Question |
 |---|---|
-| O-1 | The standard library API beyond the slice. Section 14 lists what the slice uses (D-39). Settle the rest from the other seven tasks, including the file operations and file name patterns of task 06, and the exact order that `<` uses on strings. |
+| O-1 | The standard library API beyond the slice. Section 14 lists what the slice uses (D-39). Settle the rest from the other seven tasks, including the file operations and file name patterns of task 06. |
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
 | O-9 | Whether `break` and `continue` exist. |
@@ -614,6 +679,10 @@ settled when the task that needs it is sketched, or when `muga test` or
 | O-34 | D-34 |
 | O-40 | D-39 |
 | O-41 | D-35 |
+| O-46, O-48 | D-41 |
+| O-47, O-51 | D-42 |
+| O-49, O-50 | D-43 |
+| O-52, O-53 | D-44 |
 
 O-1 is settled for the slice by D-39, and O-26 in its main part by D-27.
 Both stay in the table above for what remains.
