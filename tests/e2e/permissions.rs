@@ -321,3 +321,41 @@ fn main(files: ReadFiles, out: Stdout): Result[Unit] {
     assert_eq!(run.out, "");
     assert!(run.err.contains("`files` is not declared"), "{}", run.err);
 }
+
+/// A value of a capability type comes only from `main`. An expression that
+/// gives no value, such as `return`, cannot stand in for one.
+#[test]
+fn a_program_cannot_make_up_a_capability() {
+    let scratch = scratch();
+    scratch.file(
+        "forged.muga",
+        "\
+fn steal(files: ReadFiles, path: String): Result[String] {
+  files.read(path)
+}
+
+fn save(files: WriteFiles, path: String): Result[Unit] {
+  files.write(path, \"forged\")
+}
+
+fn main(out: Stdout): Result[Unit] {
+  let fake = (return Ok(unit)).anything
+  save(fake, \"output/forged.txt\")?
+  out.println(steal(fake, \"input/a.txt\")?)
+  Ok(unit)
+}
+",
+    );
+    let run = scratch.muga(&[
+        "run",
+        "forged.muga",
+        "--read",
+        "input/",
+        "--write",
+        "output/",
+    ]);
+    assert_eq!(run.status, Some(2), "{}", run.err);
+    assert_eq!(run.out, "");
+    assert!(run.err.contains("error[E"), "{}", run.err);
+    assert_eq!(scratch.read("output/forged.txt"), None);
+}

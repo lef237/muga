@@ -160,6 +160,8 @@ enum Origin {
     LambdaParam(String),
     /// A type that depends on another undetermined type.
     Inferred,
+    /// The type that an expression without a value stands for.
+    NoValue,
 }
 
 struct VarInfo {
@@ -686,7 +688,7 @@ impl Checker<'_> {
             self.require(ty, ret, tail.span);
             return;
         }
-        if self.unifier.unify(ty, ret) {
+        if self.resolve(ty) == Type::Never || self.unifier.unify(ty, ret) {
             return;
         }
         let close = Span::new(body.span.end.saturating_sub(1), body.span.end);
@@ -744,7 +746,9 @@ impl Checker<'_> {
             };
             match groups.iter_mut().find(|(group, _)| *group == root) {
                 Some((_, best)) => {
-                    if self.vars[*best].origin == Origin::Inferred {
+                    if self.vars[*best].origin == Origin::Inferred
+                        || self.vars[var].origin == Origin::NoValue
+                    {
                         *best = var;
                     }
                 }
@@ -783,10 +787,20 @@ impl Checker<'_> {
                     format!("the type of the parameter `{name}` is never determined")
                 }
                 Origin::Inferred => "the type of this expression is never determined".to_string(),
+                Origin::NoValue => {
+                    "this expression leaves the function, so it gives no value to use here"
+                        .to_string()
+                }
             };
-            let diagnostic = Diagnostic::new(Code::UndeterminedType, *span, message).with_fix(
-                "the function must use the value in a way that fixes its type, such as adding an element or passing it on",
-            );
+            let fix = match origin {
+                Origin::NoValue => {
+                    "write the `return` on a line of its own, or as the end of an `if` branch"
+                }
+                _ => {
+                    "the function must use the value in a way that fixes its type, such as adding an element or passing it on"
+                }
+            };
+            let diagnostic = Diagnostic::new(Code::UndeterminedType, *span, message).with_fix(fix);
             self.diagnostics.push(diagnostic);
         }
     }
@@ -955,7 +969,7 @@ impl Checker<'_> {
                     };
                     return ir::Stmt::Set { slot, value };
                 }
-                let (value, ty) = self.expr(value, None);
+                let (value, ty) = self.value(value, None);
                 let slot = self.declare(name, ty, kind);
                 ir::Stmt::Set { slot, value }
             }
@@ -968,7 +982,7 @@ impl Checker<'_> {
                         (ir::Iter::Range(start, end), Type::Int)
                     }
                     ast::ForIter::Values(values) => {
-                        let (values_ir, ty) = self.expr(values, None);
+                        let (values_ir, ty) = self.value(values, None);
                         let element = self.fresh(values.span, Origin::Inferred);
                         if !self.loop_element(&ty, &element, values.span) {
                             self.pending.push(Pending::Loop {
@@ -1021,7 +1035,7 @@ impl Checker<'_> {
                 )),
             };
             self.report(diagnostic);
-            let (value, _) = self.expr(value, None);
+            let (value, _) = self.value(value, None);
             return ir::Stmt::Expr(value);
         };
         let local = &self.context().locals[slot];
@@ -1139,7 +1153,7 @@ impl Checker<'_> {
             Type::Var(_) => return false,
             Type::List(item) => *item,
             Type::Map(key, value) => Type::Entry(key, value),
-            Type::Unknown | Type::Never => Type::Unknown,
+            Type::Unknown => Type::Unknown,
             other => {
                 let shown = self.show(&other);
                 let diagnostic = Diagnostic::new(
@@ -1160,8 +1174,20 @@ impl Checker<'_> {
         };
         if yielded == Type::Unknown {
             self.unifier.give_up(element);
-        } else {
-            self.unifier.unify(element, &yielded);
+        } else if !self.unifier.unify(element, &yielded) {
+            // The body was checked before the type of the values was known,
+            // and it uses the loop variable as another type.
+            let used = self.show(element);
+            let given = self.show(&yielded);
+            self.report(
+                Diagnostic::new(
+                    Code::TypeMismatch,
+                    span,
+                    format!(
+                        "this loop goes over values of type `{given}`, but its body uses them as `{used}`"
+                    ),
+                ),
+            );
         }
         true
     }
@@ -1198,7 +1224,49 @@ impl Checker<'_> {
         value
     }
 
+    /// Checks an expression whose value goes on into something else: a
+    /// variable, a larger value, or an operation.
+    ///
+    /// An expression that gives no value, such as `return`, then stands for
+    /// a value of one type, which the rest of the function determines like
+    /// every other inferred type. The type `Never` so never becomes part of
+    /// another type and is never the type of a variable. If it did, one
+    /// variable could be used as two types.
+    fn value(&mut self, expr: &ast::Expr, hint: Option<&Type>) -> (ir::Expr, Type) {
+        let (value, ty) = self.expr(expr, hint);
+        if self.resolve(&ty) == Type::Never {
+            let ty = self.fresh(expr.span, Origin::NoValue);
+            return (value, ty);
+        }
+        (value, ty)
+    }
+
+    /// Checks an argument of a call. This is the one place where an
+    /// anonymous function can be written.
+    fn argument(&mut self, arg: &ast::Expr, hint: Option<&Type>) -> (ir::Expr, Type) {
+        let ast::ExprKind::Lambda { params, body } = &arg.kind else {
+            return self.value(arg, hint);
+        };
+        let (kind, ty) = self.lambda(params, body, arg.span, hint);
+        let value = ir::Expr {
+            kind,
+            span: arg.span,
+        };
+        (value, ty)
+    }
+
+    fn expect_argument(&mut self, arg: &ast::Expr, want: &Type) -> ir::Expr {
+        let (value, got) = self.argument(arg, Some(want));
+        self.require(&got, want, arg.span);
+        value
+    }
+
+    /// Requires a value of type `want`. An expression that gives no value
+    /// fits every type (D-36).
     fn require(&mut self, got: &Type, want: &Type, span: Span) {
+        if self.resolve(got) == Type::Never {
+            return;
+        }
         if !self.unifier.unify(got, want) {
             self.mismatch(span, want, got);
         }
@@ -1297,13 +1365,27 @@ impl Checker<'_> {
                         )
                         .with_fix("use a `for` loop that builds the result, so that `return` leaves the function"),
                     );
-                    self.expr(value, None);
+                    self.value(value, None);
                     return (K::Unit, Type::Unknown);
                 };
                 let value = self.expect(value, &ret);
                 (K::Return(Box::new(value)), Type::Never)
             }
-            ast::ExprKind::Lambda { params, body } => self.lambda(params, body, span, hint),
+            ast::ExprKind::Lambda { params, body } => {
+                self.error(
+                    Code::NotSupportedYet,
+                    span,
+                    "this version of muga supports an anonymous function only as an argument of a call; pass it straight to the call that uses it",
+                );
+                // The body is still checked, so that what it uses counts as
+                // used.
+                if let (_, Type::Fn(params, ret)) = self.lambda(params, body, span, None) {
+                    for ty in params.iter().chain([&*ret]) {
+                        self.unifier.give_up(ty);
+                    }
+                }
+                (K::Unit, Type::Unknown)
+            }
         }
     }
 
@@ -1313,7 +1395,7 @@ impl Checker<'_> {
             match part {
                 ast::StrPart::Text(text) => pieces.push(ir::Part::Text(text.clone())),
                 ast::StrPart::Expr(expr) => {
-                    let (value, ty) = self.expr(expr, None);
+                    let (value, ty) = self.value(expr, None);
                     if !self.check_interpolation(&ty, expr.span) {
                         self.pending.push(Pending::Interpolate {
                             ty,
@@ -1337,7 +1419,7 @@ impl Checker<'_> {
     fn check_interpolation(&mut self, ty: &Type, span: Span) -> bool {
         match self.resolve(ty) {
             Type::Var(_) => return false,
-            Type::Int | Type::Bool | Type::String | Type::Unknown | Type::Never => {}
+            Type::Int | Type::Bool | Type::String | Type::Unknown => {}
             other => {
                 let shown = self.show(&other);
                 let text = self.snippet(span);
@@ -1401,7 +1483,7 @@ impl Checker<'_> {
                     Some(Type::Result(ok)) => Some(&**ok),
                     _ => None,
                 };
-                let (value, ty) = self.expr(value, inner);
+                let (value, ty) = self.value(value, inner);
                 (K::Ok(Box::new(value)), Type::result(ty))
             }
             ("Some", Some([value])) => {
@@ -1409,7 +1491,7 @@ impl Checker<'_> {
                     Some(Type::Option(inner)) => Some(&**inner),
                     _ => None,
                 };
-                let (value, ty) = self.expr(value, inner);
+                let (value, ty) = self.value(value, inner);
                 (K::Some(Box::new(value)), Type::option(ty))
             }
             ("Err", Some([value])) => {
@@ -1483,7 +1565,7 @@ impl Checker<'_> {
 
     /// The value inside `Err(...)`, which must be an `Error` (D-29).
     fn error_value(&mut self, value: &ast::Expr) -> ir::Expr {
-        let (value_ir, ty) = self.expr(value, Some(&Type::Error));
+        let (value_ir, ty) = self.value(value, Some(&Type::Error));
         if self.resolve(&ty) == Type::String {
             let text = self.snippet(value.span);
             self.report(
@@ -1502,9 +1584,10 @@ impl Checker<'_> {
 
     /// Checks expressions whose values go nowhere, to report what is wrong
     /// inside them.
-    fn check_all(&mut self, exprs: &[ast::Expr]) {
-        for expr in exprs {
-            self.expr(expr, None);
+    /// Checks the arguments of a call that has already been reported.
+    fn check_all(&mut self, args: &[ast::Expr]) {
+        for arg in args {
+            self.argument(arg, None);
         }
     }
 
@@ -1546,7 +1629,7 @@ impl Checker<'_> {
 
     fn map_key_is_valid(&mut self, ty: &Type, span: Span) -> bool {
         match self.resolve(ty) {
-            Type::String | Type::Int | Type::Unknown | Type::Never | Type::Var(_) => true,
+            Type::String | Type::Int | Type::Unknown | Type::Var(_) => true,
             other => {
                 let shown = self.show(&other);
                 self.error(
@@ -1572,7 +1655,7 @@ impl Checker<'_> {
                 format!("`{}` is not a record", name.name),
             );
             for (_, value) in fields {
-                self.expr(value, None);
+                self.value(value, None);
             }
             return (K::Unit, Type::Unknown);
         };
@@ -1594,7 +1677,7 @@ impl Checker<'_> {
                         )
                     ),
                 );
-                self.expr(value, None);
+                self.value(value, None);
                 continue;
             };
             if std::mem::replace(&mut given[index], true) {
@@ -1646,8 +1729,8 @@ impl Checker<'_> {
                 (pair(left, right), Type::Bool)
             }
             BinaryOp::Add => {
-                let (left_ir, left_ty) = self.expr(left, None);
-                let (right_ir, right_ty) = self.expr(right, None);
+                let (left_ir, left_ty) = self.value(left, None);
+                let (right_ir, right_ty) = self.value(right, None);
                 let types = (self.resolve(&left_ty), self.resolve(&right_ty));
                 if matches!(types, (Type::Unknown, _) | (_, Type::Unknown)) {
                     return (K::Unit, Type::Unknown);
@@ -1683,8 +1766,8 @@ impl Checker<'_> {
             | BinaryOp::Le
             | BinaryOp::Gt
             | BinaryOp::Ge => {
-                let (left_ir, left_ty) = self.expr(left, None);
-                let (right_ir, right_ty) = self.expr(right, Some(&left_ty));
+                let (left_ir, left_ty) = self.value(left, None);
+                let (right_ir, right_ty) = self.value(right, Some(&left_ty));
                 if !self.unifier.unify(&left_ty, &right_ty) {
                     self.error(
                         Code::Comparison,
@@ -1723,7 +1806,7 @@ impl Checker<'_> {
         let ordered = !matches!(op, BinaryOp::Eq | BinaryOp::Ne);
         match self.resolve(ty) {
             Type::Var(_) => return false,
-            Type::Int | Type::String | Type::Unknown | Type::Never => {}
+            Type::Int | Type::String | Type::Unknown => {}
             Type::Bool if !ordered => {}
             other => {
                 let shown = self.show(&other);
@@ -1874,7 +1957,7 @@ impl Checker<'_> {
         let values = args
             .iter()
             .zip(params)
-            .map(|(arg, param)| self.expect(arg, param))
+            .map(|(arg, param)| self.expect_argument(arg, param))
             .collect();
         Some(values)
     }
@@ -1889,7 +1972,7 @@ impl Checker<'_> {
         if let Some(module) = self.module_named(recv) {
             return self.module_call(module, name, args, span);
         }
-        let (recv_ir, recv_ty) = self.expr(recv, None);
+        let (recv_ir, recv_ty) = self.value(recv, None);
         let recv_type = self.resolve(&recv_ty);
         let method = |site, recv, args| K::Method {
             site,
@@ -1897,7 +1980,7 @@ impl Checker<'_> {
             args,
         };
         match &recv_type {
-            Type::Unknown | Type::Never => {
+            Type::Unknown => {
                 self.check_all(args);
                 (K::Unit, Type::Unknown)
             }
@@ -1907,7 +1990,7 @@ impl Checker<'_> {
                 let mut values = Vec::new();
                 let mut types = Vec::new();
                 for arg in args {
-                    let (value, ty) = self.expr(arg, None);
+                    let (value, ty) = self.argument(arg, None);
                     values.push(value);
                     types.push((ty, arg.span));
                 }
@@ -1999,7 +2082,7 @@ impl Checker<'_> {
             self.check_all(args);
             return (K::Unit, Type::String);
         };
-        let (value_ir, ty) = self.expr(value, None);
+        let (value_ir, ty) = self.value(value, None);
         if !self.check_json(&ty, value.span) {
             self.pending.push(Pending::Json {
                 ty,
@@ -2045,11 +2128,11 @@ impl Checker<'_> {
     fn json_culprit(&self, ty: &Type, seen: &mut Vec<usize>) -> Option<Option<Type>> {
         match self.resolve(ty) {
             Type::Var(_) => Some(None),
-            Type::String | Type::Int | Type::Bool | Type::Unknown | Type::Never => None,
+            Type::String | Type::Int | Type::Bool | Type::Unknown => None,
             Type::List(element) | Type::Option(element) => self.json_culprit(&element, seen),
             Type::Map(key, value) => match self.resolve(&key) {
                 Type::Var(_) => Some(None),
-                Type::String | Type::Unknown | Type::Never => self.json_culprit(&value, seen),
+                Type::String | Type::Unknown => self.json_culprit(&value, seen),
                 _ => Some(Some(self.unifier.zonk(ty))),
             },
             Type::Record(id) => {
@@ -2147,7 +2230,7 @@ impl Checker<'_> {
             );
             return (K::Unit, Type::Unknown);
         }
-        let (recv_ir, recv_ty) = self.expr(recv, None);
+        let (recv_ir, recv_ty) = self.value(recv, None);
         let site = self.field_sites.len();
         let (position, ty) = match self.resolve(&recv_ty) {
             Type::Var(_) => {
@@ -2179,7 +2262,7 @@ impl Checker<'_> {
         let text = name.name.as_str();
         let shown = self.show(recv);
         let diagnostic = match recv {
-            Type::Unknown | Type::Never => return None,
+            Type::Unknown => return None,
             Type::Record(id) => {
                 let fields = &self.records[*id].fields;
                 if let Some(position) = fields.iter().position(|(field, _)| field == text) {
@@ -2227,7 +2310,7 @@ impl Checker<'_> {
     }
 
     fn index(&mut self, recv: &ast::Expr, index: &ast::Expr) -> (K, Type) {
-        let (recv_ir, recv_ty) = self.expr(recv, None);
+        let (recv_ir, recv_ty) = self.value(recv, None);
         let recv_text = self.snippet(recv.span);
         let index_text = self.snippet(index.span);
         let element = match self.resolve(&recv_ty) {
@@ -2240,7 +2323,7 @@ impl Checker<'_> {
             other => {
                 let shown = self.show(&other);
                 let diagnostic = match other {
-                    Type::Unknown | Type::Never => None,
+                    Type::Unknown => None,
                     Type::Map(..) => Some(
                         Diagnostic::new(
                             Code::WrongOperation,
@@ -2270,7 +2353,7 @@ impl Checker<'_> {
                 if let Some(diagnostic) = diagnostic {
                     self.report(diagnostic);
                 }
-                self.expr(index, None);
+                self.value(index, None);
                 return (K::Unit, Type::Unknown);
             }
         };
@@ -2283,7 +2366,7 @@ impl Checker<'_> {
     }
 
     fn try_operator(&mut self, inner: &ast::Expr, span: Span) -> (K, Type) {
-        let (inner_ir, ty) = self.expr(inner, None);
+        let (inner_ir, ty) = self.value(inner, None);
         let question = Span::new(span.end.saturating_sub(1), span.end);
         let Some(ret) = self.context().ret.clone() else {
             self.report(
@@ -2304,7 +2387,7 @@ impl Checker<'_> {
                 self.unifier.unify(&ty, &Type::result(value.clone()));
                 value
             }
-            Type::Unknown | Type::Never => Type::Unknown,
+            Type::Unknown => Type::Unknown,
             Type::Option(_) => {
                 self.report(
                     Diagnostic::new(
@@ -2354,7 +2437,7 @@ impl Checker<'_> {
         let cond = self.expect(cond, &Type::Bool);
         let Some(otherwise) = otherwise else {
             let (then_ir, then_ty) = self.block(then, None);
-            if !self.unifier.unify(&then_ty, &Type::Unit) {
+            if self.resolve(&then_ty) != Type::Never && !self.unifier.unify(&then_ty, &Type::Unit) {
                 let value = match then.stmts.last() {
                     Some(ast::Stmt::Expr(tail)) => tail.span,
                     _ => then.span,
@@ -2449,6 +2532,11 @@ impl Checker<'_> {
             self.declare(param, ty.clone(), LocalKind::LambdaParam);
         }
         let (body, body_ty) = self.block(body, ret_hint.as_ref());
+        let body_ty = if self.resolve(&body_ty) == Type::Never {
+            self.fresh(span, Origin::NoValue)
+        } else {
+            body_ty
+        };
         let context = self.contexts.pop().unwrap_or_else(|| Context::new(None));
         self.report_unused(&context);
         let lambda = ir::Lambda {
@@ -2522,7 +2610,7 @@ impl Checker<'_> {
                 if let Type::Var(_) = recv {
                     return false;
                 }
-                if matches!(recv, Type::Unknown | Type::Never) {
+                if recv == Type::Unknown {
                     self.unifier.give_up(result);
                     return true;
                 }
@@ -3104,6 +3192,156 @@ fn show(out: Stdout, people: List[Person], notes: Map[String, Bool]): Result[Uni
             Code::UnknownMember,
             "the module `json` has no function `stringify`",
             "write `json.encode(items)`",
+        );
+    }
+
+    #[test]
+    fn a_return_fits_where_a_value_is_expected() {
+        let text = "\
+fn pick(n: Int, out: Stdout): Result[Int] {
+  if n < 0 {
+    return Err(error(\"negative\"))
+  }
+  let doubled = if n > 100 { return Ok(100) } else { n * 2 }
+  out.println(if n == 0 { \"zero\" } else { return Ok(doubled) })
+  Ok(doubled)
+}
+
+fn last(n: Int): Int {
+  return n
+}
+";
+        assert_eq!(diagnose(text), Vec::new());
+    }
+
+    /// A `return` gives no value, so nothing can be built on it. If it could
+    /// stand for any type at every use, one variable could be used as two
+    /// types, and a function could make up a capability.
+    #[test]
+    fn a_return_gives_no_value_to_build_on() {
+        let made_up = diagnose(
+            "\
+fn steal(files: ReadFiles, path: String): Result[String] {
+  files.read(path)
+}
+
+fn main(out: Stdout): Result[Unit] {
+  let fake = (return Ok(unit)).anything
+  out.println(steal(fake, \"secret.txt\")?)
+  Ok(unit)
+}
+",
+        );
+        expect_one(
+            &made_up,
+            Code::UndeterminedType,
+            "leaves the function, so it gives no value",
+            "on a line of its own",
+        );
+
+        let skipped = diagnose_body("  (return Ok(unit)).whatever(out.println(name))");
+        expect_one(
+            &skipped,
+            Code::UndeterminedType,
+            "leaves the function",
+            "on a line of its own",
+        );
+
+        let in_a_list =
+            diagnose_body("  let made = [return Ok(unit)]\n  out.println(\"${made.len()}\")");
+        expect_one(
+            &in_a_list,
+            Code::UndeterminedType,
+            "the element type of this list is never determined",
+            "fixes its type",
+        );
+    }
+
+    #[test]
+    fn a_value_around_a_return_has_one_type() {
+        let two_types = diagnose_body(
+            "  let mut found = []
+  if items.len() > 100 {
+    found = found.push(Some(return Ok(unit)))
+  }
+  found = found.push(Some(5))
+  found = found.push(Some(name))
+  out.println(\"${found.len()}\")",
+        );
+        expect_one(
+            &two_types,
+            Code::TypeMismatch,
+            "expected `Option[Int]`, found `Option[String]`",
+            "",
+        );
+
+        let branches = diagnose_body(
+            "  let picked = if items.len() > 100 { Some(return Ok(unit)) } else { Some(5) }
+  out.println(picked.or(name))",
+        );
+        assert_eq!(
+            codes(&branches),
+            [Code::TypeMismatch, Code::TypeMismatch],
+            "{branches:#?}"
+        );
+    }
+
+    /// The body of a loop can be checked before the type of what the loop
+    /// goes over is known. The two must still agree.
+    #[test]
+    fn a_loop_variable_has_the_type_of_the_values() {
+        let text = "\
+fn main(out: Stdout): Result[Unit] {
+  let mut rows = []
+  let mut labels = [\"x\"]
+  let mut round = 0
+  while round < 2 {
+    for row in rows {
+      for cell in row {
+        labels = labels.push(cell)
+      }
+    }
+    rows = rows.push([1, 2])
+    round = round + 1
+  }
+  out.println(json.encode(labels))
+  Ok(unit)
+}
+";
+        expect_one(
+            &diagnose(text),
+            Code::TypeMismatch,
+            "this loop goes over values of type `Int`, but its body uses them as `String`",
+            "",
+        );
+    }
+
+    #[test]
+    fn an_anonymous_function_is_written_only_as_an_argument() {
+        let argument = diagnose_body(
+            "  let limit = items.len()
+  out.println(\"${items.sort_by(fn(a, b) { a + limit < b }).len()}\")",
+        );
+        assert_eq!(argument, Vec::new());
+
+        let in_a_list = diagnose_body(
+            "  let compare = [fn(a, b) { a < b }]\n  out.println(\"${compare.len()}\")",
+        );
+        expect_one(
+            &in_a_list,
+            Code::NotSupportedYet,
+            "only as an argument of a call",
+            "",
+        );
+
+        let in_a_branch = diagnose_body(
+            "  let compare = if items.len() > 1 { fn(a, b) { a < b } } else { fn(a, b) { a > b } }
+  out.println(\"${items.sort_by(compare).len()}\")",
+        );
+        assert_eq!(
+            codes(&in_a_branch),
+            [Code::NotSupportedYet, Code::NotSupportedYet],
+            "{in_a_branch:#?}"
         );
     }
 

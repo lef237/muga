@@ -154,7 +154,19 @@ impl Unifier {
         let a = self.resolve(a);
         let b = self.resolve(b);
         match (&a, &b) {
-            (Type::Unknown | Type::Never, _) | (_, Type::Unknown | Type::Never) => true,
+            // A mistake was reported where the unknown type comes from. A
+            // variable that meets it is settled, so that it is not reported
+            // again as a type that nothing determines.
+            (Type::Unknown, other) | (other, Type::Unknown) => {
+                if let Type::Var(var) = other {
+                    self.bindings[*var] = Some(Type::Unknown);
+                }
+                true
+            }
+            // `Never` is the type of an expression that gives no value. The
+            // checker handles it before it compares types, so it is never
+            // bound to a variable and never part of another type.
+            (Type::Never, other) | (other, Type::Never) => *other == Type::Never,
             (Type::Var(x), Type::Var(y)) if x == y => true,
             (Type::Var(var), other) | (other, Type::Var(var)) => {
                 if self.occurs(*var, other) {
@@ -229,11 +241,22 @@ mod tests {
     }
 
     #[test]
-    fn never_and_unknown_fit_any_type_without_binding_it() {
+    fn unknown_fits_any_type_and_settles_a_variable() {
         let mut unifier = Unifier::default();
         let var = unifier.fresh();
-        assert!(unifier.unify(&var, &Type::Never));
+        assert!(unifier.unify(&var, &Type::Unknown));
         assert!(unifier.unify(&Type::Unknown, &Type::Int));
+        assert_eq!(unifier.zonk(&var), Type::Unknown);
+        assert!(unifier.unify(&var, &Type::String));
+    }
+
+    #[test]
+    fn never_is_not_bound_to_a_variable_and_fits_no_other_type() {
+        let mut unifier = Unifier::default();
+        let var = unifier.fresh();
+        assert!(!unifier.unify(&var, &Type::Never));
         assert_eq!(unifier.zonk(&var), var);
+        assert!(!unifier.unify(&Type::Never, &Type::Int));
+        assert!(!unifier.unify(&Type::option(Type::Never), &Type::option(Type::Int)));
     }
 }
