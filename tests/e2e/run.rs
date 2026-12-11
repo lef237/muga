@@ -153,8 +153,8 @@ fn main(out: Stdout): Result[Unit] {
     );
 }
 
-/// D-37: when the reader closes the pipe, as in `tool | head -1`, the
-/// program ends quietly.
+/// D-37 and D-42: when the reader closes the pipe, as in `tool | head -1`,
+/// the program ends quietly, with status 0.
 #[test]
 fn a_program_ends_quietly_when_the_reader_closes_the_pipe() {
     let scratch = Scratch::new();

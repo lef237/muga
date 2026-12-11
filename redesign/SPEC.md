@@ -1,8 +1,8 @@
 # Muga Language And Tool Specification (Redesign Draft)
 
 Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
-Updated on 2026-12-11 with D-26 to D-40, and with the open questions that the
-implementation of the slice raised (O-46 to O-53).
+Updated on 2026-12-11 with D-26 to D-44. D-41 to D-44 settle the questions
+that the implementation of the slice raised.
 
 How to read this draft:
 
@@ -107,9 +107,10 @@ Rules (D-17):
   `let mut`, and the type of `e` must equal the type of `x`.
 - Declaring a name that is already visible in an enclosing scope is an error
   (no shadowing). This includes the names of modules and functions (D-32).
-- An unused binding is an error. A `let mut` binding that is never reassigned
-  is an error. Whether the first rule also covers parameters and loop
-  variables is Open (O-49).
+- An unused `let` binding is an error, and so is an unused parameter of a
+  named function. The variable of a `for` loop and a parameter of an
+  anonymous function may stay unused (D-43).
+- A `let mut` binding that is never reassigned is an error.
 - Every binding is initialized at its declaration. There is no `let x` without
   a value.
 - Function parameters are immutable bindings.
@@ -132,7 +133,8 @@ fn area(w: Int, h: Int): Int {
 - Parameter types and return types are required (D-25). `: Unit` is never
   omitted (D-36).
 - A block evaluates to its last expression. `return expr` exits early.
-  Whether `return` may stand without a value is Open (O-50).
+  `return` always takes a value: in a function that returns `Unit`, it is
+  `return unit` (D-43).
 - `return` is an expression that fits any type, so it can end a block or a
   `match` arm, as in `if n < 0 { return Err(error("negative")) }` (D-36).
   It gives no value. What is built around it still has one type, which the
@@ -275,8 +277,11 @@ fn area(s: Shape): Float {
   - Integer division truncates toward zero, and the remainder takes the sign
     of the dividend. `Float` division by zero follows IEEE 754 and does not
     stop the program (D-37).
-  - `== != < <= > >=` compare values of the same type. Which types they
-    accept is Open (O-48).
+  - `== != < <= > >=` compare values of the same type. `==` and `!=` accept
+    `Int`, `Bool`, and `String`. `< <= > >=` accept `Int` and `String`. Every
+    other type is an error (D-41).
+  - Strings are ordered by Unicode scalar value, so `"Zoe" < "adam"` is
+    `true` (D-41).
   - `&& || !` operate on `Bool`. `&&` and `||` evaluate the right side only
     when it decides the result.
   - `+` on `String` is an error that suggests interpolation (D-18).
@@ -420,28 +425,30 @@ Paths (D-38):
 - A grant covers paths. A hard link is a second path to a file, so a hard
   link under a granted path gives access to its file, wherever the other
   paths to that file are.
-- What `walk` does with a symbolic link that leads outside every grant is
-  Open (O-53).
+- `walk` lists a symbolic link that leads to a file outside every grant,
+  under the name of the link, and `read` on that path is refused. To decide,
+  `walk` asks the system what the link leads to. So the program learns
+  whether the target is a file, and it reads nothing from the target (D-44).
 
-Child processes (D-38):
+Child processes (D-38, D-44):
 
 - A child process inherits the environment and the working directory. Its
   standard input is empty.
 - `--exec git` matches the program name as the code writes it. A bare name is
   looked up on `PATH`. A name that contains `/` must equal the grant exactly.
-- What happens to the standard error of a child that succeeds, and to output
-  that is not UTF-8, is Open (O-52).
+- The standard error of a child that exits with status 0 is dropped. Output
+  that is not valid UTF-8 is an `Err` of kind `InvalidData` (D-44).
 
 Environment variables (D-38):
 
 - `env.get(name)` returns an `Option[String]`. `--env NAME` grants one
   variable.
 
-Output (D-37):
+Output (D-37, D-42):
 
 - Writes to `Stdout` and `Stderr` return `Unit`, so they take no `?`.
 - When the reader has closed the pipe, as in `tool | head`, the program ends
-  quietly. Its exit status is Open (O-47).
+  quietly, with status 0 (D-42).
 - Any other write failure ends the program with a message and status 1.
 
 ## 11. Tests
@@ -475,17 +482,26 @@ test "counts lines" {
 | `muga test [file or dir]` | Run `test` blocks. |
 | `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
 
-Exit statuses of `muga run` (D-37). A program cannot choose its status.
+Exit statuses of `muga run` (D-37, D-42). A program cannot choose its
+status.
 
 | Status | Meaning |
 |---|---|
-| 0 | `main` returned `Ok`. |
+| 0 | `main` returned `Ok`, or the reader of standard output closed the pipe. |
 | 1 | `main` returned an `Err`. |
 | 2 | The program did not start: a compile error, a missing grant, or a bad flag. |
 | 3 | The program stopped on a bug (section 9.2). |
 
-The exit statuses of `muga check` are Open (O-51). Given a directory, it
-checks every `.muga` file under it (Provisional).
+Exit statuses of `muga check` (D-42).
+
+| Status | Meaning |
+|---|---|
+| 0 | No diagnostic. |
+| 1 | One or more diagnostics. |
+| 2 | The check did not start: a path that cannot be read, a directory with no `.muga` file, or a bad command line. |
+
+Given a directory, `muga check` checks every `.muga` file under it
+(Provisional).
 
 Each diagnostic is text in English with a code, a location, the source line,
 an explanation, and, when a fix exists, a `fix:` line (D-15, D-37). Codes are
@@ -568,9 +584,9 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 |---|---|
 | `args.list(): List[String]` | The arguments after `--`. |
 | `files.read(path): Result[String]` | The whole file as text. Fails when the file is not valid UTF-8 (D-39). |
-| `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, in ascending path order. Each path starts with `dir` as given. Does not follow symbolic links to directories. A symbolic link to a file is listed under its own name (Provisional). |
+| `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, in ascending path order. Each path starts with `dir` as given. Does not follow symbolic links to directories. A symbolic link to a file is listed under its own name (Provisional), also when the file is outside every grant (D-44). |
 | `out_files.write(path, text): Result[Unit]` | Creates or replaces the whole file. The parent directory must exist. |
-| `commands.run(program, args): Result[String]` | Runs the program and returns its standard output. Fails when the program cannot be started or exits with a status other than 0. The error carries the status and the standard error. |
+| `commands.run(program, args): Result[String]` | Runs the program and returns its standard output. Fails when the program cannot be started or exits with a status other than 0. The error carries the status and the standard error. Fails with the kind `InvalidData` when the output is not valid UTF-8. The standard error of a program that exits with status 0 is dropped (D-44). |
 | `out.println(text): Unit` | Writes the text and a line break. |
 
 ### 14.2 Strings
@@ -580,7 +596,7 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `text.lines(): List[String]` | Pieces between line breaks. A final line break does not start another piece. A `\r` before a line break is dropped. |
 | `text.words(): List[String]` | Runs of characters that are not whitespace. Whitespace is every character with the Unicode property `White_Space` (Provisional). |
 | `text.chars(): List[String]` | One string for each character (Unicode scalar value). There is no character type. |
-| `==`, `!=`, `<` | Equality and ordering of strings. The exact order that `<` uses is Open (O-46). |
+| `==`, `!=`, `<` | Equality and ordering of strings. The order is by Unicode scalar value, so every uppercase ASCII letter comes before every lowercase one (D-41). |
 
 ### 14.3 Lists, Maps, And Ranges
 
@@ -619,11 +635,8 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- O-46 to O-53 came up while the slice was implemented. The implementation
-  follows the proposed default of each, so that the slice runs. They wait for
-  the maintainer, and changing one of them is a small change.
-- No slice task needs the others. Each is settled when the task that needs it
-  is sketched, or when `muga test` or `muga fmt` is built.
+- No slice task needs them. Each is settled when the task that needs it is
+  sketched, or when `muga test` or `muga fmt` is built.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
@@ -648,14 +661,6 @@ The questions below are still open.
 | O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
 | O-39 | `match` on values that are not enums, such as `match cmd { "add" => ..., _ => ... }`, which overlaps with `if` chains (promise 1). Also the pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. |
-| O-46 | The order that `<`, `<=`, `>`, and `>=` use on strings. Task 05 sorts author names with it. This was part of O-1. |
-| O-47 | The exit status when the reader of standard output closes the pipe. D-37 says the program ends quietly, and its table of statuses has no row for this. |
-| O-48 | Which types `==` and `!=` accept, and which types `<`, `<=`, `>`, and `>=` accept. Section 8 only says that both sides have the same type. |
-| O-49 | Whether the rule that an unused binding is an error covers the parameters of a function, the variable of a `for` loop, and the parameters of an anonymous function. Related: O-7. |
-| O-50 | Whether `return` may stand without a value in a function that returns `Unit`. |
-| O-51 | The exit statuses of `muga check`. D-37 gives the statuses of `muga run` only. |
-| O-52 | What happens to the standard error of a child process that succeeds, and what `commands.run` returns when the child's output is not valid UTF-8. D-39 covers the failing child only. |
-| O-53 | What `files.walk` does with a symbolic link that leads outside every `--read` grant. Section 14.1 only says that it does not follow links to directories. |
 
 ### Settled Questions
 
@@ -674,6 +679,10 @@ The questions below are still open.
 | O-34 | D-34 |
 | O-40 | D-39 |
 | O-41 | D-35 |
+| O-46, O-48 | D-41 |
+| O-47, O-51 | D-42 |
+| O-49, O-50 | D-43 |
+| O-52, O-53 | D-44 |
 
 O-1 is settled for the slice by D-39, and O-26 in its main part by D-27.
 Both stay in the table above for what remains.

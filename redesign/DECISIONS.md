@@ -5,10 +5,14 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-40 on 2026-12-11.
+to D-44 on 2026-12-11.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
+
+D-41 to D-44 record the defaults for the eight questions that the
+implementation of the slice raised (O-46 to O-53). The maintainer accepted
+them as a second batch, each as it was proposed.
 
 ## D-01: Safety Is The Top Priority
 
@@ -810,3 +814,108 @@ Settles O-29.
     step 5).
 - **Why:** The sketches needed no change to a settled decision. An agent
   trial is cheaper and more telling once programs can run.
+
+## D-41: `==` And `<` Accept A Few Types, And Strings Are Ordered By Scalar Value
+
+Settles O-46 and O-48.
+
+- **Decision:**
+  - `==` and `!=` accept `Int`, `Bool`, and `String`. `<`, `<=`, `>`, and
+    `>=` accept `Int` and `String`. Both sides have the same type. Every
+    other type is a compile error (O-48).
+  - Lists, maps, records, and options are compared by hand until a task
+    needs more (D-24).
+  - `<`, `<=`, `>`, and `>=` order strings by Unicode scalar value. That is
+    the same as comparing their UTF-8 bytes, and it is the same on every
+    machine. `"Zoe" < "adam"` and `"Eve" < "Émile"` are both `true` (O-46).
+- **Alternatives:** For the order of strings:
+  - Ignoring case first, then by scalar value: it needs the Unicode case
+    tables, and a rule for strings that differ only in case.
+  - By the locale of the machine: the same program prints a different order
+    on another machine.
+- **Why:** A reviewer can predict the result without knowing the machine,
+  and the expected output of a task stays the same everywhere. The order
+  needs no tables. If a later task needs an order for people to read, that
+  task adds an operation with its own name (D-24), and `<` keeps one meaning.
+- **Misreading:** Someone who expects the order to ignore case gets uppercase
+  names before lowercase names. Nothing fails, so the guide must state the
+  order in one line (PLAN.md step 5).
+- **Consequence:** `Float` is in neither list, and the slice has no `Float`.
+  The lists grow when a task needs it (D-24).
+
+## D-42: A Closed Pipe Ends With Status 0, And `muga check` Has Three Statuses
+
+Settles O-47 and O-51. Adds to D-37, which is unchanged.
+
+- **Decision:**
+  - When the reader has closed the pipe, as in `tool | head -1`, the program
+    ends quietly (D-37), and its exit status is 0 (O-47).
+  - `muga check` exits with 0 when it has no diagnostic, with 1 when it has
+    one or more, and with 2 when it cannot start: a path that cannot be read,
+    a directory with no `.muga` file, or a bad command line (O-51).
+- **Alternatives:** For the closed pipe:
+  - Status 1: the same status as an `Err` from `main`, but nothing is written
+    to standard error.
+  - Status 141, as if a signal had ended the program: it adds a fifth status
+    to the table of D-37.
+- **Why:**
+  - Ending quietly and reporting a failure contradict each other: a script
+    that checks the status would see a failure with no message. The reader
+    got everything it asked for, and the work that the program skips is only
+    output that nobody reads. A shell with `pipefail` does not report a
+    failure.
+  - The statuses of `muga check` let a caller tell code that has errors from
+    a check that never ran.
+- **Consequence:**
+  - A program that writes a file after its last line of output does not
+    write it when the pipe is closed, and the status is still 0. If a task
+    shows that this matters, the question comes back.
+  - The same compile error gives status 2 from `muga run`, where the program
+    did not start (D-37), and status 1 from `muga check`.
+
+## D-43: Which Bindings Must Be Used, And `return` Always Takes A Value
+
+Settles O-49 and O-50. D-17 says that unused variables are errors. This entry
+says which bindings that rule covers. D-17 is unchanged.
+
+- **Decision:**
+  - A `let` binding must be used, and so must a parameter of a named
+    function. An unused one is a compile error (O-49).
+  - The variable of a `for` loop and a parameter of an anonymous function may
+    stay unused (O-49).
+  - `return` always takes a value. In a function that returns `Unit`, it is
+    written `return unit` (O-50).
+- **Why:**
+  - `for i in 0..3 { ... }` only repeats, and a loop has no form without a
+    variable.
+  - A function passed to an operation must take every argument that the
+    operation gives it, also one that it does not need.
+  - `return unit` follows the rule that `: Unit` is never omitted (D-36).
+- **Consequence:** How a value is dropped on purpose is still open (O-7).
+
+## D-44: What `commands.run` Returns, And Links That Lead Out Of The Grants
+
+Settles O-52 and O-53. Adds to D-38, which is unchanged.
+
+- **Decision:**
+  - The standard error of a child process that exits with status 0 is
+    dropped (O-52).
+  - Output of a child process that is not valid UTF-8 is an `Err` with the
+    kind `InvalidData` (O-52).
+  - `files.walk` lists a symbolic link that leads to a file outside every
+    grant, under the name of the link. `files.read` on that path is refused
+    with `PermissionDenied`, as D-38 says (O-53).
+- **Alternatives:** For the link:
+  - Skip it: the program runs, and its result silently leaves the file out.
+  - Fail with `PermissionDenied`: no program can list a directory that holds
+    such a link, even a program that would not read it.
+- **Why:**
+  - A file that is not valid UTF-8 is an `Err` too (D-39).
+  - A program that reads every path fails, and the message names the link.
+    The person who runs the tool learns that the directory reaches outside
+    what they granted, and decides between a second grant and removing the
+    link.
+- **Consequence:** To decide, `walk` asks the system what the link leads to.
+  So `walk` tells the program whether a link that was already in the
+  directory leads to a file, for a target outside the grants. It reads
+  nothing from the target. A program cannot create links in the slice.

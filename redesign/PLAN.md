@@ -10,11 +10,10 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer reviews the eight defaults that the
-  implementation raised, O-46 to O-53 (DEFAULTS.md, "Raised By The
-  Implementation"). The implementation already follows them.
-- [ ] **NEXT:** Step 5. Try the slice with an agent.
-- Last updated: 2026-12-11.
+- [ ] **NOW:** Step 5. Try the slice with an agent. It starts with the first
+  draft of the guide.
+- [ ] **NEXT:** Step 6. The other seven tasks.
+- Last updated: 2026-12-12.
   - Step 4 is done. `muga run` and `muga check` work for the slice. The
     three reference solutions pass every case of their task files with the
     minimum grants, and the first tests of promise 3 pass. Both are
@@ -35,10 +34,13 @@ Update this section at the end of every working session.
     maintainer accepted everything the slice needs. It is recorded as D-29 to
     D-40 and folded into SPEC.md. The reference solutions already followed
     it.
-  - 27 questions are open. Eight came from the implementation (see NOW). No
-    slice task needs the other 19. Each of those waits until the task that
-    needs it is sketched (step 6), or until `muga test` or `muga fmt` is
-    built (step 7).
+  - The implementation raised eight more questions, O-46 to O-53, and
+    followed the proposed default of each. The maintainer accepted all eight
+    as proposed. They are recorded as D-41 to D-44 and folded into SPEC.md.
+    The implementation needed no change.
+  - 19 questions are open. No slice task needs them. Each waits until the
+    task that needs it is sketched (step 6), or until `muga test` or
+    `muga fmt` is built (step 7).
 
 ## Step 1: The Slice Tasks (done)
 
@@ -93,6 +95,8 @@ becomes an end-to-end test as soon as the features it uses exist.
 - [x] The standard library operations of the slice (`src/builtins.rs`,
   `src/json.rs`)
 - [x] `muga check`
+- [x] The eight questions that the implementation raised (O-46 to O-53):
+  accepted as proposed, recorded as D-41 to D-44, and folded into SPEC.md.
 
 The slice is done when the three reference solutions pass their checks, and
 the first tests of promise 3 pass: programs that read, write, or run
@@ -175,6 +179,10 @@ can change without a decision entry.
 - [ ] Write the first draft of the guide (`redesign/GUIDE.md`). It covers
   the syntax and the standard library operations of the slice, and it is
   short enough to fit in an agent's context.
+  - It states the order of strings in one line: `<` compares by Unicode
+    scalar value, so uppercase names come before lowercase names, and
+    `"Zoe" < "adam"` is `true`. Nothing fails when a program expects
+    another order (D-41).
 - [ ] Give an agent only the guide and each of the three statements. Record
   what it gets wrong in `redesign/evaluations/`.
 - [ ] Fix the guide, the diagnostics, or the language. Changing the language

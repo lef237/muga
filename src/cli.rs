@@ -44,8 +44,7 @@ pub const STATUS_NOT_STARTED: u8 = 2;
 pub const STATUS_STOPPED: u8 = 3;
 
 /// The status when the reader of standard output closed the pipe. The
-/// program ends quietly (D-37). The status is a proposed default
-/// (`redesign/DEFAULTS.md`).
+/// program ends quietly (D-37), and that counts as success (D-42).
 const STATUS_OUTPUT_CLOSED: u8 = STATUS_OK;
 
 const USAGE: &str = "\
