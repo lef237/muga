@@ -1,6 +1,0 @@
-import std::process
-
-fn main(): Result[String, process::Error] {
-  output = try "sh".process::run(["-c", "printf process-app"])
-  Result::Ok(output.stdout)
-}

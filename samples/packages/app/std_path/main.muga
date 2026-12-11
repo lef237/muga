@@ -1,8 +1,0 @@
-package app::std_path
-
-import std::path
-
-fn main(): String {
-  value = "notes/todo.txt".path::from_string()
-  value.path::as_string()
-}

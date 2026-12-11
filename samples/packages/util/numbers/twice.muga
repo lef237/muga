@@ -1,5 +1,0 @@
-package util::numbers
-
-pub fn inc_twice(x: Int): Int {
-  x.inc().inc()
-}

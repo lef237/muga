@@ -1,0 +1,59 @@
+// Task 02: convert a CSV file to a JSON file.
+// Run: muga run solution.muga --read input/ --write output/ -- input/people.csv output/people.json
+
+// Splits one CSV line into its fields.
+fn split_row(line: String): List[String] {
+  let chars = line.chars()
+  let mut fields = []
+  let mut field = ""
+  let mut quoted = false
+  let mut i = 0
+  while i < chars.len() {
+    let ch = chars[i]
+    if quoted {
+      if ch != "\"" {
+        field = "${field}${ch}"
+      } else if i + 1 < chars.len() && chars[i + 1] == "\"" {
+        field = "${field}\""
+        i = i + 1
+      } else {
+        quoted = false
+      }
+    } else if ch == "\"" {
+      quoted = true
+    } else if ch == "," {
+      fields = fields.push(field)
+      field = ""
+    } else {
+      field = "${field}${ch}"
+    }
+    i = i + 1
+  }
+  fields.push(field)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let argv = args.list()
+  if argv.len() != 2 {
+    return Err(error("usage: solution <input.csv> <output.json>"))
+  }
+  let lines = files.read(argv[0])?.lines()
+  if lines.len() == 0 {
+    return Err(error("${argv[0]}: the file has no header row"))
+  }
+  let header = split_row(lines[0])
+  let mut rows = []
+  for i in 1..lines.len() {
+    let fields = split_row(lines[i])
+    if fields.len() != header.len() {
+      return Err(error("line ${i + 1}: expected ${header.len()} fields, found ${fields.len()}"))
+    }
+    let mut row = {}
+    for j in 0..header.len() {
+      row = row.set(header[j], fields[j])
+    }
+    rows = rows.push(row)
+  }
+  out_files.write(argv[1], json.encode(rows))?
+  Ok(unit)
+}

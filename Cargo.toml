@@ -8,6 +8,9 @@ description = "A quiet programming language."
 repository = "https://github.com/lef237/muga"
 readme = "README.md"
 keywords = ["language", "compiler", "interpreter"]
+# The redesign is not ready for release. Remove this line as part of its
+# first release (see RELEASING.md).
+publish = false
 
 [lints.rust]
 warnings = "deny"

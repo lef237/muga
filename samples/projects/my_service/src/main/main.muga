@@ -1,7 +1,0 @@
-import my_service::users
-
-fn main(): Int {
-  user = users::User { name: "Ada", age: 20 }
-  _ = user.users::display_name().println()
-  user.users::next_age()
-}

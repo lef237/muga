@@ -6,9 +6,10 @@ Muga is being redesigned from scratch. This directory is the single source of
 truth for the new language and for handing work over between machines, people,
 and coding agents.
 
-The code currently on `main` is the legacy implementation (the `v0.6.x` line).
-It stays in place until the replacement step in [PLAN.md](./PLAN.md). The
-legacy [ROADMAP.md](../ROADMAP.md) is suspended.
+The legacy implementation (the `v0.6.x` line) is on the `legacy` branch and
+under the `v0.6.0` tag. It was removed from `main` in the replacement step of
+[PLAN.md](./PLAN.md), and the new implementation in `src/` starts from a
+skeleton.
 
 ## Start Here
 
@@ -22,6 +23,11 @@ Read these documents in order:
    from those decisions, including the open questions.
 4. [PLAN.md](./PLAN.md): the work order and the resume cursor that names the
    next task.
+5. [DEFAULTS.md](./DEFAULTS.md): a proposed default for every question that
+   is still open, and a list of the defaults that became decisions.
+6. [tasks/README.md](./tasks/README.md): the v1 task suite, the standard
+   library operations it uses, and what writing the reference solutions
+   showed.
 
 ## Rules For Continuing The Work
 
@@ -32,16 +38,18 @@ Read these documents in order:
   maintainer approval. Record an approved change as a new entry that
   supersedes the old one instead of rewriting the old entry.
 - When the specification needs a choice that DECISIONS.md does not cover, add
-  it to the open questions in SPEC.md and ask the maintainer:
-  - Ask one question at a time.
+  it to the open questions in SPEC.md, and propose a default for it in
+  DEFAULTS.md. The maintainer reviews the defaults in batches (D-28). A
+  default is not settled until the maintainer accepts it. For a question
+  with a real trade-off:
   - Offer two to four concrete options with short examples.
   - Recommend one option and give the reason.
   - For keyword and syntax choices, show how people coming from other
     languages could misread each option. Prefer options where a misreading
     fails as a compile error with a suggested fix over options where it
     silently changes meaning (see D-17).
-- Do not continue work from the legacy ROADMAP.md, LANGUAGE.md, or `spec/`
-  directory. They describe the legacy implementation.
+- Do not continue work from the ROADMAP.md, LANGUAGE.md, or `spec/` directory
+  of the `legacy` branch. They describe the legacy implementation.
 - Keep these documents in English, like the rest of the repository.
 - Do not name other languages as rivals or as cautionary examples, for
   example "faster than X" or "X had this vulnerability". State goals and

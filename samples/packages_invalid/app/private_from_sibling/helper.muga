@@ -1,5 +1,0 @@
-package app::private_from_sibling
-
-fn hidden(): Int {
-  1
-}
