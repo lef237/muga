@@ -17,9 +17,9 @@ pub enum Value {
     Str(Rc<String>),
     List(Rc<Vec<Value>>),
     Map(Rc<MapValue>),
-    /// The fields of a record in the order of its declaration. An entry of
-    /// a map is a record of its key and its value.
-    Record(Rc<Vec<Value>>),
+    Record(Rc<RecordValue>),
+    /// What `for entry in map` yields: a key and its value.
+    Entry(Rc<(Value, Value)>),
     None,
     Some(Rc<Value>),
     Ok(Rc<Value>),
@@ -90,6 +90,14 @@ impl ErrorValue {
             context: Vec::new(),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct RecordValue {
+    /// The record, by its index in the program.
+    pub record: usize,
+    /// The fields in the order of the declaration.
+    pub fields: Vec<Value>,
 }
 
 /// An anonymous function together with the values it copied when it was

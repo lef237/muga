@@ -12,6 +12,8 @@ use crate::types::Cap;
 
 pub struct Program {
     pub functions: Vec<Function>,
+    /// The field names of each record, in the order of its declaration.
+    pub records: Vec<Vec<String>>,
     /// For each `.field` in the program, the position of the field in its
     /// value.
     pub field_sites: Vec<usize>,
@@ -105,9 +107,11 @@ pub enum ExprKind {
     Take(usize),
     List(Vec<Expr>),
     Map(Vec<(Expr, Expr)>),
-    /// A record with `size` fields. Each field has its position and its
-    /// value, in the order the source evaluates them.
+    /// A value of the record with this index, which has `size` fields. Each
+    /// field has its position and its value, in the order the source
+    /// evaluates them.
     Record {
+        record: usize,
         size: usize,
         fields: Vec<(usize, Expr)>,
     },
@@ -132,6 +136,8 @@ pub enum ExprKind {
     },
     /// `error(message)`
     NewError(Box<Expr>),
+    /// `json.encode(value)`
+    JsonEncode(Box<Expr>),
     Some(Box<Expr>),
     None,
     Ok(Box<Expr>),

@@ -66,6 +66,7 @@ pub enum Code {
     Layout = 49,
     WrongOperation = 50,
     MissingValue = 51,
+    JsonValue = 52,
 }
 
 impl fmt::Display for Code {

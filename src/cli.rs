@@ -1083,6 +1083,27 @@ fn main(out: Stdout): Result[Unit] {
         assert_eq!(output(source), "0 4\n");
     }
 
+    #[test]
+    fn json_encode_writes_compact_json_in_the_order_of_the_data() {
+        let source = "\
+record Person { name: String, age: Option[Int] }
+
+fn main(out: Stdout): Result[Unit] {
+  let people = [Person { name: \"Ann \\\"A\\\"\", age: Some(30) }, Person { name: \"Bo\", age: None }]
+  let mut scores = {}
+  scores = scores.set(\"z\", [1, 2])
+  scores = scores.set(\"a\", [])
+  out.println(json.encode(people))
+  out.println(json.encode(scores))
+  Ok(unit)
+}
+";
+        assert_eq!(
+            output(source),
+            "[{\"name\":\"Ann \\\"A\\\"\",\"age\":30},{\"name\":\"Bo\",\"age\":null}]\n{\"z\":[1,2],\"a\":[]}\n"
+        );
+    }
+
     struct ClosedPipe;
 
     impl Write for ClosedPipe {

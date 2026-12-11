@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use crate::host::{Host, OutputError};
 use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
+use crate::json;
 use crate::source::Span;
-use crate::value::{Closure, ErrorValue, Key, MapValue, Value, owned};
+use crate::value::{Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned};
 
 /// How deeply evaluation may nest, counting each expression and each loop
 /// that is running inside another. A function that calls itself without an
@@ -298,7 +299,7 @@ impl Machine<'_, '_, '_> {
                             let Some((key, value)) = map.entry(position) else {
                                 break;
                             };
-                            let entry = Value::Record(Rc::new(vec![key.value(), value.clone()]));
+                            let entry = Value::Entry(Rc::new((key.value(), value.clone())));
                             self.store(frame, slot, entry, span)?;
                             self.block(frame, body)?;
                         }
@@ -360,7 +361,11 @@ impl Machine<'_, '_, '_> {
             }
             K::List(items) => self.list(frame, items),
             K::Map(entries) => self.map_literal(frame, entries),
-            K::Record { size, fields } => self.record(frame, *size, fields, span),
+            K::Record {
+                record,
+                size,
+                fields,
+            } => self.record(frame, *record, *size, fields, span),
             K::Field { recv, site } => self.field(frame, recv, *site, span),
             K::Index { recv, index } => self.index(frame, recv, index, span),
             K::Unary(op, operand) => self.unary(frame, *op, operand, span),
@@ -374,6 +379,13 @@ impl Machine<'_, '_, '_> {
                 let message = self.expr(frame, message)?;
                 let message = self.text(message, span)?;
                 Ok(Value::Error(Rc::new(ErrorValue::new(message.as_str()))))
+            }
+            K::JsonEncode(value) => {
+                let value = self.expr(frame, value)?;
+                match json::encode(&value, &self.program.records) {
+                    Some(text) => Ok(Value::string(text)),
+                    None => Err(self.broken(span, "a value has no JSON form")),
+                }
             }
             K::Some(value) => self.expr(frame, value).map(Value::some),
             K::None => Ok(Value::None),
@@ -478,6 +490,7 @@ impl Machine<'_, '_, '_> {
     fn record(
         &mut self,
         frame: &mut Frame,
+        record: usize,
         size: usize,
         fields: &[(usize, ir::Expr)],
         span: Span,
@@ -487,7 +500,10 @@ impl Machine<'_, '_, '_> {
             let value = self.expr(frame, field)?;
             self.store(&mut values, *position, value, span)?;
         }
-        Ok(Value::Record(Rc::new(values)))
+        Ok(Value::Record(Rc::new(RecordValue {
+            record,
+            fields: values,
+        })))
     }
 
     fn field(
@@ -500,7 +516,9 @@ impl Machine<'_, '_, '_> {
         let record = self.expr(frame, recv)?;
         let position = self.program.field_sites.get(site).copied();
         match (record, position) {
-            (Value::Record(fields), Some(position)) => self.load(&fields, position, span),
+            (Value::Record(record), Some(position)) => self.load(&record.fields, position, span),
+            (Value::Entry(entry), Some(0)) => Ok(entry.0.clone()),
+            (Value::Entry(entry), Some(1)) => Ok(entry.1.clone()),
             _ => Err(self.broken(span, "a field is read from a value that has none")),
         }
     }

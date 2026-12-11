@@ -82,8 +82,14 @@ pub fn check(
         );
         return None;
     };
+    let records = checker
+        .records
+        .iter()
+        .map(|record| record.fields.iter().map(|(name, _)| name.clone()).collect())
+        .collect();
     Some(ir::Program {
         functions,
+        records,
         field_sites,
         method_sites,
         main,
@@ -197,6 +203,10 @@ enum Pending {
         update: Option<Update>,
     },
     MapKey {
+        ty: Type,
+        span: Span,
+    },
+    Json {
         ty: Type,
         span: Span,
     },
@@ -1614,6 +1624,7 @@ impl Checker<'_> {
             );
         }
         let kind = K::Record {
+            record: id,
             size: declared.len(),
             fields: values,
         };
@@ -1876,7 +1887,7 @@ impl Checker<'_> {
         span: Span,
     ) -> (K, Type) {
         if let Some(module) = self.module_named(recv) {
-            return self.module_call(module, name, args);
+            return self.module_call(module, name, args, span);
         }
         let (recv_ir, recv_ty) = self.expr(recv, None);
         let recv_type = self.resolve(&recv_ty);
@@ -1947,14 +1958,114 @@ impl Checker<'_> {
         }
     }
 
-    fn module_call(&mut self, module: &str, name: &ast::Ident, args: &[ast::Expr]) -> (K, Type) {
-        self.error(
-            Code::UnknownMember,
-            name.span,
-            format!("the module `{module}` has no function `{}`", name.name),
-        );
-        self.check_all(args);
-        (K::Unit, Type::Unknown)
+    /// A call of a function of a standard module. `json` is the only module
+    /// and `encode` its only function (section 14.5).
+    fn module_call(
+        &mut self,
+        module: &str,
+        name: &ast::Ident,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> (K, Type) {
+        if name.name != "encode" {
+            let diagnostic = Diagnostic::new(
+                Code::UnknownMember,
+                name.span,
+                format!(
+                    "the module `{module}` has no function `{}`; its function is `encode`",
+                    name.name
+                ),
+            );
+            let means_encode = matches!(
+                name.name.as_str(),
+                "stringify" | "dumps" | "dump" | "serialize" | "to_string" | "to_json" | "marshal"
+            );
+            self.report(match args {
+                [value] if means_encode => diagnostic.with_fix(format!(
+                    "write `{module}.encode({})`",
+                    self.snippet(value.span)
+                )),
+                _ => diagnostic,
+            });
+            self.check_all(args);
+            return (K::Unit, Type::Unknown);
+        }
+        let [value] = args else {
+            self.error(
+                Code::ArgumentCount,
+                span,
+                format!("`{module}.encode` takes one argument, found {}", args.len()),
+            );
+            self.check_all(args);
+            return (K::Unit, Type::String);
+        };
+        let (value_ir, ty) = self.expr(value, None);
+        if !self.check_json(&ty, value.span) {
+            self.pending.push(Pending::Json {
+                ty,
+                span: value.span,
+            });
+        }
+        (K::JsonEncode(Box::new(value_ir)), Type::String)
+    }
+
+    /// Checks that `json.encode` takes a value of this type. Returns `false`
+    /// when the type is not known yet.
+    fn check_json(&mut self, ty: &Type, span: Span) -> bool {
+        let mut seen = Vec::new();
+        let Some(culprit) = self.json_culprit(ty, &mut seen) else {
+            return true;
+        };
+        let Some(culprit) = culprit else {
+            return false;
+        };
+        let whole = self.unifier.zonk(ty);
+        let shown = self.show(&whole);
+        let part = self.show(&culprit);
+        let message = if whole == culprit {
+            format!("`json.encode` cannot encode a value of type `{shown}`")
+        } else {
+            format!(
+                "`json.encode` cannot encode a value of type `{shown}`, because it holds a `{part}`"
+            )
+        };
+        let fix = match culprit {
+            Type::Map(..) => "use a map with `String` keys",
+            Type::Result(_) => "take the value out of the `Result` first, with `?`",
+            _ => {
+                "`json.encode` takes a `String`, an `Int`, a `Bool`, a `List`, a `Map` with `String` keys, an `Option`, or a record"
+            }
+        };
+        self.report(Diagnostic::new(Code::JsonValue, span, message).with_fix(fix));
+        true
+    }
+
+    /// The part of a type that has no JSON form: `None` when every part has
+    /// one, and `Some(None)` when a part is not known yet.
+    fn json_culprit(&self, ty: &Type, seen: &mut Vec<usize>) -> Option<Option<Type>> {
+        match self.resolve(ty) {
+            Type::Var(_) => Some(None),
+            Type::String | Type::Int | Type::Bool | Type::Unknown | Type::Never => None,
+            Type::List(element) | Type::Option(element) => self.json_culprit(&element, seen),
+            Type::Map(key, value) => match self.resolve(&key) {
+                Type::Var(_) => Some(None),
+                Type::String | Type::Unknown | Type::Never => self.json_culprit(&value, seen),
+                _ => Some(Some(self.unifier.zonk(ty))),
+            },
+            Type::Record(id) => {
+                // A record that is being checked already is not checked
+                // again inside itself.
+                if seen.contains(&id) {
+                    return None;
+                }
+                seen.push(id);
+                let fields = &self.records.get(id)?.fields;
+                fields
+                    .iter()
+                    .find_map(|(_, field)| self.json_culprit(field, seen))
+            }
+            other => Some(Some(other)),
+        }
     }
 
     /// The diagnostic for `recv.name(...)` when the type has no such
@@ -2455,6 +2566,7 @@ impl Checker<'_> {
             Pending::Interpolate { ty, span } => self.check_interpolation(ty, *span),
             Pending::Discard { ty, span, update } => self.check_discard(ty, *span, update),
             Pending::MapKey { ty, span } => self.check_map_key(ty, *span),
+            Pending::Json { ty, span } => self.check_json(ty, *span),
         }
     }
 }
@@ -2938,6 +3050,61 @@ fn work(): Int {
             "  let mut calls = 0\n  calls = calls + 1\n  let sorted = items.sort_by(fn(a, b) {\n    calls = calls + 1\n    a < b\n  })\n  out.println(\"${sorted.len()} ${calls}\")",
         );
         assert_eq!(codes(&diagnostics), vec![Code::NotAssignable]);
+    }
+
+    #[test]
+    fn the_reference_solutions_have_no_diagnostics() {
+        for text in [
+            include_str!("../redesign/tasks/01-count-lines-words/solution.muga"),
+            include_str!("../redesign/tasks/02-csv-to-json/solution.muga"),
+            include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
+        ] {
+            assert_eq!(diagnose(text), Vec::new());
+        }
+    }
+
+    #[test]
+    fn json_encode_takes_values_that_have_a_json_form() {
+        let text = "\
+record Person { name: String, age: Option[Int], tags: List[String] }
+
+fn show(out: Stdout, people: List[Person], notes: Map[String, Bool]): Result[Unit] {
+  out.println(json.encode(people))
+  out.println(json.encode(notes))
+  let mut rows = []
+  out.println(json.encode(rows))
+  rows = rows.push({\"a\": 1})
+  Ok(unit)
+}
+";
+        assert_eq!(diagnose(text), Vec::new());
+    }
+
+    #[test]
+    fn json_encode_names_the_part_that_has_no_json_form() {
+        let keys = diagnose_body("  let ages = {1: \"one\"}\n  out.println(json.encode([ages]))");
+        expect_one(
+            &keys,
+            Code::JsonValue,
+            "a value of type `List[Map[Int, String]]`, because it holds a `Map[Int, String]`",
+            "use a map with `String` keys",
+        );
+
+        let unit = diagnose_body("  out.println(json.encode(unit))");
+        expect_one(
+            &unit,
+            Code::JsonValue,
+            "cannot encode a value of type `Unit`",
+            "or a record",
+        );
+
+        let renamed = diagnose_body("  out.println(json.stringify(items))");
+        expect_one(
+            &renamed,
+            Code::UnknownMember,
+            "the module `json` has no function `stringify`",
+            "write `json.encode(items)`",
+        );
     }
 
     #[test]

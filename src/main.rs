@@ -8,6 +8,7 @@ mod diagnostic;
 mod eval;
 mod host;
 mod ir;
+mod json;
 mod lexer;
 mod parser;
 mod source;
