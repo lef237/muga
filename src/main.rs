@@ -57,6 +57,7 @@ fn work() -> u8 {
         out: &mut out,
         err: &mut err,
         out_is_terminal,
+        stack_bytes: STACK_BYTES,
     };
     let mut args = Vec::new();
     for arg in env::args_os().skip(1) {

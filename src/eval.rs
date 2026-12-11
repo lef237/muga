@@ -20,6 +20,24 @@ use crate::value::{Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned
 /// stack of the evaluator. `main.rs` sizes that stack for this many levels.
 pub const MAX_DEPTH: usize = 50_000;
 
+/// The part of its stack that the evaluator keeps free. A level of nesting
+/// that would reach into it stops the program in the same way as
+/// `MAX_DEPTH`. The limit that a program normally meets is `MAX_DEPTH`,
+/// which is the same on every machine. This one only matters where a level
+/// takes more stack than the stack was sized for. The reserve also covers
+/// what a level calls without counting: one operation of the standard
+/// library, and the report of the stop.
+const STACK_RESERVE_FRACTION: usize = 4;
+
+/// Where the stack is now, as an address. The stack of every supported
+/// machine grows towards lower addresses, so the difference between two
+/// marks is the stack used between them.
+#[inline(never)]
+fn stack_mark() -> usize {
+    let mark = 0_u8;
+    std::hint::black_box(std::ptr::from_ref(&mark)).addr()
+}
+
 /// How a run ended.
 pub enum Outcome {
     /// `main` returned `Ok`.
@@ -53,12 +71,14 @@ pub struct StackEntry {
     pub span: Span,
 }
 
-/// Runs `main`.
-pub fn run(program: &ir::Program, host: &mut Host<'_>) -> Outcome {
+/// Runs `main`. `stack_bytes` is the size of the stack of this thread.
+pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Outcome {
+    let usable = stack_bytes - stack_bytes / STACK_RESERVE_FRACTION;
     let mut machine = Machine {
         program,
         host,
         depth: 0,
+        stack_floor: stack_mark().saturating_sub(usable),
         calls: Vec::new(),
     };
     let nowhere = Span::new(0, 0);
@@ -105,6 +125,8 @@ struct Machine<'p, 'h, 'o> {
     program: &'p ir::Program,
     host: &'h mut Host<'o>,
     depth: usize,
+    /// The lowest address that a level of nesting may start at.
+    stack_floor: usize,
     calls: Vec<Call>,
 }
 
@@ -328,7 +350,7 @@ impl Machine<'_, '_, '_> {
     /// Enters one more level of nesting. The caller leaves it again with
     /// `self.depth -= 1` once the level is done, whatever its result.
     fn deeper(&mut self, span: Span) -> Eval<()> {
-        if self.depth >= MAX_DEPTH {
+        if self.depth >= MAX_DEPTH || stack_mark() < self.stack_floor {
             return Err(self.bug(
                 span,
                 "the calls are nested too deeply; a function probably calls itself without an end",

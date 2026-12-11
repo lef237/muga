@@ -18,12 +18,15 @@ use crate::source::Source;
 use crate::types::Cap;
 use crate::value::{ErrorKind, ErrorValue};
 
-/// Where an invocation writes.
+/// What the process gives an invocation: where it writes, and the stack it
+/// runs on.
 pub struct Streams<'a> {
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
     /// Whether a person reads standard output as it is written.
     pub out_is_terminal: bool,
+    /// The size of the stack of the thread that runs the invocation.
+    pub stack_bytes: usize,
 }
 
 /// The invocation succeeded: `main` returned `Ok`.
@@ -228,7 +231,7 @@ fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
         return STATUS_NOT_STARTED;
     }
     let mut host = Host::new(setup, &mut *streams.out, streams.out_is_terminal);
-    let outcome = eval::run(&program, &mut host);
+    let outcome = eval::run(&program, &mut host, streams.stack_bytes);
     let flushed = host.finish();
     match outcome {
         Outcome::Finished => match flushed {
@@ -439,6 +442,10 @@ fn analyze(source: &Source) -> (Option<ir::Program>, Vec<Diagnostic>) {
 mod tests {
     use super::*;
 
+    /// The smallest stack that a test runs on. The tests here do not nest
+    /// deeply, apart from the one that brings its own thread.
+    const TEST_STACK_BYTES: usize = 2 * 1024 * 1024;
+
     struct Run {
         status: u8,
         out: String,
@@ -456,6 +463,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
         };
         let status = run(&args, &mut streams);
         Run {
@@ -483,6 +491,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
         };
         let status = run_source(&source, args, &mut streams);
         Run {
@@ -566,6 +575,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
         };
         assert_eq!(argument_not_utf8(&mut streams), STATUS_NOT_STARTED);
         assert_eq!(text(err), "muga: an argument is not valid UTF-8\n");
@@ -676,6 +686,7 @@ note: `--exec <program>` is the widest grant: the program it names is trusted in
             out: &mut out,
             err: &mut err,
             out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
         };
         let mut granted = setup(&[]);
         granted.grants.exec.push("true".to_string());
@@ -1104,6 +1115,44 @@ fn main(out: Stdout): Result[Unit] {
         );
     }
 
+    /// On a stack that is too small for `eval::MAX_DEPTH` levels, the
+    /// program stops before the stack ends.
+    #[test]
+    fn nesting_stops_before_a_small_stack_ends() {
+        const SMALL_STACK_BYTES: usize = 16 * 1024 * 1024;
+        let worker = std::thread::Builder::new()
+            .stack_size(SMALL_STACK_BYTES)
+            .spawn(|| {
+                let source = Source::new(
+                    "forever.muga".to_string(),
+                    "\
+fn forever(n: Int): Int {
+  forever(n + 1) + 1
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"${forever(0)}\")
+  Ok(unit)
+}
+"
+                    .to_string(),
+                );
+                let mut err = Vec::new();
+                let mut streams = Streams {
+                    out: &mut Vec::new(),
+                    err: &mut err,
+                    out_is_terminal: false,
+                    stack_bytes: SMALL_STACK_BYTES,
+                };
+                let status = run_source(&source, setup(&[]), &mut streams);
+                (status, text(err))
+            })
+            .expect("the thread starts");
+        let (status, err) = worker.join().expect("the stack was not used up");
+        assert_eq!(status, STATUS_STOPPED);
+        assert!(err.contains("the calls are nested too deeply"), "{err}");
+    }
+
     struct ClosedPipe;
 
     impl Write for ClosedPipe {
@@ -1128,6 +1177,7 @@ fn main(out: Stdout): Result[Unit] {
             out: &mut ClosedPipe,
             err: &mut err,
             out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
         };
         let status = run_source(&source, setup(&[]), &mut streams);
         assert_eq!(status, STATUS_OUTPUT_CLOSED);

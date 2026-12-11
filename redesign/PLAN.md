@@ -128,7 +128,9 @@ can change without a decision entry.
 - The nesting limits: 150 levels in the source, and 50,000 levels while a
   program runs. The interpreter runs on a thread with a 512 MiB stack so
   that the second limit is reached before the stack ends. Memory is only
-  used as the nesting grows.
+  used as the nesting grows. On a machine where a level takes more stack
+  than expected, the program stops in the same way once a quarter of the
+  stack is left.
 - A defect of the interpreter itself is reported as a stop with status 3 and
   a line that asks for a report. It is not a panic.
 - A grant for a path that does not exist is accepted. It covers the path
