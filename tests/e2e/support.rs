@@ -2,7 +2,7 @@
 //! `muga` in it.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,6 +45,17 @@ impl Scratch {
         fs::write(path, content).expect("the file is written");
     }
 
+    /// Copies a file into the directory, and creates the directories above
+    /// the copy.
+    pub fn copy(&self, from: &Path, relative: &str) {
+        let content = fs::read(from).expect("the file to copy exists");
+        let path = self.path(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("the directory is created");
+        }
+        fs::write(path, content).expect("the copy is written");
+    }
+
     /// The text of a file, or `None` when it does not exist.
     pub fn read(&self, relative: &str) -> Option<String> {
         fs::read_to_string(self.path(relative)).ok()
@@ -52,9 +63,7 @@ impl Scratch {
 
     /// Runs `muga` with this directory as the working directory.
     pub fn muga(&self, args: &[&str]) -> Run {
-        run(Command::new(env!("CARGO_BIN_EXE_muga"))
-            .args(args)
-            .current_dir(&self.root))
+        run(&mut muga(&self.root, args))
     }
 }
 
@@ -72,6 +81,13 @@ pub struct Run {
     pub err: String,
 }
 
+/// The command that runs `muga` with these arguments in a directory.
+pub fn muga(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_muga"));
+    command.args(args).current_dir(dir);
+    command
+}
+
 pub fn run(command: &mut Command) -> Run {
     let output: Output = command.output().expect("the command starts");
     Run {
@@ -79,4 +95,21 @@ pub fn run(command: &mut Command) -> Run {
         out: String::from_utf8_lossy(&output.stdout).into_owned(),
         err: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
+}
+
+/// A file or a directory of the task suite in this repository.
+pub fn task(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("redesign/tasks")
+        .join(relative)
+}
+
+/// The text of a file of the task suite.
+pub fn task_text(relative: &str) -> String {
+    fs::read_to_string(task(relative)).expect("the file of the task suite exists")
+}
+
+/// A path as an argument of a command.
+pub fn arg(path: &Path) -> &str {
+    path.to_str().expect("the path is UTF-8")
 }
