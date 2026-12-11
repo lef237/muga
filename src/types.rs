@@ -6,15 +6,39 @@
 pub enum Cap {
     Args,
     Stdout,
+    ReadFiles,
+    WriteFiles,
+    Command,
 }
 
 impl Cap {
-    pub const ALL: [Cap; 2] = [Cap::Args, Cap::Stdout];
+    pub const ALL: [Cap; 5] = [
+        Cap::Args,
+        Cap::Stdout,
+        Cap::ReadFiles,
+        Cap::WriteFiles,
+        Cap::Command,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Cap::Args => "Args",
             Cap::Stdout => "Stdout",
+            Cap::ReadFiles => "ReadFiles",
+            Cap::WriteFiles => "WriteFiles",
+            Cap::Command => "Command",
+        }
+    }
+
+    /// The flag of `muga run` that grants the capability, with a
+    /// placeholder for its value. `None` for a capability that every
+    /// program has (section 10.3).
+    pub fn flag(self) -> Option<&'static str> {
+        match self {
+            Cap::Args | Cap::Stdout => None,
+            Cap::ReadFiles => Some("--read <path>"),
+            Cap::WriteFiles => Some("--write <path>"),
+            Cap::Command => Some("--exec <program>"),
         }
     }
 }

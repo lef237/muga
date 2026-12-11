@@ -53,14 +53,40 @@ impl Value {
 #[derive(Clone)]
 pub struct ErrorValue {
     pub message: String,
+    pub kind: ErrorKind,
     /// The entries that `.context(...)` added, the first one first.
     pub context: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    NotFound,
+    PermissionDenied,
+    InvalidData,
+    Other,
+}
+
+impl ErrorKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "NotFound",
+            ErrorKind::PermissionDenied => "PermissionDenied",
+            ErrorKind::InvalidData => "InvalidData",
+            ErrorKind::Other => "Other",
+        }
+    }
+}
+
 impl ErrorValue {
+    /// An error that the program made with `error(message)`.
     pub fn new(message: impl Into<String>) -> ErrorValue {
+        ErrorValue::of(ErrorKind::Other, message)
+    }
+
+    pub fn of(kind: ErrorKind, message: impl Into<String>) -> ErrorValue {
         ErrorValue {
             message: message.into(),
+            kind,
             context: Vec::new(),
         }
     }

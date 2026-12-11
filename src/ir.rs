@@ -24,7 +24,12 @@ pub struct Program {
 /// its parameters.
 pub struct Main {
     pub function: usize,
-    pub params: Vec<Cap>,
+    pub params: Vec<MainParam>,
+}
+
+pub struct MainParam {
+    pub name: String,
+    pub cap: Cap,
 }
 
 pub struct Function {
@@ -152,6 +157,10 @@ pub enum Part {
 pub enum Method {
     ArgsList,
     StdoutPrintln,
+    FilesRead,
+    FilesWalk,
+    FilesWrite,
+    CommandRun,
     StringLines,
     StringWords,
     StringChars,

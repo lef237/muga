@@ -696,6 +696,34 @@ impl Machine<'_, '_, '_> {
                     }
                 }
             }
+            Method::FilesRead => {
+                let path = self.one(args, span)?;
+                let path = self.text(path, span)?;
+                Ok(result(self.host.read(&path).map(Value::string)))
+            }
+            Method::FilesWalk => {
+                let dir = self.one(args, span)?;
+                let dir = self.text(dir, span)?;
+                let files = self.host.walk(&dir);
+                Ok(result(files.map(|files| {
+                    Value::list(files.into_iter().map(Value::string).collect())
+                })))
+            }
+            Method::FilesWrite => {
+                let (path, text) = self.two(args, span)?;
+                let path = self.text(path, span)?;
+                let text = self.text(text, span)?;
+                Ok(result(self.host.write(&path, &text).map(|()| Value::Unit)))
+            }
+            Method::CommandRun => {
+                let (program, program_args) = self.two(args, span)?;
+                let program = self.text(program, span)?;
+                let mut strings = Vec::new();
+                for arg in self.items(program_args, span)?.iter() {
+                    strings.push(owned(self.text(arg.clone(), span)?));
+                }
+                Ok(result(self.host.run(&program, &strings).map(Value::string)))
+            }
             Method::StringLines => {
                 let text = self.text(recv, span)?;
                 Ok(Value::list(text.lines().map(Value::string).collect()))
@@ -822,6 +850,14 @@ impl Machine<'_, '_, '_> {
             width = width.saturating_mul(2);
         }
         Ok(sorted)
+    }
+}
+
+/// The `Result` value for what the host returned.
+fn result(outcome: Result<Value, ErrorValue>) -> Value {
+    match outcome {
+        Ok(value) => Value::ok(value),
+        Err(error) => Value::Err(Rc::new(error)),
     }
 }
 

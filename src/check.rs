@@ -56,7 +56,7 @@ pub fn check(
     }
     checker.declare_records(module);
     checker.declare_functions(module);
-    let main = checker.main();
+    let main = checker.main(module);
 
     let mut functions = Vec::new();
     let declarations = module.items.iter().filter_map(|item| match item {
@@ -459,20 +459,36 @@ impl Checker<'_> {
     }
 
     /// Checks the signature of `main` (D-35, D-36).
-    fn main(&mut self) -> Option<ir::Main> {
+    fn main(&mut self, module: &ast::Module) -> Option<ir::Main> {
         let Some(Global::Function(id)) = self.globals.get("main").copied() else {
             return None;
         };
         let span = self.functions[id].span;
-        let mut params = Vec::new();
+        // Functions are numbered in the order of their declarations.
+        let mut declarations = module.items.iter().filter_map(|item| match item {
+            ast::Item::Fn(function) => Some(function),
+            ast::Item::Record(_) => None,
+        });
+        let names: Vec<&str> = match declarations.nth(id) {
+            Some(function) => function
+                .params
+                .iter()
+                .map(|param| param.name.name.as_str())
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut params: Vec<ir::MainParam> = Vec::new();
         for (index, ty) in self.functions[id].params.clone().iter().enumerate() {
             match ty {
-                Type::Cap(cap) if params.contains(cap) => self.error(
+                Type::Cap(cap) if params.iter().any(|param| param.cap == *cap) => self.error(
                     Code::MainSignature,
                     span,
                     format!("`main` takes `{}` more than once", cap.name()),
                 ),
-                Type::Cap(cap) => params.push(*cap),
+                Type::Cap(cap) => params.push(ir::MainParam {
+                    name: names.get(index).copied().unwrap_or_default().to_string(),
+                    cap: *cap,
+                }),
                 Type::Unknown => {}
                 other => {
                     let shown = self.show(other);

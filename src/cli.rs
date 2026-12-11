@@ -2,6 +2,7 @@
 //!
 //! The commands and exit statuses come from `redesign/SPEC.md`, section 12.
 
+use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,12 +10,13 @@ use std::path::{Path, PathBuf};
 use crate::check;
 use crate::diagnostic::{self, Diagnostic};
 use crate::eval::{self, Bug, Outcome, Stop};
-use crate::host::{Host, OutputError};
+use crate::host::{Grants, Host, OutputError, Setup};
 use crate::ir;
 use crate::lexer;
 use crate::parser;
 use crate::source::Source;
-use crate::value::ErrorValue;
+use crate::types::Cap;
+use crate::value::{ErrorKind, ErrorValue};
 
 /// Where an invocation writes.
 pub struct Streams<'a> {
@@ -113,6 +115,7 @@ fn not_started(streams: &mut Streams<'_>, message: &str) -> u8 {
 /// The command line of `muga run`.
 struct RunOptions<'a> {
     file: &'a str,
+    grants: Grants,
     /// The arguments after `--`, which go to the program.
     args: Vec<String>,
 }
@@ -126,19 +129,47 @@ fn run_options(args: &[String]) -> Result<RunOptions<'_>, String> {
             "`run` takes the file first, as in `muga run tool.muga`, and `{file}` is not a file"
         ));
     }
-    let args = match rest.split_first() {
-        None => Vec::new(),
-        Some((separator, args)) if separator == "--" => args.to_vec(),
-        Some((option, _)) if option.starts_with('-') => {
-            return Err(format!("`run` has no option `{option}`"));
-        }
-        Some((other, _)) => {
-            return Err(format!(
-                "unexpected argument `{other}`; the arguments of the program go after `--`"
-            ));
-        }
+    let mut options = RunOptions {
+        file,
+        grants: Grants::default(),
+        args: Vec::new(),
     };
-    Ok(RunOptions { file, args })
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let (granted, value_name, example) = match arg.as_str() {
+            "--" => {
+                options.args = rest.cloned().collect();
+                break;
+            }
+            "--read" => (&mut options.grants.read, "a path", "--read input/"),
+            "--write" => (&mut options.grants.write, "a path", "--write output/"),
+            "--exec" => (&mut options.grants.exec, "a program", "--exec git"),
+            "--env" => {
+                return Err("this version of muga does not support `--env` yet".to_string());
+            }
+            option if option.starts_with('-') => {
+                let name = option.split('=').next().unwrap_or(option);
+                return Err(match name {
+                    "--read" | "--write" | "--exec" if name != option => {
+                        format!("`{option}`: write the value after a space, as in `{name} <value>`")
+                    }
+                    _ => format!(
+                        "`run` has no option `{option}`; the grants are `--read <path>`, `--write <path>`, and `--exec <program>`"
+                    ),
+                });
+            }
+            other => {
+                return Err(format!(
+                    "unexpected argument `{other}`; the arguments of the program go after `--`"
+                ));
+            }
+        };
+        match rest.next() {
+            Some(value) if !value.is_empty() && value != "--" => granted.push(value.clone()),
+            _ => return Err(format!("`{arg}` needs {value_name}, as in `{example}`")),
+        }
+    }
+    Ok(options)
 }
 
 fn run_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
@@ -150,10 +181,24 @@ fn run_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
         Ok(source) => source,
         Err(message) => return not_started(streams, &format!("{message}\n")),
     };
-    run_source(&source, options.args, streams)
+    let cwd = match env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            return not_started(
+                streams,
+                &format!("cannot find the working directory: {error}\n"),
+            );
+        }
+    };
+    let setup = Setup {
+        args: options.args,
+        grants: options.grants,
+        cwd,
+    };
+    run_source(&source, setup, streams)
 }
 
-fn run_source(source: &Source, args: Vec<String>, streams: &mut Streams<'_>) -> u8 {
+fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
     let (program, diagnostics) = analyze(source);
     if !diagnostics.is_empty() {
         say(streams.err, &diagnostic::render_all(&diagnostics, source));
@@ -168,7 +213,7 @@ fn run_source(source: &Source, args: Vec<String>, streams: &mut Streams<'_>) -> 
             ),
         );
     };
-    if program.main.is_none() {
+    let Some(main) = &program.main else {
         say(
             streams.err,
             &format!(
@@ -177,8 +222,12 @@ fn run_source(source: &Source, args: Vec<String>, streams: &mut Streams<'_>) -> 
             ),
         );
         return STATUS_NOT_STARTED;
+    };
+    if let Some(report) = missing_grants(main, &setup.grants, source) {
+        say(streams.err, &report);
+        return STATUS_NOT_STARTED;
     }
-    let mut host = Host::new(args, &mut *streams.out, streams.out_is_terminal);
+    let mut host = Host::new(setup, &mut *streams.out, streams.out_is_terminal);
     let outcome = eval::run(&program, &mut host);
     let flushed = host.finish();
     match outcome {
@@ -200,6 +249,47 @@ fn run_source(source: &Source, args: Vec<String>, streams: &mut Streams<'_>) -> 
     }
 }
 
+/// The report for a `main` that asks for a capability that the command line
+/// does not grant (D-35). `None` when every capability is granted.
+fn missing_grants(main: &ir::Main, grants: &Grants, source: &Source) -> Option<String> {
+    let missing: Vec<(String, &str, &str)> = main
+        .params
+        .iter()
+        .filter(|param| !grants.include(param.cap))
+        .filter_map(|param| {
+            Some((
+                format!("{}:", param.name),
+                param.cap.name(),
+                param.cap.flag()?,
+            ))
+        })
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let name_width = missing.iter().map(|(name, ..)| name.len()).max()?;
+    let type_width = missing.iter().map(|(_, cap, _)| cap.len()).max()?;
+    let mut report = format!(
+        "error: main in {} requires these capabilities:\n",
+        source.name
+    );
+    for (name, cap, flag) in &missing {
+        report.push_str(&format!(
+            "  {name:name_width$} {cap:type_width$}   {flag}\n"
+        ));
+    }
+    report.push_str("run it again with a grant for each, after the file name\n");
+    if missing
+        .iter()
+        .any(|(_, cap, _)| *cap == Cap::Command.name())
+    {
+        report.push_str(
+            "note: `--exec <program>` is the widest grant: the program it names is trusted in full\n",
+        );
+    }
+    Some(report)
+}
+
 fn output_failed(streams: &mut Streams<'_>, reason: &str) -> u8 {
     say(
         streams.err,
@@ -218,6 +308,9 @@ fn error_report(error: &ErrorValue) -> String {
     }
     for cause in lines {
         text.push_str(&format!("  caused by: {cause}\n"));
+    }
+    if error.kind != ErrorKind::Other {
+        text.push_str(&format!("  kind: {}\n", error.kind.name()));
     }
     text
 }
@@ -372,10 +465,19 @@ mod tests {
         }
     }
 
+    /// A run with these arguments after `--`, and with no grants.
+    fn setup(args: &[&str]) -> Setup {
+        Setup {
+            args: args.iter().map(ToString::to_string).collect(),
+            grants: Grants::default(),
+            cwd: PathBuf::from("/"),
+        }
+    }
+
     /// Runs a program from its text, with the arguments that follow `--`.
     fn program(source: &str, args: &[&str]) -> Run {
         let source = Source::new("tool.muga".to_string(), source.to_string());
-        let args = args.iter().map(ToString::to_string).collect();
+        let args = setup(args);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut streams = Streams {
             out: &mut out,
@@ -490,6 +592,116 @@ mod tests {
         let options = run_options(&args).expect("the command line is valid");
         assert_eq!(options.file, "tool.muga");
         assert_eq!(options.args, ["input", "--read"]);
+        assert!(options.grants.read.is_empty());
+    }
+
+    #[test]
+    fn grants_are_read_from_repeatable_flags() {
+        let args = [
+            "tool.muga",
+            "--read",
+            "input/",
+            "--exec",
+            "git",
+            "--read",
+            "notes.txt",
+            "--write",
+            "output/",
+            "--",
+            "--exec",
+            "rm",
+        ]
+        .map(str::to_string);
+        let options = run_options(&args).expect("the command line is valid");
+        assert_eq!(options.grants.read, ["input/", "notes.txt"]);
+        assert_eq!(options.grants.write, ["output/"]);
+        assert_eq!(options.grants.exec, ["git"]);
+        assert_eq!(options.args, ["--exec", "rm"]);
+    }
+
+    #[test]
+    fn a_grant_flag_that_is_not_understood_does_not_start() {
+        let message = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            run_options(&args).err().unwrap_or_default()
+        };
+        assert_eq!(
+            message(&["tool.muga", "--read"]),
+            "`--read` needs a path, as in `--read input/`"
+        );
+        assert_eq!(
+            message(&["tool.muga", "--exec", "--", "git"]),
+            "`--exec` needs a program, as in `--exec git`"
+        );
+        assert!(message(&["tool.muga", "--read=input"]).contains("after a space"));
+        assert!(message(&["tool.muga", "--net", "example.com"]).contains("has no option `--net`"));
+        assert!(message(&["tool.muga", "--env", "HOME"]).contains("does not support `--env` yet"));
+    }
+
+    #[test]
+    fn a_capability_without_its_grant_does_not_start() {
+        let source = "\
+fn main(files: ReadFiles, out_files: WriteFiles, commands: Command, out: Stdout): Result[Unit] {
+  out.println(\"started\")
+  out_files.write(\"made.txt\", files.read(\"a.txt\")?)?
+  out.println(commands.run(\"true\", [])?)
+  Ok(unit)
+}
+";
+        let run = program(source, &[]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "\
+error: main in tool.muga requires these capabilities:
+  files:     ReadFiles    --read <path>
+  out_files: WriteFiles   --write <path>
+  commands:  Command      --exec <program>
+run it again with a grant for each, after the file name
+note: `--exec <program>` is the widest grant: the program it names is trusted in full
+"
+        );
+    }
+
+    #[test]
+    fn only_the_missing_grants_are_listed() {
+        let source = Source::new(
+            "tool.muga".to_string(),
+            "fn main(files: ReadFiles, commands: Command, out: Stdout): Result[Unit] {\n  out.println(commands.run(\"true\", [files.read(\"a\")?])?)\n  Ok(unit)\n}\n"
+                .to_string(),
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            out_is_terminal: false,
+        };
+        let mut granted = setup(&[]);
+        granted.grants.exec.push("true".to_string());
+        let status = run_source(&source, granted, &mut streams);
+        assert_eq!(status, STATUS_NOT_STARTED);
+        assert_eq!(
+            text(err),
+            "\
+error: main in tool.muga requires these capabilities:
+  files: ReadFiles   --read <path>
+run it again with a grant for each, after the file name
+"
+        );
+    }
+
+    #[test]
+    fn an_error_that_is_not_plain_shows_its_kind() {
+        let error = ErrorValue {
+            message: "cannot read `a`: it does not exist".to_string(),
+            kind: ErrorKind::NotFound,
+            context: vec!["cannot load the settings".to_string()],
+        };
+        assert_eq!(
+            error_report(&error),
+            "error: cannot load the settings\n  caused by: cannot read `a`: it does not exist\n  kind: NotFound\n"
+        );
     }
 
     #[test]
@@ -896,7 +1108,7 @@ fn main(out: Stdout): Result[Unit] {
             err: &mut err,
             out_is_terminal: false,
         };
-        let status = run_source(&source, Vec::new(), &mut streams);
+        let status = run_source(&source, setup(&[]), &mut streams);
         assert_eq!(status, STATUS_OUTPUT_CLOSED);
         assert_eq!(text(err), "");
     }

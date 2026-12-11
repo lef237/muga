@@ -13,15 +13,7 @@ pub const FUNCTIONS: [&str; 3] = ["error", "assert", "assert_eq"];
 
 /// Types that the specification names and this version does not implement
 /// yet.
-pub const TYPES_NOT_SUPPORTED_YET: [&str; 7] = [
-    "Float",
-    "ReadFiles",
-    "WriteFiles",
-    "Command",
-    "Env",
-    "Stdin",
-    "Stderr",
-];
+pub const TYPES_NOT_SUPPORTED_YET: [&str; 4] = ["Float", "Env", "Stdin", "Stderr"];
 
 pub struct MethodSig {
     pub method: Method,
@@ -29,9 +21,9 @@ pub struct MethodSig {
     pub ret: Type,
 }
 
-const METHOD_NAMES: [&str; 13] = [
-    "list", "println", "lines", "words", "chars", "len", "get", "push", "sort_by", "set", "or",
-    "or_err", "context",
+const METHOD_NAMES: [&str; 17] = [
+    "list", "println", "read", "walk", "write", "run", "lines", "words", "chars", "len", "get",
+    "push", "sort_by", "set", "or", "or_err", "context",
 ];
 
 /// The method `name` of a value of type `recv`.
@@ -49,6 +41,26 @@ pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
         (Type::Cap(Cap::Stdout), "println") => {
             sig(Method::StdoutPrintln, vec![Type::String], Type::Unit)
         }
+        (Type::Cap(Cap::ReadFiles), "read") => sig(
+            Method::FilesRead,
+            vec![Type::String],
+            Type::result(Type::String),
+        ),
+        (Type::Cap(Cap::ReadFiles), "walk") => sig(
+            Method::FilesWalk,
+            vec![Type::String],
+            Type::result(strings()),
+        ),
+        (Type::Cap(Cap::WriteFiles), "write") => sig(
+            Method::FilesWrite,
+            vec![Type::String, Type::String],
+            Type::result(Type::Unit),
+        ),
+        (Type::Cap(Cap::Command), "run") => sig(
+            Method::CommandRun,
+            vec![Type::String, strings()],
+            Type::result(Type::String),
+        ),
         (Type::String, "lines") => sig(Method::StringLines, vec![], strings()),
         (Type::String, "words") => sig(Method::StringWords, vec![], strings()),
         (Type::String, "chars") => sig(Method::StringChars, vec![], strings()),
@@ -122,6 +134,10 @@ pub fn similar_method(recv: &Type, name: &str) -> Option<&'static str> {
         "split_whitespace" | "split" => "words",
         "characters" => "chars",
         "at" | "nth" => "get",
+        "read_file" | "read_to_string" | "read_text" | "read_all" | "open" => "read",
+        "list" | "list_dir" | "read_dir" | "ls" | "glob" | "files" => "walk",
+        "write_file" | "write_text" | "write_all" | "save" => "write",
+        "exec" | "execute" | "spawn" | "output" | "call" | "start" => "run",
         _ => return None,
     };
     method(recv, similar).map(|_| similar)
@@ -136,6 +152,9 @@ mod tests {
         let receivers = [
             Type::Cap(Cap::Args),
             Type::Cap(Cap::Stdout),
+            Type::Cap(Cap::ReadFiles),
+            Type::Cap(Cap::WriteFiles),
+            Type::Cap(Cap::Command),
             Type::String,
             Type::list(Type::Int),
             Type::map(Type::String, Type::Int),
