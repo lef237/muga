@@ -2,6 +2,20 @@
 
 Muga is published to crates.io as `muga`.
 
+## Status Of The Redesign
+
+The redesign in [redesign/](./redesign/README.md) has not been released.
+
+- The last release of the earlier implementation is `v0.6.0`. Its code is on
+  the `legacy` branch.
+- `Cargo.toml` sets `publish = false`, so that the unfinished redesign cannot
+  be published by mistake. The publish dry run and the release workflow fail
+  while that line is present.
+- The first release of the redesign happens when the definition of done in
+  [redesign/VISION.md](./redesign/VISION.md) is met. Remove `publish = false`
+  as part of that release. Its version number is the maintainer's decision.
+- The `version` field of `Cargo.toml` still holds `0.6.0` until then.
+
 ## Choosing the Next Version
 
 Muga version numbers use `X.Y.Z`. During active `0.x` development, `Z` is the
@@ -21,12 +35,13 @@ Numeric components are not limited to one or two digits, so the sequence does
 not run out: `0.6.99`, `0.6.100`, and later values are valid. In practice the
 available range is vastly larger than any plausible number of releases.
 
-The `0.x` version communicates that the language, standard packages, tools,
-and artifact contracts may still change. Every change must still be documented
-and tested. Reserve `1.0.0-rc.N` and `1.0.0` for the point when continued small
-releases show that foundational redesign is no longer needed and the readiness
-criteria in [ROADMAP.md](./ROADMAP.md#10-readiness-criteria) are met. A completed
-feature checklist or passing release gate alone does not establish readiness.
+The `0.x` version communicates that the language, the standard library, and
+the tools may still change. Every change must still be documented and tested.
+Reserve `1.0.0-rc.N` and `1.0.0` for the point when continued small releases
+show that foundational redesign is no longer needed. A completed feature
+checklist or passing release gate alone does not establish readiness. The
+readiness criteria for `1.0.0` are not written yet for the redesign. Write
+them before the first `1.0.0` release candidate.
 
 After `1.0.0`, use semantic-versioning meaning: PATCH for compatible fixes,
 MINOR only for compatible additions the project intentionally chooses to make,
@@ -40,20 +55,14 @@ The current version is in the `version` field of `Cargo.toml`.
 ### 1. Run pre-release checks
 
 When preparing any release, run the offline release-quality gate and confirm
-that user-visible behavior agrees with [LANGUAGE.md](./LANGUAGE.md), the topic
-specifications, and [ROADMAP.md](./ROADMAP.md).
+that user-visible behavior agrees with
+[redesign/SPEC.md](./redesign/SPEC.md).
 
 ```bash
 scripts/release-gate.sh
 ```
 
 Fix any errors before proceeding.
-
-Before the first `1.0.0` release candidate, the release gate must also run on every
-documented supported host, exercise crash-safe write recovery, and replay the
-checked-in fuzz regression corpus. A green Linux-only run or a time-limited fuzz
-session is useful evidence but is not sufficient by itself for the `1.0.0`
-operational-quality criterion in [ROADMAP.md](./ROADMAP.md#10-readiness-criteria).
 
 ### 2. Bump the version
 
@@ -86,23 +95,18 @@ scripts/release-gate.sh --with-publish-dry-run
 
 This may contact crates.io. Fix any errors before tagging.
 
-### 5. Check whether this is an AI authoring milestone
+### 5. Check whether the task suite must be run again
 
-Run the mini-git AI authoring benchmark only when the release materially
-changes how an agent writes Muga: for example, language syntax or semantics,
-standard-library APIs, compiler diagnostics, the CLI scaffold, or the compact
-language guide. Also run it for a major release candidate such as `v1.0.0-rc.1`.
-Skip it for routine fixes, performance-only changes, and unrelated docs.
+Run the task suite evaluation only when the release materially changes how
+an agent writes Muga: for example, language syntax or semantics, the standard
+library, compiler diagnostics, or the guide. Skip it for routine fixes and
+unrelated docs.
 
-For a qualifying release, run it once on the final release candidate on a
-local host signed in to Codex. Follow
-[the benchmark instructions](./benchmarks/ai_authoring/README.md), pass the
-new version with `--for-release vX.Y.Z`, and save a shareable summary under
-`benchmarks/ai_authoring/results/` alongside the previous baseline. Keep raw
-transcripts in the Git-ignored `benchmarks/ai_authoring/runs/` directory.
-This benchmark consumes AI tokens, so do not add it to
-`scripts/release-gate.sh`, CI, or the tag-triggered release workflow. Do not
-rerun it for individual changes between milestone releases.
+For a qualifying release, follow the protocol in D-27 of
+[redesign/DECISIONS.md](./redesign/DECISIONS.md), and record the results
+under `redesign/evaluations/`. The evaluation consumes AI tokens, so do not
+add it to `scripts/release-gate.sh`, CI, or the tag-triggered release
+workflow.
 
 ### 6. Create an annotated tag
 

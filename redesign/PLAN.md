@@ -1,7 +1,7 @@
 # Muga Redesign Plan
 
-This file is the working checklist for the redesign. It replaces the legacy
-[ROADMAP.md](../ROADMAP.md) for all new work.
+This file is the working checklist for the redesign. It replaces the
+ROADMAP.md of the legacy implementation for all new work.
 
 The order follows D-28: a slice of three tasks runs end to end first, and the
 open questions are settled in batches.
@@ -10,11 +10,17 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 3. Replace the legacy implementation. This step needs
-  the maintainer's go-ahead before it starts: it pushes a `legacy` branch and
-  removes the legacy implementation from `main`.
-- [ ] **NEXT:** Step 4. Implement the slice.
+- [ ] **NOW:** Step 4. Implement the slice, starting with the lexer.
+- [ ] **NEXT:** Step 5. Try the slice with an agent.
 - Last updated: 2026-12-11.
+  - Step 3 is done. The `legacy` branch is pushed. The legacy implementation
+    is removed, and `src/` holds a skeleton: `muga --help` and
+    `muga --version` work, and every command answers "not implemented yet"
+    with status 2. The release gate passes.
+  - `Cargo.toml` sets `publish = false` until the first release of the
+    redesign (RELEASING.md).
+  - The redesign documents stay in `redesign/` for now. Where they live in
+    the end is still the maintainer's call (step 3).
   - D-26 (the meaning of `--exec`), D-27 (the evaluation protocol), and D-28
     (the slice and the batches) are settled.
   - Tasks 01, 02, and 05 are written, with fixtures, expected outputs, and
@@ -46,20 +52,22 @@ Update this section at the end of every working session.
 - [x] The answered questions are removed from the open list in SPEC.md.
 - [x] The reference solutions needed no change.
 
-## Step 3: Replace The Legacy Implementation
+## Step 3: Replace The Legacy Implementation (done)
 
 Follow D-22.
 
-- [ ] Create the `legacy` branch from the latest `main` and push it. The
+- [x] Create the `legacy` branch from the latest `main` and push it. The
   `v0.6.0` tag already marks the last legacy release.
-- [ ] Remove the legacy implementation, tests, samples, benchmarks,
+- [x] Remove the legacy implementation, tests, samples, benchmarks,
   conformance fixtures, and documents from `main`. Keep `LICENSE.txt`, and
   adapt `RELEASING.md` and the CI workflows.
-- [ ] Create the new crate skeleton: no dependencies, `warnings = "deny"`,
+- [x] Create the new crate skeleton: no dependencies, `warnings = "deny"`,
   `unsafe_code = "forbid"`, and Clippy lints denied. CI runs `cargo fmt
-  --check`, Clippy, and the tests.
-- [ ] Decide where the redesign documents live after the switch, and update
-  the root README.md.
+  --check`, Clippy, and the tests, through `scripts/release-gate.sh`.
+- [x] Update the root README.md.
+- [ ] Decide where the redesign documents live in the end. They stay in
+  `redesign/` until the maintainer decides. Moving them is a rename, and it
+  does not block the steps below.
 
 ## Step 4: Implement The Slice
 

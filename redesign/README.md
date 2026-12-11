@@ -6,9 +6,10 @@ Muga is being redesigned from scratch. This directory is the single source of
 truth for the new language and for handing work over between machines, people,
 and coding agents.
 
-The code currently on `main` is the legacy implementation (the `v0.6.x` line).
-It stays in place until the replacement step in [PLAN.md](./PLAN.md). The
-legacy [ROADMAP.md](../ROADMAP.md) is suspended.
+The legacy implementation (the `v0.6.x` line) is on the `legacy` branch and
+under the `v0.6.0` tag. It was removed from `main` in the replacement step of
+[PLAN.md](./PLAN.md), and the new implementation in `src/` starts from a
+skeleton.
 
 ## Start Here
 
@@ -47,8 +48,8 @@ Read these documents in order:
     languages could misread each option. Prefer options where a misreading
     fails as a compile error with a suggested fix over options where it
     silently changes meaning (see D-17).
-- Do not continue work from the legacy ROADMAP.md, LANGUAGE.md, or `spec/`
-  directory. They describe the legacy implementation.
+- Do not continue work from the ROADMAP.md, LANGUAGE.md, or `spec/` directory
+  of the `legacy` branch. They describe the legacy implementation.
 - Keep these documents in English, like the rest of the repository.
 - Do not name other languages as rivals or as cautionary examples, for
   example "faster than X" or "X had this vulnerability". State goals and
