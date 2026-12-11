@@ -10,8 +10,8 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer reviews the seven defaults that the
-  implementation raised, O-46 to O-52 (DEFAULTS.md, "Raised By The
+- [ ] **NOW:** The maintainer reviews the eight defaults that the
+  implementation raised, O-46 to O-53 (DEFAULTS.md, "Raised By The
   Implementation"). The implementation already follows them.
 - [ ] **NEXT:** Step 5. Try the slice with an agent.
 - Last updated: 2026-12-11.
@@ -35,7 +35,7 @@ Update this section at the end of every working session.
     maintainer accepted everything the slice needs. It is recorded as D-29 to
     D-40 and folded into SPEC.md. The reference solutions already followed
     it.
-  - 26 questions are open. Seven came from the implementation (see NOW). No
+  - 27 questions are open. Eight came from the implementation (see NOW). No
     slice task needs the other 19. Each of those waits until the task that
     needs it is sketched (step 6), or until `muga test` or `muga fmt` is
     built (step 7).
@@ -112,8 +112,10 @@ later task brings each one in (step 6).
 - Narrowing a capability with `only`.
 - `break` and `continue` (O-9). Both words are reserved.
 - Function values other than an anonymous function written directly as an
-  argument: a function cannot be bound to a variable, stored, or returned,
-  and a function type cannot be written (O-5).
+  argument: a function cannot be bound to a variable, stored in a list or a
+  record, chosen with `if`, or returned, and a function type cannot be
+  written (O-5).
+- `u.with(age: 31)` on a record (O-38).
 - A record that contains itself, also through `Option` or `List`.
 - Constants at the top level of a file.
 - Type arguments at a call, as in `f[Int](x)`.
@@ -135,6 +137,12 @@ can change without a decision entry.
   a line that asks for a report. It is not a panic.
 - A grant for a path that does not exist is accepted. It covers the path
   once something creates it.
+- A grant for a capability that `main` does not take is accepted and allows
+  nothing.
+- One file shows at most 50 diagnostics, and an excerpt shows at most 120
+  characters of a line.
+- An expression joins at most 250 parts, and an `if` has at most 250
+  branches.
 - `--read=input/` is refused with a message that shows `--read input/`.
 - A string literal has the escapes `\"`, `\\`, `\n`, `\t`, and `\$`. There
   is no `\r` yet.
@@ -149,6 +157,18 @@ can change without a decision entry.
   runs a command only for its effect has no spelling. O-7 proposes
   `let _ = expr`. No slice task needs it, and tasks 06 and 10 probably will.
 - **The reference solutions ran unchanged.** No decision had to be bent.
+- **The type checker is part of promise 3.** A review that looked for ways
+  around the grants found none in the path and program checks. It found
+  three in the type checker: each let a function use a capability that it
+  was never given, although never beyond the grants of the command line.
+  They are closed, and two checks now hold even if the checker is wrong: a
+  capability value names its capability, and the runtime keeps only the
+  grants that `main` takes. A later review should again start from the
+  checker.
+- **A value never nests deeper than its type.** Recursive records and stored
+  functions are left out, so the depth of a value is bounded by the program
+  text, and freeing a value cannot use up the stack. Bringing either in
+  (step 6) needs a limit, or a way to free values without recursion.
 
 ## Step 5: Try The Slice With An Agent
 

@@ -37,8 +37,8 @@ The other 18 defaults that the slice needs were accepted as one batch.
 
 ## Raised By The Implementation
 
-Implementing the slice raised seven questions that the decisions do not
-answer (O-46 to O-52). The implementation follows the default proposed here
+Implementing the slice raised eight questions that the decisions do not
+answer (O-46 to O-53). The implementation follows the default proposed here
 for each, so that the three tasks run. None is settled until the maintainer
 accepts it.
 
@@ -77,6 +77,26 @@ The work that the program skips is only output that nobody reads.
 What A costs: a program that writes a file after its last line of output does
 not write it, and the status is still 0. If a task shows that this matters,
 this question comes back.
+
+### O-53: A Symbolic Link That Leads Out Of The Grants, In `walk`
+
+`files.walk("input")` meets `input/report -> /srv/reports/today.txt`, and
+only `--read input` was granted. `files.read` on that path is refused in
+every option (D-38).
+
+| Option | `walk` returns | Notes |
+|---|---|---|
+| A. List it when it leads to a file | `input/report` among the paths | A program that reads every path fails with `PermissionDenied`, and the message names the link. To decide, `walk` asks the system what the link leads to. |
+| B. Skip it | the other paths | The program runs, and its result silently leaves the file out. |
+| C. Fail | an `Err` of kind `PermissionDenied` | No program can list a directory that holds such a link, even one that would not read it. |
+
+**Proposed: A.** The person who runs the tool learns that the directory
+reaches outside what they granted, and decides between a second grant and
+removing the link. B hides that. C stops tools that only print names.
+
+What A costs: `walk` tells the program whether a link that was already in the
+directory leads to a file, for a target outside the grants. It reads nothing
+from the target. A program cannot create links in the slice.
 
 ### The Other Five
 

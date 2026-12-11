@@ -2,7 +2,7 @@
 
 Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
 Updated on 2026-12-11 with D-26 to D-40, and with the open questions that the
-implementation of the slice raised (O-46 to O-52).
+implementation of the slice raised (O-46 to O-53).
 
 How to read this draft:
 
@@ -135,6 +135,9 @@ fn area(w: Int, h: Int): Int {
   Whether `return` may stand without a value is Open (O-50).
 - `return` is an expression that fits any type, so it can end a block or a
   `match` arm, as in `if n < 0 { return Err(error("negative")) }` (D-36).
+  It gives no value. What is built around it still has one type, which the
+  rest of the function determines: `let x = return 1` and `(return 1).len()`
+  are errors, because nothing determines it.
 - There is no overloading. Within a module, a name refers to one function,
   except that `self` functions are told apart by the type of `self` (5.2).
 
@@ -408,10 +411,17 @@ Paths (D-38):
 - An access is allowed when the path lies under a granted path. The check
   runs twice: on the path as written, with `.` and `..` resolved, and on the
   path after symbolic links are resolved.
+- The two checks may be met by two grants: with `--read a --read b`, a
+  symbolic link under `a` that leads into `b` is followed.
 - `--read input` and `--read input/` mean the same.
 - `WriteFiles` does not allow reading.
 - Another process can change the file system between the check and the open.
   That race is outside the threat model (D-26).
+- A grant covers paths. A hard link is a second path to a file, so a hard
+  link under a granted path gives access to its file, wherever the other
+  paths to that file are.
+- What `walk` does with a symbolic link that leads outside every grant is
+  Open (O-53).
 
 Child processes (D-38):
 
@@ -609,7 +619,7 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- O-46 to O-52 came up while the slice was implemented. The implementation
+- O-46 to O-53 came up while the slice was implemented. The implementation
   follows the proposed default of each, so that the slice runs. They wait for
   the maintainer, and changing one of them is a small change.
 - No slice task needs the others. Each is settled when the task that needs it
@@ -645,6 +655,7 @@ The questions below are still open.
 | O-50 | Whether `return` may stand without a value in a function that returns `Unit`. |
 | O-51 | The exit statuses of `muga check`. D-37 gives the statuses of `muga run` only. |
 | O-52 | What happens to the standard error of a child process that succeeds, and what `commands.run` returns when the child's output is not valid UTF-8. D-39 covers the failing child only. |
+| O-53 | What `files.walk` does with a symbolic link that leads outside every `--read` grant. Section 14.1 only says that it does not follow links to directories. |
 
 ### Settled Questions
 
