@@ -1,0 +1,58 @@
+record Row { line: String, is_open: Bool }
+
+fn field(fields: Map[String, Json], key: String, at: String): Result[Json] {
+  fields.get(key).or_err("${at}.${key} is missing")
+}
+
+fn text_of(fields: Map[String, Json], key: String, at: String): Result[String] {
+  let value = field(fields, key, at)?
+  value.as_string().or_err("${at}.${key} is not a string")
+}
+
+fn row_of(item: Json, i: Int): Result[Row] {
+  let at = "issues[${i}]"
+  let fields = item.as_object().or_err("${at} is not an object")?
+  let number = field(fields, "number", at)?.as_int().or_err("${at}.number is not a whole number")?
+  let title = text_of(fields, "title", at)?
+  let state = text_of(fields, "state", at)?
+  if state != "open" && state != "closed" {
+    return Err(error("${at}.state is neither open nor closed"))
+  }
+  let author = field(fields, "author", at)?.as_object().or_err("${at}.author is not an object")?
+  let login = text_of(author, "login", "${at}.author")?
+  let labels = field(fields, "labels", at)?.as_list().or_err("${at}.labels is not a list")?
+  let mut names = ""
+  for j in 0..labels.len() {
+    let name = labels[j].as_string().or_err("${at}.labels[${j}] is not a string")?
+    names = if j == 0 { name } else { "${names}, ${name}" }
+  }
+  let suffix = if labels.len() == 0 { "" } else { " [${names}]" }
+  Ok(Row { line: "#${number} ${state} ${login}: ${title}${suffix}", is_open: state == "open" })
+}
+
+fn main(commands: Command, args: Args, out: Stdout): Result[Unit] {
+  let address = args.list().get(0).or_err("usage: issues <address>")?
+  let text = commands
+    .run("curl", ["--silent", "--show-error", "--fail", "--", address])
+    .context("cannot fetch ${address}")?
+  let root = json.parse(text).context("${address} is not JSON")?
+  let fields = root.as_object().or_err("the JSON is not an object")?
+  let issues = field(fields, "issues", "")?.as_list().or_err("issues is not a list")?
+  let mut lines = []
+  let mut open = 0
+  let mut closed = 0
+  for i in 0..issues.len() {
+    let row = row_of(issues[i], i)?
+    lines = lines.push(row.line)
+    if row.is_open {
+      open = open + 1
+    } else {
+      closed = closed + 1
+    }
+  }
+  for line in lines {
+    out.println(line)
+  }
+  out.println("${open} open, ${closed} closed")
+  Ok(unit)
+}

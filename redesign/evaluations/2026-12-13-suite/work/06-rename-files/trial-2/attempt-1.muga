@@ -1,0 +1,64 @@
+// Renames files under a directory whose names contain a pattern.
+// Run: muga run solution.muga --read photos/ --write photos/ -- photos IMG_ trip_ --dry-run
+
+record Change { old_path: String, new_path: String }
+
+fn dir_part(path: String, name: String): String {
+  let chars = path.chars()
+  let mut text = ""
+  for i in 0..(chars.len() - name.chars().len()) {
+    text = "${text}${chars[i]}"
+  }
+  text
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
+  let list = args.list()
+  if list.len() != 3 && list.len() != 4 {
+    return Err(error("usage: rename <dir> <from> <to> [--dry-run]"))
+  }
+  let dry = list.len() == 4
+  if dry && list[3] != "--dry-run" {
+    return Err(error("the fourth argument must be --dry-run"))
+  }
+  let dir = list[0]
+  let from = list[1]
+  let to = list[2]
+  if from == "" || to == "" {
+    return Err(error("<from> and <to> must not be empty"))
+  }
+  if to.contains("/") {
+    return Err(error("<to> must not contain /"))
+  }
+  let paths = files.walk(dir)?
+  let mut existing = {}
+  for path in paths {
+    existing = existing.set(path, true)
+  }
+  let mut taken = {}
+  let mut changes = []
+  for path in paths {
+    let pieces = path.split("/")
+    let name = pieces[pieces.len() - 1]
+    let new_name = name.replace(from, to)
+    if new_name == name {
+      continue
+    }
+    let new_path = "${dir_part(path, name)}${new_name}"
+    if existing.get(new_path).or(false) {
+      return Err(error("${new_path} already exists"))
+    }
+    if taken.get(new_path).or(false) {
+      return Err(error("two files would get the path ${new_path}"))
+    }
+    taken = taken.set(new_path, true)
+    changes = changes.push(Change { old_path: path, new_path: new_path })
+  }
+  for change in changes {
+    if !dry {
+      out_files.rename(change.old_path, change.new_path)?
+    }
+    out.println("${change.old_path} -> ${change.new_path}")
+  }
+  Ok(unit)
+}

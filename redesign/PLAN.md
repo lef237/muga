@@ -10,18 +10,19 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Make the nine additions to the guide, and run the suite
-  again on the changed guide (D-70): thirty trials, three for each task,
-  with the model, the prompt, and the procedure of the first run. The
-  guide is committed before the first trial. The second run gets a record
-  of its own, which compares the two runs. When it is worse than the
-  first in what counts, it is recorded as it is, and nothing is fixed.
-- [ ] **NEXT:** The maintainer decides O-27, a capability in a record
-  field, before the release (D-62). None of the thirty programs of the
-  first run puts one into a record field. Then comes the release, when
-  the definition of done in VISION.md is met, with O-19, the version
-  number.
+- [ ] **NOW:** The maintainer decides O-27, a capability in a record
+  field, before the release (D-62). None of the sixty programs of the two
+  runs of the evaluation puts one into a record field.
+- [ ] **NEXT:** The release, when the definition of done in VISION.md is
+  met, with O-19, the version number, which is the maintainer's decision.
 - Last updated: 2026-12-13.
+  - The guide has its nine additions, and the suite ran again on it
+    (D-70). All thirty trials passed, twenty-nine with the first version,
+    and no trial was void. Ten of ten tasks are solved with the guide of
+    the release. The two guesses that cost a fix in the first run did not
+    come again, and no version had a compile error. The record compares
+    the two runs and says what is new, and nothing was changed after the
+    run.
   - The maintainer decided on the proposal of the first run. The guide
     gets its nine additions, and the whole suite runs again on the
     changed guide, which is not the default that the record proposed
@@ -752,7 +753,7 @@ Follow D-27.
   results in `redesign/evaluations/`. Ran on 2026-12-12: thirty of thirty
   trials passed, and ten of ten tasks are solved
   ([evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md)).
-- [ ] Fix the guide, the diagnostics, or the language where the agent fails.
+- [x] Fix the guide, the diagnostics, or the language where the agent fails.
   Changing the language needs a new decision entry. Watch what D-62 left
   out: an operation that agents reach for (O-1), a value that is not
   needed (O-7), and a constant at the top level (O-18).
@@ -761,11 +762,16 @@ Follow D-27.
     constant. The record proposes nine additions to the guide, and none
     to the diagnostics or to the language. The maintainer accepted the
     nine, and decided that the language does not change (D-70, D-71).
-- [ ] Make the nine additions to the guide, and run the suite again on
-  the changed guide (D-70). Record the second run next to the first.
+  - No agent failed in the second run, and the same three things held.
+- [x] Make the nine additions to the guide, and run the suite again on
+  the changed guide (D-70). Record the second run next to the first. Ran
+  on 2026-12-13: thirty of thirty trials passed, and ten of ten tasks
+  are solved
+  ([evaluations/2026-12-13-suite.md](./evaluations/2026-12-13-suite.md)).
 - [ ] Before the release, the maintainer decides whether a record field may
   hold a capability (O-27). Count the programs of the evaluation that put
   one in a record. Forbidding it after a release breaks programs.
-  - The count is zero of thirty.
+  - The count is zero of thirty in the first run, and zero of thirty in
+    the second.
 - [ ] Release when the definition of done in VISION.md is met. The version
   number is the maintainer's decision (O-19).

@@ -1,0 +1,48 @@
+// Collects the TODO comments of the files under a directory into a report.
+// Run: muga run solution.muga --read src/ --write out/ -- src out/TODO.md
+
+fn note_of(line: String): Option[String] {
+  let pieces = line.split("TODO:")
+  if pieces.len() < 2 {
+    return None
+  }
+  let mut note = pieces[1]
+  for i in 2..pieces.len() {
+    note = "${note}TODO:${pieces[i]}"
+  }
+  Some(note.trim())
+}
+
+fn section(files: ReadFiles, path: String): Result[String] {
+  let lines = files.read(path)?.lines()
+  let mut body = ""
+  for i in 0..lines.len() {
+    match note_of(lines[i]) {
+      Some(note) => {
+        body = "${body}- line ${i + 1}: ${note}\n"
+      },
+      None => {},
+    }
+  }
+  if body == "" {
+    return Ok("")
+  }
+  Ok("\n## ${path}\n\n${body}")
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let list = args.list()
+  if list.len() != 2 {
+    return Err(error("usage: solution <source directory> <report file>"))
+  }
+  let dir = list[0]
+  let report = list[1]
+  let inside = files.only(dir)
+  let paths = inside.walk(dir)?
+  let mut text = "# TODO\n"
+  for path in paths {
+    text = "${text}${section(inside, path)?}"
+  }
+  out_files.write(report, text)?
+  Ok(unit)
+}

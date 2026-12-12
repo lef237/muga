@@ -1132,7 +1132,7 @@ The questions below are still open.
   that steers a terminal is settled (D-68).
 - The evaluation needs none of them. What D-27 left of its protocol is
   settled (D-69). After its first run the guide got nine additions, and
-  the suite runs again on that guide (D-70).
+  the suite ran again on that guide (D-70).
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in

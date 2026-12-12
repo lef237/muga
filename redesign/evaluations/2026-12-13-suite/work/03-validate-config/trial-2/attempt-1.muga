@@ -1,0 +1,156 @@
+// Checks a JSON configuration file and prints every problem.
+// Run: muga run solution.muga --read config/ -- config/good.json
+
+fn append(a: List[String], b: List[String]): List[String] {
+  let mut result = a
+  for item in b {
+    result = result.push(item)
+  }
+  result
+}
+
+fn string_problems(fields: Map[String, Json], key: String, at: String, required: Bool): List[String] {
+  match fields.get(key) {
+    None => if required {
+      ["${at}: missing"]
+    } else {
+      []
+    },
+    Some(value) => match value.as_string() {
+      None => ["${at}: expected a string"],
+      Some(text) => if text == "" {
+        ["${at}: must not be empty"]
+      } else {
+        []
+      },
+    },
+  }
+}
+
+fn port_problems(fields: Map[String, Json], key: String, at: String): List[String] {
+  match fields.get(key) {
+    None => ["${at}: missing"],
+    Some(value) => match value.as_int() {
+      None => ["${at}: expected a whole number"],
+      Some(n) => if n < 1 || n > 65535 {
+        ["${at}: must be from 1 to 65535"]
+      } else {
+        []
+      },
+    },
+  }
+}
+
+fn debug_problems(fields: Map[String, Json]): List[String] {
+  match fields.get("debug") {
+    None => [],
+    Some(value) => match value.as_bool() {
+      None => ["debug: expected true or false"],
+      Some(_) => [],
+    },
+  }
+}
+
+fn role_problems(fields: Map[String, Json], at: String): List[String] {
+  match fields.get("role") {
+    None => ["${at}: missing"],
+    Some(value) => match value.as_string() {
+      None => ["${at}: expected a string"],
+      Some(text) => if text == "admin" || text == "editor" || text == "viewer" {
+        []
+      } else {
+        ["${at}: must be admin, editor, or viewer"]
+      },
+    },
+  }
+}
+
+fn is_known(key: String, known: List[String]): Bool {
+  let mut found = false
+  for k in known {
+    if k == key {
+      found = true
+    }
+  }
+  found
+}
+
+fn unknown_problems(fields: Map[String, Json], known: List[String], prefix: String): List[String] {
+  let mut lines = []
+  for entry in fields {
+    if !is_known(entry.key, known) {
+      lines = lines.push("${prefix}${entry.key}: unknown key")
+    }
+  }
+  lines
+}
+
+fn database_problems(fields: Map[String, Json]): List[String] {
+  match fields.get("database") {
+    None => ["database: missing"],
+    Some(value) => match value.as_object() {
+      None => ["database: expected an object"],
+      Some(db) => append(
+        append(string_problems(db, "host", "database.host", true), port_problems(db, "port", "database.port")),
+        unknown_problems(db, ["host", "port"], "database."),
+      ),
+    },
+  }
+}
+
+fn user_problems(value: Json, at: String): List[String] {
+  match value.as_object() {
+    None => ["${at}: expected an object"],
+    Some(user) => append(
+      append(string_problems(user, "name", "${at}.name", true), role_problems(user, "${at}.role")),
+      unknown_problems(user, ["name", "role"], "${at}."),
+    ),
+  }
+}
+
+fn users_problems(fields: Map[String, Json]): List[String] {
+  match fields.get("users") {
+    None => ["users: missing"],
+    Some(value) => match value.as_list() {
+      None => ["users: expected a list"],
+      Some(users) => {
+        let mut lines = []
+        for i in 0..users.len() {
+          lines = append(lines, user_problems(users[i], "users[${i}]"))
+        }
+        lines
+      },
+    },
+  }
+}
+
+fn file_problems(root: Json): List[String] {
+  match root.as_object() {
+    None => ["file: expected an object"],
+    Some(fields) => append(
+      append(
+        append(
+          append(string_problems(fields, "name", "name", true), port_problems(fields, "port", "port")),
+          append(debug_problems(fields), database_problems(fields)),
+        ),
+        users_problems(fields),
+      ),
+      unknown_problems(fields, ["name", "port", "debug", "database", "users"], ""),
+    ),
+  }
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: solution <file>")?
+  let text = files.read(path)?
+  let root = json.parse(text).context("${path} is not JSON")?
+  let problems = file_problems(root)
+  if problems.len() == 0 {
+    out.println("ok")
+    return Ok(unit)
+  }
+  for line in problems {
+    out.println(line)
+  }
+  Err(error("${path} has ${problems.len()} problems"))
+}

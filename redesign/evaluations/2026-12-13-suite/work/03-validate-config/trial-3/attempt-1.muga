@@ -1,0 +1,146 @@
+// Checks a JSON configuration file and prints every problem.
+
+fn add(probs: List[String], where: String, what: String): List[String] {
+  probs.push("${where}: ${what}")
+}
+
+fn is_known(key: String, known: List[String]): Bool {
+  let mut found = false
+  for k in known {
+    if k == key {
+      found = true
+    }
+  }
+  found
+}
+
+fn unknown_keys(probs: List[String], fields: Map[String, Json], known: List[String], prefix: String): List[String] {
+  let mut result = probs
+  for entry in fields {
+    if !is_known(entry.key, known) {
+      result = add(result, "${prefix}${entry.key}", "unknown key")
+    }
+  }
+  result
+}
+
+fn check_string(probs: List[String], fields: Map[String, Json], key: String, where: String): List[String] {
+  match fields.get(key) {
+    None => add(probs, where, "missing"),
+    Some(value) => match value.as_string() {
+      None => add(probs, where, "expected a string"),
+      Some(text) => if text == "" {
+        add(probs, where, "must not be empty")
+      } else {
+        probs
+      },
+    },
+  }
+}
+
+fn check_port(probs: List[String], fields: Map[String, Json], key: String, where: String): List[String] {
+  match fields.get(key) {
+    None => add(probs, where, "missing"),
+    Some(value) => match value.as_int() {
+      None => add(probs, where, "expected a whole number"),
+      Some(n) => if n < 1 || n > 65535 {
+        add(probs, where, "must be from 1 to 65535")
+      } else {
+        probs
+      },
+    },
+  }
+}
+
+fn check_debug(probs: List[String], fields: Map[String, Json]): List[String] {
+  match fields.get("debug") {
+    None => probs,
+    Some(value) => match value.as_bool() {
+      None => add(probs, "debug", "expected true or false"),
+      Some(_) => probs,
+    },
+  }
+}
+
+fn check_database(probs: List[String], fields: Map[String, Json]): List[String] {
+  match fields.get("database") {
+    None => add(probs, "database", "missing"),
+    Some(value) => match value.as_object() {
+      None => add(probs, "database", "expected an object"),
+      Some(db) => {
+        let a = check_string(probs, db, "host", "database.host")
+        let b = check_port(a, db, "port", "database.port")
+        unknown_keys(b, db, ["host", "port"], "database.")
+      },
+    },
+  }
+}
+
+fn check_role(probs: List[String], fields: Map[String, Json], where: String): List[String] {
+  match fields.get("role") {
+    None => add(probs, where, "missing"),
+    Some(value) => match value.as_string() {
+      None => add(probs, where, "expected a string"),
+      Some(text) => if text == "admin" || text == "editor" || text == "viewer" {
+        probs
+      } else {
+        add(probs, where, "must be admin, editor, or viewer")
+      },
+    },
+  }
+}
+
+fn check_user(probs: List[String], value: Json, i: Int): List[String] {
+  match value.as_object() {
+    None => add(probs, "users[${i}]", "expected an object"),
+    Some(user) => {
+      let a = check_string(probs, user, "name", "users[${i}].name")
+      let b = check_role(a, user, "users[${i}].role")
+      unknown_keys(b, user, ["name", "role"], "users[${i}].")
+    },
+  }
+}
+
+fn check_users(probs: List[String], fields: Map[String, Json]): List[String] {
+  match fields.get("users") {
+    None => add(probs, "users", "missing"),
+    Some(value) => match value.as_list() {
+      None => add(probs, "users", "expected a list"),
+      Some(users) => {
+        let mut result = probs
+        for i in 0..users.len() {
+          result = check_user(result, users[i], i)
+        }
+        result
+      },
+    },
+  }
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: check_config <file>")?
+  let text = files.read(path)?
+  let root = json.parse(text).context("`${path}` is not JSON")?
+  let mut probs = []
+  match root.as_object() {
+    None => {
+      probs = add(probs, "file", "expected an object")
+    },
+    Some(fields) => {
+      probs = check_string(probs, fields, "name", "name")
+      probs = check_port(probs, fields, "port", "port")
+      probs = check_debug(probs, fields)
+      probs = check_database(probs, fields)
+      probs = check_users(probs, fields)
+      probs = unknown_keys(probs, fields, ["name", "port", "debug", "database", "users"], "")
+    },
+  }
+  if probs.len() == 0 {
+    out.println("ok")
+    return Ok(unit)
+  }
+  for line in probs {
+    out.println(line)
+  }
+  Err(error("${path}: ${probs.len()} problems"))
+}

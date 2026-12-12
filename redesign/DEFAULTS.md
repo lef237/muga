@@ -18,7 +18,8 @@ the first trial of the evaluation, the maintainer accepted the default for
 the rest of the evaluation protocol and chose the model (D-69). On
 2026-12-13, after the first run of the evaluation, the maintainer decided
 that the guide gets nine additions and that the suite runs again on it
-(D-70), and that the language of v1 does not change (D-71). The rows
+(D-70), and that the language of v1 does not change (D-71). The second
+run passed as the first did, and it settled no question here. The rows
 under [Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
@@ -223,7 +224,7 @@ still proposals: each is reviewed when its time comes.
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
 | O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
-| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. | the maintainer, before the release |
+| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. None of the sixty programs of its two runs puts a capability into a record field. | the maintainer, before the release |
 | O-36 | Absent from v1. | after v1 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |

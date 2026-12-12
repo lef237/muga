@@ -1,0 +1,58 @@
+fn obj_of(value: Json, place: String): Result[Map[String, Json]] {
+  value.as_object().or_err("${place} is not an object")
+}
+
+fn str_of(fields: Map[String, Json], key: String, place: String): Result[String] {
+  let value = fields.get(key).or_err("${place}.${key} is missing")?
+  value.as_string().or_err("${place}.${key} is not a string")
+}
+
+fn issue_line(value: Json, place: String): Result[String] {
+  let fields = obj_of(value, place)?
+  let number = fields.get("number").or_err("${place}.number is missing")?.as_int().or_err("${place}.number is not a whole number")?
+  let title = str_of(fields, "title", place)?
+  let state = str_of(fields, "state", place)?
+  if state != "open" && state != "closed" {
+    return Err(error("${place}.state is neither open nor closed"))
+  }
+  let author = obj_of(fields.get("author").or_err("${place}.author is missing")?, "${place}.author")?
+  let login = str_of(author, "login", "${place}.author")?
+  let labels = fields.get("labels").or_err("${place}.labels is missing")?.as_list().or_err("${place}.labels is not a list")?
+  let mut text = ""
+  for j in 0..labels.len() {
+    let label = labels[j].as_string().or_err("${place}.labels[${j}] is not a string")?
+    if j == 0 {
+      text = label
+    } else {
+      text = "${text}, ${label}"
+    }
+  }
+  let suffix = if labels.len() > 0 { " [${text}]" } else { "" }
+  Ok("#${number} ${state} ${login}: ${title}${suffix}")
+}
+
+fn main(commands: Command, args: Args, out: Stdout): Result[Unit] {
+  let address = args.list().get(0).or_err("usage: solution <address>")?
+  let body = commands.run("curl", ["--silent", "--show-error", "--fail", "--", address]).context("cannot fetch ${address}")?
+  let root = json.parse(body).context("what was fetched from ${address} is not JSON")?
+  let top = obj_of(root, "the document")?
+  let issues = top.get("issues").or_err("issues is missing")?.as_list().or_err("issues is not a list")?
+  let mut lines = []
+  let mut open = 0
+  let mut closed = 0
+  for i in 0..issues.len() {
+    let line = issue_line(issues[i], "issues[${i}]")?
+    lines = lines.push(line)
+    let fields = obj_of(issues[i], "issues[${i}]")?
+    if str_of(fields, "state", "x")? == "open" {
+      open = open + 1
+    } else {
+      closed = closed + 1
+    }
+  }
+  for line in lines {
+    out.println(line)
+  }
+  out.println("${open} open, ${closed} closed")
+  Ok(unit)
+}
