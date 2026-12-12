@@ -101,14 +101,18 @@ The note on inputs says what the task needs, and nothing about the language:
 ## Grading
 
 A trial passes when the last program meets the checks of its task file,
-under the minimum grants of the task. `tests/e2e/tasks.rs` holds those
-checks, and it runs them on the reference solutions. With `MUGA_SOLUTIONS`
-set to a directory, it runs them on the files `<task>.muga` of that
-directory instead:
+under the minimum grants of the task. Task 08 has one more run with wider
+grants, which its statement explains (O-57). `tests/e2e/tasks.rs` holds
+those checks, and it runs them on the reference solutions. With
+`MUGA_SOLUTIONS` set to a directory, it runs them on the files `<task>.muga`
+of that directory instead:
 
 ```text
-MUGA_SOLUTIONS=redesign/evaluations/2026-12-12-slice cargo test --test e2e task_
+MUGA_SOLUTIONS=redesign/evaluations/2026-12-12-slice cargo test --test e2e -- task_01 task_02 task_05
 ```
+
+The names after `--` choose the tasks that the directory holds. The checks
+of a task whose file is missing fail.
 
 The programs of a run are kept in a directory next to its record. They are
 a record of that day. The ordinary test run does not check them, and a

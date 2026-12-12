@@ -10,12 +10,22 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 5. The maintainer decides whether the slice gets more
-  trials before step 6 starts. The choices and what each costs are at the
-  end of [evaluations/2026-12-12-slice.md](./evaluations/2026-12-12-slice.md).
-  The record recommends going on to step 6.
-- [ ] **NEXT:** Step 6. The other seven tasks.
+- [ ] **NOW:** Step 6. The maintainer reviews the six defaults that the
+  first batch followed: O-1, O-9, and O-54 to O-57
+  ([DEFAULTS.md](./DEFAULTS.md#followed-by-the-implementation)). Then the
+  second batch starts: tasks 07 and 09.
+- [ ] **NEXT:** Step 6, the third batch: tasks 03 and 10.
 - Last updated: 2026-12-12.
+  - The maintainer decided on 2026-12-12 that the slice gets no more trials
+    now. The three trials of D-27 run in step 8, on all ten tasks.
+  - Step 6 has its first batch. Tasks 04, 06, and 08 are written and run,
+    in the form of the slice: a statement, fixtures, expected outputs that
+    an independent program confirms, a reference solution, end-to-end
+    checks, and the guide. They brought in `break` and `continue`, five
+    string operations, `size`, `rename`, and `only` on the two file
+    capabilities. The plan for the other four tasks is under
+    [Step 6](#step-6-the-other-seven-tasks).
+  - Six of the ten tasks run. The release gate passes.
   - Step 5 has its first run. [GUIDE.md](./GUIDE.md) has a first draft, and
     an end-to-end test checks every program in it. One agent tried each of
     the three tasks with the guide alone, and all three programs passed
@@ -47,9 +57,11 @@ Update this section at the end of every working session.
     followed the proposed default of each. The maintainer accepted all eight
     as proposed. They are recorded as D-41 to D-44 and folded into SPEC.md.
     The implementation needed no change.
-  - 19 questions are open. No slice task needs them. Each waits until the
-    task that needs it is sketched (step 6), or until `muga test` or
-    `muga fmt` is built (step 7).
+  - 23 questions are open. The first batch of step 6 follows the proposed
+    default of six of them (O-1, O-9, and O-54 to O-57), and nothing of that
+    is recorded in DECISIONS.md until the maintainer accepts it. Each of
+    the other 17 waits until the task that needs it is sketched (step 6),
+    or until `muga test` or `muga fmt` is built (step 7).
 
 ## Step 1: The Slice Tasks (done)
 
@@ -116,14 +128,15 @@ the promise 3 tests.
 ### What The Slice Leaves Out
 
 Each of these is a compile error today, most with a message that says so. A
-later task brings each one in (step 6).
+later task brings each one in (step 6). The first batch of step 6 has
+brought in `break`, `continue`, and `only` on the two file capabilities, so
+they are no longer in this list.
 
 - `enum`, `match`, `self` functions, generic functions declared by the user,
   `import`, `test` blocks, `assert`, and `assert_eq`.
 - `Float`, and the capabilities `Env`, `Stdin`, and `Stderr`. `--env` is
   refused on the command line.
-- Narrowing a capability with `only`.
-- `break` and `continue` (O-9). Both words are reserved.
+- `commands.only(program)`.
 - Function values other than an anonymous function written directly as an
   argument: a function cannot be bound to a variable, stored in a list or a
   record, chosen with `if`, or returned, and a function type cannot be
@@ -204,13 +217,14 @@ can change without a decision entry.
   agents found unclear. No agent saw a compile error, so no diagnostic was
   changed: the record lists seven that could show a fix, as candidates.
   Nothing asks for a change to the language.
-- [ ] Decide whether the slice gets more trials before step 6 (the
-  maintainer). D-27 asks for three trials for each task, and step 8 runs
-  them on all ten tasks.
+- [x] Decide whether the slice gets more trials before step 6 (the
+  maintainer). Decided on 2026-12-12: no more trials now, and step 6 starts.
+  D-27 asks for three trials for each task, and step 8 runs them on all ten
+  tasks.
 
 ## Step 6: The Other Seven Tasks
 
-Candidate tasks (adjust freely). Tasks 1, 2, and 5 are written.
+Candidate tasks (adjust freely). Tasks 1, 2, 4, 5, 6, and 8 are written.
 
 1. Count lines and words in every file under a directory (`--read`).
 2. Convert a CSV file to JSON (`--read`, `--write`).
@@ -227,13 +241,86 @@ Candidate tasks (adjust freely). Tasks 1, 2, and 5 are written.
 10. Fetch JSON from an HTTP API with `curl` and print selected fields
     (`--exec curl`).
 
-For each remaining task:
+The seven tasks are written in three batches. Each batch is finished end to
+end before the next one starts: the task files, the reference solutions,
+what they need in the implementation, the end-to-end checks, and the guide.
 
-- [ ] Write the task file and sketch its solution, as in step 1.
-- [ ] Settle the open questions it needs, in a batch (D-28). Mark the open
-  questions that no task needs as "after v1".
-- [ ] Implement what it needs, and add it as an end-to-end test.
-- [ ] Extend the guide.
+| Batch | Tasks | What it brings in | Open questions |
+|---|---|---|---|
+| 1. Files and text | 04, 06, 08 | `break`, `continue`; `split`, `trim`, `contains`, `replace`, `to_int`; `files.size`, `out_files.rename`; `only` on `ReadFiles` and `WriteFiles` | O-1, O-9, and the new O-54 to O-57 |
+| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` and `match`, at least on `Option` and `Result`; a way to read what an `Error` says | O-39, O-24, more of O-1; one new question, on `env.get` |
+| 3. JSON in, and more than one file | 03, 10 | reading JSON; `import` of a module that the task provides; `self` functions; a record that contains itself, if JSON values are a type of the language | O-10, O-21, more of O-1; one new question, on the type of a JSON value |
+
+For each batch:
+
+- [x] Batch 1 (2026-12-12). The six defaults that it followed wait for the
+  maintainer.
+- [ ] Batch 2.
+- [ ] Batch 3.
+- [ ] Settle the open questions that the batches followed (D-28). Mark the
+  open questions that no task needs as "after v1".
+
+### Planned For The Later Batches
+
+These are plans, and each is reviewed when its batch is sketched.
+
+- **Task 10 without the network.** The checks run the real `curl` with a
+  `file://` address of a fixture, so no test and no CI run needs the
+  network. The grant is still `--exec curl`, and the run shows what D-26
+  says: a granted program reaches what the Muga program cannot. The other
+  choice is a small script named `curl` that is first on `PATH`. It runs
+  where `curl` is not installed, and it tests less of the real program.
+- **Task 09 and a variable that was not granted.** D-38 gives
+  `env.get(name)` the type `Option[String]`, and D-35 says that an access
+  outside a grant is an `Err`. The two do not fit together. The batch must
+  choose: `None` for a variable that was not granted, which is quiet; a
+  `Result[Option[String]]`, which is loud and adds a `?`; or a stop.
+- **Task 03 and the type of a JSON value.** Either `json.parse` returns a
+  built-in `Json` enum that `match` takes apart, or `json.decode` fills a
+  record that the program declares, which needs a type argument or an
+  expected type. The first needs a type that contains itself, which the
+  implementation leaves out so far.
+- **What no task seems to need.** `Float`, generic functions declared by the
+  user, function types (O-5), a discard form (O-7), operations on type
+  parameters (O-22), `commands.only`, and top-level constants (O-18). If the
+  last four tasks confirm this, D-24 puts them after v1.
+
+### Seen In The First Batch
+
+- **No settled decision had to change.** The three reference solutions
+  follow SPEC.md and the proposed defaults.
+- **`only` is the first operation that returns a capability.** The review
+  for ways around the grants started from the type checker again, as step 4
+  asks. It found none. What it rests on:
+  - `only` exists on `ReadFiles` and `WriteFiles` only, and it returns the
+    type that it is called on.
+  - `break` and `continue` have the type of `return`, so the rule that
+    nothing can be built on a `return` covers them, and a test tries each.
+  - The limits travel with the capability value, and the host checks every
+    access against all of them and then against the grants. A limit can
+    only refuse.
+  - Each new operation of the host checks at run time that its receiver is
+    the right capability, as the older ones do.
+- **`rename` shows whether a path exists.** A program with a write grant and
+  no read grant learns from the failure whether something is at a path
+  under that grant (O-56).
+- **Task 06 needed no discard form.** `rename` returns `Result[Unit]`, so
+  `?` uses it up. O-7 still has no task.
+- **Five of the seven diagnostics without a `fix:` line are gone.** The
+  record of the slice trial lists seven. `text.split(",")` and `break` now
+  exist. `text.len()`, `map.entries()`, and `list.map(...)` or
+  `list.join(...)` now show the Muga form. `match` and a `Stderr` parameter
+  still say "not supported yet", and batch 2 brings both in.
+- **One diagnostic comes with a second one that says nothing new.** After
+  "`Command` has no method `only`", a `[]` in the same call chain is also
+  reported as a list whose element type is never determined. It is left as
+  it is.
+- **Chosen for now.** `only("")` gives a capability that reaches nothing,
+  because the empty path names no file. `text.contains("")` is `true`. On a
+  file system that ignores case, a rename to a name that differs only in
+  case fails, because something exists at the new path.
+- **Size.** `src/` has about 12,100 lines, and about 8,600 of them are not
+  tests. The first batch added about 450 lines that are not tests.
 
 ## Step 7: `muga test` And `muga fmt`
 

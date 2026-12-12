@@ -8,8 +8,8 @@ and coding agents.
 
 The legacy implementation (the `v0.6.x` line) is on the `legacy` branch and
 under the `v0.6.0` tag. It was removed from `main` in the replacement step of
-[PLAN.md](./PLAN.md). The new implementation in `src/` runs the three-task
-slice (D-28).
+[PLAN.md](./PLAN.md). The new implementation in `src/` runs six of the ten
+tasks: the three-task slice (D-28), and the first batch of the other seven.
 
 ## Start Here
 
