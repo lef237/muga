@@ -10,12 +10,17 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer reviews the five defaults that `muga test`
-  followed: O-20, O-37, and O-66 to O-68 (DEFAULTS.md, "Followed By The
-  Implementation"). Record what is accepted in DECISIONS.md. The
-  maintainer also decides whether v1 needs `muga fmt` (D-62), with the
-  size under [Seen In Step 7](#seen-in-step-7) in view. `muga fmt` is not
-  started.
+- [ ] **NOW:** `muga test` is complete, and its five defaults are settled
+  (D-63 to D-66). Ask the maintainer two things. Neither is decided, and
+  nothing is built for either:
+  - Whether `muga check` and `muga run` replace a character that steers a
+    terminal in what they print, as the report of `muga test` does. They
+    show a line of the source and a message of an `Error` as they are. It
+    has no question number yet. What was seen is under
+    [Seen In Step 7](#seen-in-step-7), at "Left as it is".
+  - Whether v1 needs `muga fmt` (D-62), with the size under
+    [Seen In Step 7](#seen-in-step-7) in view. `muga fmt` is not started,
+    and its rules are O-12.
 - [ ] **NEXT:** Step 8: the evaluation and the release. Two questions have
   a deadline there, and both are the maintainer's (D-62):
   - O-26, the rest of the evaluation protocol, before the first trial.
@@ -27,8 +32,13 @@ Update this section at the end of every working session.
     from the module `fake`. Six reference solutions carry tests, 16 in
     all, and they pass. The guide has a part on tests, and an end-to-end
     test runs the tests that it shows. The release gate passes.
-  - It follows the proposed defaults of five open questions, which wait
-    for the maintainer. No settled decision had to change.
+  - The maintainer accepted the five defaults that it follows, each as it
+    was proposed: the fakes and how they are spelled (D-63), what a `test`
+    block is (D-64), what the assertions take (D-65), and the command
+    (D-66). No settled decision had to change.
+  - Fifteen questions are open. Eleven wait for the time after v1, O-12
+    waits for `muga fmt`, and three stay with the maintainer (O-19, O-26,
+    O-27).
   - Step 6 is complete. The maintainer accepted the proposal for its last
     item as it was written, and it is recorded as D-62: what no task uses
     comes after v1, and what is implemented stays. Of the seventeen open
@@ -545,9 +555,9 @@ This is the state after tasks 03 and 10.
 
 ## Step 7: `muga test` And `muga fmt`
 
-- [x] `muga test`, with the test fakes (O-20) and their spelling (O-37)
-  (2026-12-12). It follows the proposed defaults of five open questions,
-  which wait for the maintainer: O-20, O-37, and O-66 to O-68.
+- [x] `muga test`, with the test fakes and their spelling (2026-12-12).
+  The maintainer accepted the defaults of its five questions on the same
+  day: O-20 and O-37 (D-63), O-66 (D-64), O-67 (D-65), and O-68 (D-66).
 - [ ] The maintainer decides whether v1 needs `muga fmt` (D-62). No task
   needs it, and it is the first thing to cut if the size or the time
   presses. The size after `muga test` is under
@@ -564,7 +574,8 @@ This is the state after `muga test`.
 
 - **No settled decision had to change.** D-16 gives the frame: tests are
   built in, a `test` block is a top-level item, and a fake is made only
-  inside one. The rest follows proposed defaults.
+  inside one. The rest followed proposed defaults, which the maintainer
+  accepted afterwards as D-63 to D-66.
 - **The design was tried on programs first.** `test` blocks were drafted
   for six reference solutions before anything was built: tasks 01, 02, 05,
   06, 07, and 09, one for each kind of capability. What a fake must do
@@ -574,7 +585,7 @@ This is the state after `muga test`.
   O-20 showed `fake.files(...)`. The implementation names each fake after
   its type, as in `fake.read_files(...)`, so that the name follows from
   the signature of the function under test. `fake.files(...)` is a compile
-  error whose fix shows the other name. DEFAULTS.md compares the two.
+  error whose fix shows the other name. D-63 records the two.
 - **The review for ways around the grants found none.** It started from
   the type checker again. What it rests on:
   - A capability of a run has no way into a test. A `test` block takes

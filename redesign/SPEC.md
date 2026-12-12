@@ -7,10 +7,9 @@ to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
 on the same day with D-51 to D-55: what tasks 07 and 09 use. Updated on the
 same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
 program of one file. Updated on the same day with D-62: what no task uses
-comes after v1. Updated on the same day with `muga test`, which is built.
-Those parts cite an open question (O-20, O-37, and O-66 to O-68): the
-implementation follows the proposed default, and the question is not
-settled.
+comes after v1. Updated on the same day with `muga test`, which is built,
+and with D-63 to D-66, which settle its fakes, its `test` blocks, its
+assertions, and the command.
 
 How to read this draft:
 
@@ -47,9 +46,9 @@ fn main(args: Args, out: Stdout): Result[Unit] {
   functions, parameters, and local variables. Types and variants share a
   second namespace (D-32). So a local cannot be named `json`, because that
   is a standard module. `fake` is the second standard module (section 11;
-  O-20), and its name is taken in the same way.
+  D-63), and its name is taken in the same way.
 - The only functions outside modules are `error`, `assert`, and `assert_eq`
-  (D-32). The last two are used only inside a `test` block (O-66).
+  (D-32). The last two are used only inside a `test` block (D-64).
 - Standard modules such as `json` are available without `import`.
   `import json` is an error that says so (D-36).
 - There are no external packages, manifests, or lockfiles in v1.
@@ -656,9 +655,9 @@ Output (D-37, D-42):
 
 `muga test` is built (step 7 of PLAN.md). D-16 settles that tests are
 built in, that a `test` block is a top-level item, and that fakes are made
-only inside one. Everything else in this section follows a proposed
-default that is not settled (DEFAULTS.md): what a `test` block is (O-66),
-what the assertions take (O-67), and the fakes (O-20, O-37).
+only inside one. The rest of this section is settled by three decisions:
+what a `test` block is (D-64), what the assertions take (D-65), and the
+fakes (D-63).
 
 ```muga
 fn count_lines(files: ReadFiles, path: String): Result[Int] {
@@ -691,7 +690,7 @@ test "fails for a file that does not exist" {
 }
 ```
 
-A `test` block (O-66):
+A `test` block (D-64):
 
 - `test "name" { ... }` is a top-level item in any file (D-16). The name is
   a string without `${...}`, on the line of `test`. It is not empty, it
@@ -712,7 +711,7 @@ A `test` block (O-66):
 - `muga check` and `muga run` check the `test` blocks of a file as they
   check its functions. `muga run` never runs one.
 
-Assertions (O-67):
+Assertions (D-65):
 
 - `assert(condition)` takes a `Bool`, and fails the test when it is
   `false`.
@@ -728,7 +727,7 @@ Assertions (O-67):
 - A test that expects a failure takes the `Result` apart with `match`, and
   writes `assert(false)` in the arm that must not run.
 
-Fakes (O-20). The module `fake` makes a value of each capability type, and
+Fakes (D-63). The module `fake` makes a value of each capability type, and
 reads back what was printed:
 
 | Function | What it gives |
@@ -749,7 +748,7 @@ reads back what was printed:
 - A fake reaches nothing outside the test: no file, no program, no
   variable of the environment, and no stream of the process. Each test has
   fakes of its own.
-- Nothing is called through the name of a type (O-37), so D-09 keeps its
+- Nothing is called through the name of a type (D-63), so D-09 keeps its
   two call styles. `ReadFiles.memory(...)` is a compile error whose fix
   shows `fake.read_files(...)`.
 - The tree of files:
@@ -794,7 +793,7 @@ Promise 3 holds for a test in two ways, and each is checked by
 |---|---|
 | `muga run <file> [grants] [-- args]` | Check and run a program (D-04, D-15). |
 | `muga check <file or dir>` | Report diagnostics without running. |
-| `muga test [file or dir]` | Run `test` blocks (section 11; D-16, O-68). |
+| `muga test [file or dir]` | Run `test` blocks (section 11; D-16, D-66). |
 | `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
 
 `muga fmt` is not built. Whether v1 needs it is the maintainer's call, now
@@ -821,7 +820,7 @@ Exit statuses of `muga check` (D-42).
 Given a directory, `muga check` checks every `.muga` file under it
 (Provisional).
 
-`muga test` follows a proposed default that is not settled (O-68):
+`muga test` (D-66):
 
 - It runs every `test` block of a file, or of every `.muga` file under a
   directory. Without a path it takes the working directory.
@@ -1045,7 +1044,7 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `json.parse(text): Result[Json]` | The value that a JSON text writes (D-56). Fails with the kind `InvalidData` when the text is not JSON. The message names the line and the column of the first problem (D-59). |
 
 The module `fake` holds the nine functions of section 11. It is used only
-inside a `test` block (O-20, O-66).
+inside a `test` block (D-63, D-64).
 
 What `json.parse` accepts:
 
@@ -1090,9 +1089,8 @@ The questions below are still open.
 
 - No task needs them. The ten tasks are written, and every question that a
   task raised is settled.
-- `muga test` needs five of them: O-20, O-37, and O-66 to O-68. The
-  implementation follows the proposed default of each, and sections 11
-  and 12 cite them. None is settled until the maintainer accepts it.
+- `muga test` needs none of them. Its five questions are settled (D-63 to
+  D-66).
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -1100,9 +1098,7 @@ The questions below are still open.
   - **after v1**: the question waits with the part that it is about. No
     reference solution uses that part, and neither `muga test`, `muga fmt`,
     nor the evaluation needs it.
-  - **step 7**: decided when `muga test` or `muga fmt` is built. For the
-    five questions of `muga test`, the mark says that a default is
-    followed and waits for the maintainer.
+  - **step 7**: decided when `muga fmt` is built.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
 
@@ -1116,18 +1112,13 @@ The questions below are still open.
 | O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
 | O-18 | Which expressions top-level constants may use. | after v1 |
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
-| O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. | step 7: followed by default |
 | O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
 | O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
 | O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. | the maintainer, before the first trial of step 8 |
 | O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. | the maintainer, before the release |
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
-| O-37 | Calls on a type name. `ReadFiles.memory(...)`, which section 11 showed before `muga test` was built, is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). | step 7: followed by default |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
-| O-66 | What a `test` block is: its name, what its body gives, whether `?` and `return` work in it, and where `assert`, `assert_eq`, and fakes may be used. | step 7: followed by default |
-| O-67 | What `assert` and `assert_eq` take: the types that `assert_eq` compares, and whether an assertion takes a message. | step 7: followed by default |
-| O-68 | The command `muga test`: its arguments, the order of the tests, the report, and the exit statuses. | step 7: followed by default |
 
 ### After v1
 
@@ -1198,6 +1189,10 @@ Three notes:
 | O-63 | D-59 |
 | O-64 | D-60 |
 | O-65 | D-61 |
+| O-20, O-37 | D-63 |
+| O-66 | D-64 |
+| O-67 | D-65 |
+| O-68 | D-66 |
 
 Three questions are settled in part, and stay in the table above for what
 remains:

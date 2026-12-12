@@ -58,9 +58,9 @@ NN-short-name/
 - Six reference solutions end with `test` blocks, 16 tests in all: tasks
   01, 02, 05, 06, 07, and 09. They were written in step 7, to try the test
   blocks and the fakes of `muga test` on programs that exist, one task for
-  each kind of capability. They follow proposed defaults (O-20, O-37, and
-  O-66 to O-68 in [../DEFAULTS.md](../DEFAULTS.md)). No task statement
-  asks for tests, and a program of an evaluation need not have any.
+  each kind of capability. Their form is settled by D-63 to D-66. No
+  task statement asks for tests, and a program of an evaluation need not
+  have any.
   `tests/e2e/testing.rs` runs `muga test` on each of the six.
 
 ## Tasks
