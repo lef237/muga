@@ -1,0 +1,68 @@
+// Task 06: rename the files whose names contain a pattern.
+// Run: muga run solution.muga --read photos/ --write photos/ -- photos IMG_ trip_ --dry-run
+
+record Rename {
+  from: String,
+  to: String,
+}
+
+// The path with `from` replaced by `to` in the file name, which is the part
+// after the last `/`. The directories of the path stay as they are.
+fn renamed(path: String, from: String, to: String): String {
+  let parts = path.split("/")
+  let last = parts.len() - 1
+  let mut result = ""
+  for i in 0..last {
+    result = "${result}${parts[i]}/"
+  }
+  "${result}${parts[last].replace(from, to)}"
+}
+
+// The renames to make, in the order of `paths`. Fails when a new path is
+// taken: by a file that exists, or by another rename.
+fn plan(paths: List[String], from: String, to: String): Result[List[Rename]] {
+  let mut taken = {}
+  for path in paths {
+    taken = taken.set(path, true)
+  }
+  let mut renames = []
+  for path in paths {
+    let target = renamed(path, from, to)
+    if target == path {
+      continue
+    }
+    if taken.get(target).or(false) {
+      return Err(error("cannot rename ${path} to ${target}: the new name is taken"))
+    }
+    taken = taken.set(target, true)
+    renames = renames.push(Rename { from: path, to: target })
+  }
+  Ok(renames)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
+  let argv = args.list()
+  let dry_run = argv.len() == 4 && argv[3] == "--dry-run"
+  if argv.len() != 3 && !dry_run {
+    return Err(error("usage: solution <directory> <from> <to> [--dry-run]"))
+  }
+  let dir = argv[0]
+  let from = argv[1]
+  let to = argv[2]
+  if from == "" || to == "" {
+    return Err(error("<from> and <to> must not be empty"))
+  }
+  if to.contains("/") {
+    return Err(error("<to> must not contain `/`: ${to}"))
+  }
+  let renames = plan(files.walk(dir)?, from, to)?
+  // Nothing below can rename a file outside the directory.
+  let inside = out_files.only(dir)
+  for rename in renames {
+    if !dry_run {
+      inside.rename(rename.from, rename.to)?
+    }
+    out.println("${rename.from} -> ${rename.to}")
+  }
+  Ok(unit)
+}

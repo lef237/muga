@@ -1,0 +1,6 @@
+2048 input/sub/deep/photo.raw
+300 input/data.bin
+120 input/sub/a.log
+120 input/sub/b.log
+65 input/notes.txt
+0 input/empty.txt

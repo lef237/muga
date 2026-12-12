@@ -1,0 +1,4 @@
+# The fixtures and the expected outputs of the task suite are compared byte
+# for byte, and one task counts their bytes. Git must not change their line
+# endings.
+redesign/tasks/** -text
