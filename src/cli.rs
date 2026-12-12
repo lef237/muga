@@ -1469,6 +1469,169 @@ fn main(out: Stdout): Result[Unit] {
         (run, asked.into_inner())
     }
 
+    /// The five operations of a `Json` (D-56): each gives the value as one
+    /// kind, and `None` for every other kind.
+    #[test]
+    fn a_json_gives_its_value_as_one_kind_or_none() {
+        let source = r#"fn string_of(value: Json): String {
+  match value.as_string() {
+    Some(text) => "Some(${text})",
+    None => "None",
+  }
+}
+
+fn int_of(value: Json): String {
+  match value.as_int() {
+    Some(number) => "Some(${number})",
+    None => "None",
+  }
+}
+
+fn bool_of(value: Json): String {
+  match value.as_bool() {
+    Some(truth) => "Some(${truth})",
+    None => "None",
+  }
+}
+
+fn list_of(value: Json): String {
+  match value.as_list() {
+    Some(items) => "Some(${items.len()} items)",
+    None => "None",
+  }
+}
+
+fn object_of(value: Json): String {
+  match value.as_object() {
+    Some(fields) => {
+      let mut keys = "Some("
+      for entry in fields {
+        keys = "${keys}${entry.key},"
+      }
+      "${keys})"
+    },
+    None => "None",
+  }
+}
+
+fn main(out: Stdout): Result[Unit] {
+  let texts = [
+    "\"a\"", "\"\"", "\"7\"", "\"true\"",
+    "7", "0", "-0", "-12", "9223372036854775807",
+    "9223372036854775808", "1.5", "80.0", "8e3",
+    "true", "false", "null",
+    "[1, [2]]", "[]",
+    "{\"b\": 1, \"a\": 2}", "{}",
+  ]
+  for text in texts {
+    let value = json.parse(text)?
+    out.println("${text} | ${string_of(value)} ${int_of(value)} ${bool_of(value)} ${list_of(value)} ${object_of(value)}")
+  }
+  Ok(unit)
+}
+"#;
+        let expected = r#""a" | Some(a) None None None None
+"" | Some() None None None None
+"7" | Some(7) None None None None
+"true" | Some(true) None None None None
+7 | None Some(7) None None None
+0 | None Some(0) None None None
+-0 | None Some(0) None None None
+-12 | None Some(-12) None None None
+9223372036854775807 | None Some(9223372036854775807) None None None
+9223372036854775808 | None None None None None
+1.5 | None None None None None
+80.0 | None None None None None
+8e3 | None None None None None
+true | None None Some(true) None None
+false | None None Some(false) None None
+null | None None None None None
+[1, [2]] | None None None Some(2 items) None
+[] | None None None Some(0 items) None
+{"b": 1, "a": 2} | None None None None Some(b,a,)
+{} | None None None None Some()
+"#;
+        assert_eq!(output(source), expected);
+    }
+
+    /// What an operation gives is an ordinary map or list. An update of it
+    /// gives a new value, and the `Json` it came from stays as it was.
+    #[test]
+    fn the_parts_of_a_json_are_ordinary_values() {
+        let source = r#"fn keys(fields: Map[String, Json]): String {
+  let mut all = ""
+  for entry in fields {
+    all = "${all}${entry.key}=${entry.value.as_int().or(-1)} "
+  }
+  all
+}
+
+fn main(out: Stdout): Result[Unit] {
+  let value = json.parse("{\"b\": 1, \"a\": [10, 20]}")?
+  let fields = value.as_object().or({})
+  let more = fields.set("c", value).set("b", json.parse("5")?)
+  out.println(keys(more))
+  out.println(keys(fields))
+  out.println(keys(value.as_object().or({})))
+  let items = fields.get("a").or(value).as_list().or([])
+  let longer = items.push(value)
+  out.println("${items.len()} ${longer.len()} ${items[1].as_int().or(0)}")
+  Ok(unit)
+}
+"#;
+        assert_eq!(
+            output(source),
+            "b=5 a=-1 c=-1 \nb=1 a=-1 \nb=1 a=-1 \n2 3 20\n"
+        );
+    }
+
+    /// A text that is not JSON is an `Err` that the program can handle. It
+    /// names the place, and its kind is `InvalidData`.
+    #[test]
+    fn a_text_that_is_not_json_is_an_err() {
+        let handled = output_of(
+            r#"  let mut deep = ""
+  for i in 0..101 {
+    deep = "${deep}["
+  }
+  let texts = [deep, "{\"a\": 1, \"a\": 2}", "[1, 2,]", "", "{'a': 1}"]
+  for text in texts {
+    match json.parse(text).context("the settings") {
+      Ok(value) => out.println("read ${value.as_int().or(0)}"),
+      Err(e) => out.println(e.message()),
+    }
+  }"#,
+        );
+        assert_eq!(
+            handled,
+            "the settings: line 1, column 101: the text nests deeper than 100 lists and objects
+the settings: line 1, column 10: the key `a` is in the object twice
+the settings: line 1, column 7: a `,` is followed by another element, and not by `]`
+the settings: line 1, column 1: expected a value, and the text ends here
+the settings: line 1, column 2: a string is written between `\"`, and not between `'`
+"
+        );
+
+        let run = program(
+            r#"fn main(out: Stdout): Result[Unit] {
+  let value = json.parse("[1, 2").context("`data.json` is not JSON")?
+  out.println("${value.as_int().or(0)}")
+  Ok(unit)
+}
+"#,
+            &[],
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "error: `data.json` is not JSON
+  caused by: line 1, column 6: expected `,` or `]` after an element of a list, and the text ends here
+  kind: InvalidData
+"
+        );
+    }
+
     #[test]
     fn a_match_runs_the_arm_that_fits() {
         let source = "\

@@ -326,6 +326,7 @@ impl Checker<'_> {
             Type::String => "String".to_string(),
             Type::Unit => "Unit".to_string(),
             Type::Error => "Error".to_string(),
+            Type::Json => "Json".to_string(),
             Type::List(element) => format!("List[{}]", self.show(&element)),
             Type::Map(key, value) => format!("Map[{}, {}]", self.show(&key), self.show(&value)),
             Type::Option(value) => format!("Option[{}]", self.show(&value)),
@@ -690,7 +691,7 @@ impl Checker<'_> {
         let name = expr.name.name.as_str();
         let args: Vec<Type> = expr.args.iter().map(|arg| self.type_expr(arg)).collect();
         let arity = match name {
-            "Int" | "Bool" | "String" | "Unit" | "Error" => 0,
+            "Int" | "Bool" | "String" | "Unit" | "Error" | "Json" => 0,
             "List" | "Option" | "Result" => 1,
             "Map" => 2,
             _ => {
@@ -741,6 +742,7 @@ impl Checker<'_> {
             "String" => Type::String,
             "Unit" => Type::Unit,
             "Error" => Type::Error,
+            "Json" => Type::Json,
             "List" => Type::list(next()),
             "Option" => Type::option(next()),
             "Result" => Type::result(next()),
@@ -1356,6 +1358,9 @@ impl Checker<'_> {
                         "split the text first, as in `{text}.chars()`, `{text}.lines()`, or `{text}.words()`"
                     )),
                     Type::Int => diagnostic.with_fix(format!("count with a range, as in `0..{text}`")),
+                    Type::Json => diagnostic.with_fix(format!(
+                        "take the value as a list first, with `{text}.as_list()`, which gives an `Option[List[Json]]`"
+                    )),
                     _ => diagnostic.with_fix("a `for` loop goes over a list, a map, or a range"),
                 });
                 Type::Unknown
@@ -1493,6 +1498,21 @@ impl Checker<'_> {
                 "an `Option` may be `None`: write `{text}.or(default)` or `{text}.or_err(\"message\")?`"
             )),
             (Type::Bool, Type::Int) => Some(format!("write a comparison, as in `{text} != 0`")),
+            (_, Type::Json) => {
+                let operation = match &want_type {
+                    Type::String => Some("as_string"),
+                    Type::Int => Some("as_int"),
+                    Type::Bool => Some("as_bool"),
+                    Type::List(_) => Some("as_list"),
+                    Type::Map(..) => Some("as_object"),
+                    _ => None,
+                };
+                operation.map(|operation| {
+                    format!(
+                        "ask the `Json` for that kind with `{text}.{operation}()`, which gives an `Option`"
+                    )
+                })
+            }
             _ => None,
         };
         let diagnostic = Diagnostic::new(
@@ -1673,6 +1693,7 @@ impl Checker<'_> {
                         diagnostic.with_fix(format!("add `?` to pass a failure on: `{text}?`"))
                     }
                     Type::Error => diagnostic.with_fix(format!("write `{text}.message()`")),
+                    Type::Json => diagnostic.with_fix(builtins::JSON_OPERATIONS),
                     Type::Enum(_) => diagnostic.with_fix(
                         "write a function that gives the text of each variant, with `match`",
                     ),
@@ -1813,6 +1834,13 @@ impl Checker<'_> {
                         format!("`{other}` is written `{lower}`"),
                     )
                     .with_fix(format!("write `{lower}`"))
+                } else if other == "Json" {
+                    Diagnostic::new(
+                        Code::WrongOperation,
+                        span,
+                        "`Json` is a type, and a value of it comes from a JSON text",
+                    )
+                    .with_fix("write `json.parse(text)`, which gives a `Result[Json]`")
                 } else {
                     self.unknown_variant(name)
                 };
@@ -2105,6 +2133,7 @@ impl Checker<'_> {
                     Type::Enum(_) | Type::Option(_) | Type::Result(_) => {
                         diagnostic.with_fix("use `match` to tell the variants apart")
                     }
+                    Type::Json => diagnostic.with_fix(builtins::JSON_OPERATIONS),
                     _ => diagnostic,
                 });
             }
@@ -2325,8 +2354,8 @@ impl Checker<'_> {
         }
     }
 
-    /// A call of a function of a standard module. `json` is the only module
-    /// and `encode` its only function (section 14.5).
+    /// A call of a function of a standard module. `json` is the only
+    /// module, and its functions are `encode` and `parse` (section 14.5).
     fn module_call(
         &mut self,
         module: &str,
@@ -2334,22 +2363,22 @@ impl Checker<'_> {
         args: &[ast::Expr],
         span: Span,
     ) -> (K, Type) {
-        if name.name != "encode" {
+        let function = name.name.as_str();
+        if !builtins::JSON_FUNCTIONS.contains(&function) {
             let diagnostic = Diagnostic::new(
                 Code::UnknownMember,
                 name.span,
                 format!(
-                    "the module `{module}` has no function `{}`; its function is `encode`",
-                    name.name
+                    "the module `{module}` has no function `{function}`{}",
+                    listed(
+                        "; its functions are ",
+                        builtins::JSON_FUNCTIONS.iter().copied()
+                    )
                 ),
             );
-            let means_encode = matches!(
-                name.name.as_str(),
-                "stringify" | "dumps" | "dump" | "serialize" | "to_string" | "to_json" | "marshal"
-            );
-            self.report(match args {
-                [value] if means_encode => diagnostic.with_fix(format!(
-                    "write `{module}.encode({})`",
+            self.report(match (builtins::similar_json_function(function), args) {
+                (Some(similar), [value]) => diagnostic.with_fix(format!(
+                    "write `{module}.{similar}({})`",
                     self.snippet(value.span)
                 )),
                 _ => diagnostic,
@@ -2357,15 +2386,27 @@ impl Checker<'_> {
             self.check_all(args);
             return (K::Unit, Type::Unknown);
         }
+        let gives = if function == "parse" {
+            Type::result(Type::Json)
+        } else {
+            Type::String
+        };
         let [value] = args else {
             self.error(
                 Code::ArgumentCount,
                 span,
-                format!("`{module}.encode` takes one argument, found {}", args.len()),
+                format!(
+                    "`{module}.{function}` takes one argument, found {}",
+                    args.len()
+                ),
             );
             self.check_all(args);
-            return (K::Unit, Type::String);
+            return (K::Unit, gives);
         };
+        if function == "parse" {
+            let text = self.expect(value, &Type::String);
+            return (K::JsonParse(Box::new(text)), gives);
+        }
         let (value_ir, ty) = self.value(value, None);
         if !self.check_json(&ty, value.span) {
             self.pending.push(Pending::Json {
@@ -2399,6 +2440,9 @@ impl Checker<'_> {
         let fix = match culprit {
             Type::Map(..) => "use a map with `String` keys",
             Type::Result(_) => "take the value out of the `Result` first, with `?`",
+            Type::Json => {
+                "nothing writes a `Json` back as JSON text: encode the values that you took out of it"
+            }
             _ => {
                 "`json.encode` takes a `String`, an `Int`, a `Bool`, a `List`, a `Map` with `String` keys, an `Option`, or a record"
             }
@@ -2598,6 +2642,14 @@ impl Checker<'_> {
                 ),
             )
             .with_fix(format!("write `.{text}(...)`")),
+            Type::Json => Diagnostic::new(
+                Code::UnknownMember,
+                name.span,
+                format!("`{shown}` has no field `{text}`"),
+            )
+            .with_fix(format!(
+                "take the value as an object first, with `.as_object()`, and read the key with `.get(\"{text}\")`"
+            )),
             _ => Diagnostic::new(
                 Code::UnknownMember,
                 name.span,
@@ -2641,6 +2693,16 @@ impl Checker<'_> {
                         )
                         .with_fix(format!(
                             "split it into characters first, as in `{recv_text}.chars()[{index_text}]`"
+                        )),
+                    ),
+                    Type::Json => Some(
+                        Diagnostic::new(
+                            Code::WrongOperation,
+                            recv.span.to(index.span),
+                            "a `Json` is not read with brackets",
+                        )
+                        .with_fix(format!(
+                            "take it as a list or as an object first: `{recv_text}.as_list()` gives an `Option[List[Json]]`, and `{recv_text}.as_object()` gives an `Option[Map[String, Json]]`"
                         )),
                     ),
                     _ => Some(Diagnostic::new(
@@ -2924,6 +2986,9 @@ impl Checker<'_> {
                 self.report(match other {
                     Type::Int | Type::String | Type::Bool => diagnostic.with_fix(
                         "compare the value in an `if` chain, as in `if x == 1 { ... } else if x == 2 { ... } else { ... }`",
+                    ),
+                    Type::Json => diagnostic.with_fix(
+                        "a `Json` has no variants: ask for the kind that you need, and take the `Option` apart, as in `match value.as_string() { Some(text) => ..., None => ... }`",
                     ),
                     _ => diagnostic,
                 });
@@ -3339,6 +3404,7 @@ fn is_builtin_type_name(name: &str) -> bool {
             | "String"
             | "Unit"
             | "Error"
+            | "Json"
             | "List"
             | "Map"
             | "Option"
@@ -4307,6 +4373,7 @@ fn main(env: Env, input: Stdin, err: Stderr, out: Stdout): Result[Unit] {
         for text in [
             include_str!("../redesign/tasks/01-count-lines-words/solution.muga"),
             include_str!("../redesign/tasks/02-csv-to-json/solution.muga"),
+            include_str!("../redesign/tasks/03-validate-config/solution.muga"),
             include_str!("../redesign/tasks/04-largest-files/solution.muga"),
             include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
             include_str!("../redesign/tasks/06-rename-files/solution.muga"),
@@ -4316,6 +4383,230 @@ fn main(env: Env, input: Stdin, err: Stderr, out: Stdout): Result[Unit] {
         ] {
             assert_eq!(diagnose(text), Vec::new());
         }
+    }
+
+    /// The diagnostics of statements inside a function that has `out`, a
+    /// `Json` named `value`, and a `String` named `text`.
+    fn diagnose_json(body: &str) -> Vec<Diagnostic> {
+        diagnose(&format!(
+            "fn work(out: Stdout, value: Json, text: String): Result[Unit] {{\n  out.println(value.as_string().or(text))\n{body}\n  Ok(unit)\n}}\n"
+        ))
+    }
+
+    /// `json.parse` and the five operations of a `Json` (D-56).
+    #[test]
+    fn a_json_gives_each_kind_as_an_option() {
+        let diagnostics = diagnose_json(
+            "  let parsed = json.parse(text)?
+  let fields = parsed.as_object().or({})
+  for entry in fields {
+    out.println(\"${entry.key} ${entry.value.as_int().or(0)}\")
+  }
+  for item in value.as_list().or([]) {
+    out.println(item.as_string().or(\"\"))
+  }
+  if value.as_bool().or(false) {
+    out.println(\"yes\")
+  }
+  let port = match fields.get(\"port\") {
+    Some(found) => found.as_int().or(80),
+    None => 80,
+  }
+  out.println(\"${port + 1}\")",
+        );
+        assert_eq!(diagnostics, Vec::new());
+
+        expect_one(
+            &diagnose_json("  out.println(value.as_string())"),
+            Code::TypeMismatch,
+            "expected `String`, found `Option[String]`",
+            "value.as_string().or(default)",
+        );
+        expect_one(
+            &diagnose_json("  out.println(\"${value.as_int() + 1}\")"),
+            Code::TypeMismatch,
+            "expected `Int`, found `Option[Int]`",
+            ".or(default)",
+        );
+        expect_one(
+            &diagnose_json(
+                "  let parsed = json.parse(text)\n  out.println(parsed.as_string().or(\"\"))",
+            ),
+            Code::UnknownMember,
+            "`Result[Json]` has no method `as_string`",
+            "",
+        );
+        expect_one(
+            &diagnose_json(
+                "  let parsed = json.parse(value)?\n  out.println(parsed.as_string().or(\"\"))",
+            ),
+            Code::TypeMismatch,
+            "expected `String`, found `Json`",
+            "value.as_string()",
+        );
+        expect_one(
+            &diagnose_json(
+                "  let parsed = json.parse(text, text)?\n  out.println(parsed.as_string().or(\"\"))",
+            ),
+            Code::ArgumentCount,
+            "`json.parse` takes one argument, found 2",
+            "",
+        );
+    }
+
+    /// Nothing but its operations looks into a `Json`, and each other way
+    /// in says which operation to use.
+    #[test]
+    fn a_json_is_looked_into_only_with_its_operations() {
+        for (body, code, message, fix) in [
+            (
+                "  out.println(value)",
+                Code::TypeMismatch,
+                "expected `String`, found `Json`",
+                "`value.as_string()`, which gives an `Option`",
+            ),
+            (
+                "  out.println(\"${value}\")",
+                Code::Interpolation,
+                "this has the type `Json`",
+                "`as_object()`, `as_list()`, `as_string()`, `as_int()`, and `as_bool()`",
+            ),
+            (
+                "  if value == value {\n    out.println(text)\n  }",
+                Code::Comparison,
+                "these are `Json`",
+                "a `Json` is looked into with its operations",
+            ),
+            (
+                "  match value {\n    Some(inner) => out.println(inner),\n    None => out.println(text),\n  }",
+                Code::WrongOperation,
+                "`match` takes a value of an enum, an `Option`, or a `Result`, and this has the type `Json`",
+                "match value.as_string() { Some(text) => ..., None => ... }",
+            ),
+            (
+                "  for item in value {\n    out.println(item)\n  }",
+                Code::WrongOperation,
+                "a `for` loop cannot go over a value of type `Json`",
+                "`value.as_list()`, which gives an `Option[List[Json]]`",
+            ),
+            (
+                "  out.println(value[\"port\"])",
+                Code::WrongOperation,
+                "a `Json` is not read with brackets",
+                "`value.as_object()` gives an `Option[Map[String, Json]]`",
+            ),
+            (
+                "  out.println(value[0])",
+                Code::WrongOperation,
+                "a `Json` is not read with brackets",
+                "`value.as_list()` gives an `Option[List[Json]]`",
+            ),
+            (
+                "  out.println(value.port)",
+                Code::UnknownMember,
+                "`Json` has no field `port`",
+                "with `.as_object()`, and read the key with `.get(\"port\")`",
+            ),
+            (
+                "  out.println(json.encode(value))",
+                Code::JsonValue,
+                "`json.encode` cannot encode a value of type `Json`",
+                "nothing writes a `Json` back as JSON text",
+            ),
+            (
+                "  out.println(json.encode([value]))",
+                Code::JsonValue,
+                "a value of type `List[Json]`, because it holds a `Json`",
+                "nothing writes a `Json` back as JSON text",
+            ),
+            (
+                "  let seen = {value: 1}\n  out.println(\"${seen.get(value).or(0)}\")",
+                Code::MapKeyType,
+                "the keys of a map are `String` or `Int`, and these are `Json`",
+                "",
+            ),
+            (
+                "  let made = Json(text)\n  out.println(made)",
+                Code::WrongOperation,
+                "`Json` is a type, and a value of it comes from a JSON text",
+                "write `json.parse(text)`",
+            ),
+        ] {
+            expect_one(&diagnose_json(body), code, message, fix);
+        }
+    }
+
+    /// The spellings of other JSON libraries name the Muga spelling.
+    #[test]
+    fn habits_of_other_json_libraries_name_the_operation() {
+        const METHODS: &str = "`Json` has no method";
+        for (call, fix) in [
+            (
+                "value.get(\"port\")",
+                "with `value.as_object()`: it gives an `Option[Map[String, Json]]`, and a map has `get`",
+            ),
+            ("value.keys()", "with `value.as_object()`"),
+            ("value.contains_key(\"port\")", "with `value.as_object()`"),
+            (
+                "value.len()",
+                "with `value.as_list()`: it gives an `Option[List[Json]]`",
+            ),
+            ("value.as_str()", "write `value.as_string()`"),
+            ("value.as_text()", "write `value.as_string()`"),
+            ("value.to_int()", "write `value.as_int()`"),
+            ("value.as_i64()", "write `value.as_int()`"),
+            ("value.as_number()", "write `value.as_int()`"),
+            ("value.as_boolean()", "write `value.as_bool()`"),
+            ("value.as_array()", "write `value.as_list()`"),
+            ("value.as_map()", "write `value.as_object()`"),
+            ("value.as_dict()", "write `value.as_object()`"),
+            (
+                "value.is_string()",
+                "ask for the kind that you need, as in `as_string()`",
+            ),
+            ("value.is_object()", "ask for the kind that you need"),
+            ("value.kind()", "ask for the kind that you need"),
+            (
+                "value.is_null()",
+                "no operation tells whether a `Json` is `null`",
+            ),
+            ("value.as_f64()", "this version of muga has no `Float`"),
+            (
+                "value.to_string()",
+                "`as_string()` gives the text of a JSON string",
+            ),
+        ] {
+            let body = format!("  let found = {call}\n  out.println(found)");
+            expect_one(&diagnose_json(&body), Code::UnknownMember, METHODS, fix);
+        }
+
+        for (call, fix) in [
+            ("json.decode(text)", "write `json.parse(text)`"),
+            ("json.loads(text)", "write `json.parse(text)`"),
+            ("json.from_str(text)", "write `json.parse(text)`"),
+            ("json.deserialize(text)", "write `json.parse(text)`"),
+            ("json.dumps(text)", "write `json.encode(text)`"),
+        ] {
+            let body = format!("  let found = {call}\n  out.println(found)");
+            expect_one(
+                &diagnose_json(&body),
+                Code::UnknownMember,
+                "its functions are `encode` and `parse`",
+                fix,
+            );
+        }
+        expect_one(
+            &diagnose_json("  let found = text.parse_json()\n  out.println(found)"),
+            Code::UnknownMember,
+            "`String` has no method `parse_json`",
+            "write `json.parse(text)`, which gives a `Result[Json]`",
+        );
+        expect_one(
+            &diagnose_json("  let found = value.as_object\n  out.println(found)"),
+            Code::UnknownMember,
+            "`as_object` is a method of `Json`, and a method is called with parentheses",
+            "write `.as_object(...)`",
+        );
     }
 
     #[test]

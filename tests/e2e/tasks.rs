@@ -73,6 +73,53 @@ fn task_02_converts_csv_to_json() {
 }
 
 #[test]
+fn task_03_reports_every_problem_of_a_configuration_file() {
+    // The fixtures are only read, so the task directory itself is the
+    // working directory.
+    let dir = support::task("03-validate-config");
+    let solution = support::solution("03-validate-config");
+    let grants = ["run", support::arg(&solution), "--read", "config/"];
+    let command = |args: &[&str]| {
+        let mut command = support::muga(&dir, &grants);
+        command.arg("--").args(args);
+        command
+    };
+    let expected =
+        |name: &str| support::task_text(&format!("03-validate-config/expected-{name}.txt"));
+
+    // First and second run: nothing is wrong.
+    for name in ["good", "minimal"] {
+        let run = support::run(&mut command(&[&format!("config/{name}.json")]));
+        assert_eq!(run.err, "", "{name}");
+        assert_eq!(run.status, Some(0), "{name}");
+        assert_eq!(run.out, expected(name), "{name}");
+    }
+
+    // Third to seventh run: the problems go to standard output, and the
+    // status is 1.
+    for name in ["bad", "kinds", "edges", "empty", "list"] {
+        let run = support::run(&mut command(&[&format!("config/{name}.json")]));
+        assert_eq!(run.status, Some(1), "{name}");
+        assert_eq!(run.out, expected(name), "{name}");
+    }
+
+    // Eighth run: the text is not JSON. Ninth run: the file does not
+    // exist.
+    for path in ["config/broken.json", "config/none.json"] {
+        let run = support::run(&mut command(&[path]));
+        assert_eq!(run.status, Some(1), "{path}");
+        assert_eq!(run.out, "", "{path}");
+        assert!(run.err.contains(path), "{path}: {}", run.err);
+    }
+
+    // Tenth run: no argument.
+    let run = support::run(&mut command(&[]));
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.out, "");
+    assert!(!run.err.is_empty());
+}
+
+#[test]
 fn task_04_lists_the_largest_files() {
     // The fixtures are only read, so the task directory itself is the
     // working directory.
@@ -496,6 +543,7 @@ fn the_solutions_do_not_start_without_their_grants() {
     for (task, flag) in [
         ("01-count-lines-words", "--read <path>"),
         ("02-csv-to-json", "--write <path>"),
+        ("03-validate-config", "--read <path>"),
         ("04-largest-files", "--read <path>"),
         ("05-git-log-authors", "--exec <program>"),
         ("06-rename-files", "--write <path>"),

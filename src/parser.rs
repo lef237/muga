@@ -2128,6 +2128,7 @@ mod tests {
         for text in [
             include_str!("../redesign/tasks/01-count-lines-words/solution.muga"),
             include_str!("../redesign/tasks/02-csv-to-json/solution.muga"),
+            include_str!("../redesign/tasks/03-validate-config/solution.muga"),
             include_str!("../redesign/tasks/04-largest-files/solution.muga"),
             include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
             include_str!("../redesign/tasks/06-rename-files/solution.muga"),

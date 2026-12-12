@@ -21,11 +21,55 @@ pub struct MethodSig {
     pub ret: Type,
 }
 
-const METHOD_NAMES: [&str; 26] = [
-    "list", "println", "read", "walk", "size", "write", "rename", "only", "run", "lines", "words",
-    "chars", "split", "trim", "contains", "replace", "to_int", "len", "get", "push", "sort_by",
-    "set", "or", "or_err", "context", "message",
+const METHOD_NAMES: [&str; 31] = [
+    "list",
+    "println",
+    "read",
+    "walk",
+    "size",
+    "write",
+    "rename",
+    "only",
+    "run",
+    "lines",
+    "words",
+    "chars",
+    "split",
+    "trim",
+    "contains",
+    "replace",
+    "to_int",
+    "len",
+    "get",
+    "push",
+    "sort_by",
+    "set",
+    "or",
+    "or_err",
+    "context",
+    "message",
+    "as_object",
+    "as_list",
+    "as_string",
+    "as_int",
+    "as_bool",
 ];
+
+/// The functions of the standard module `json` (section 14.5).
+pub const JSON_FUNCTIONS: [&str; 2] = ["encode", "parse"];
+
+/// The function of `json` that a name from another language most likely
+/// stands for.
+pub fn similar_json_function(name: &str) -> Option<&'static str> {
+    match name {
+        "stringify" | "dumps" | "dump" | "serialize" | "to_string" | "to_json" | "marshal" => {
+            Some("encode")
+        }
+        "decode" | "loads" | "load" | "from_str" | "from_string" | "from_json" | "parse_str"
+        | "deserialize" | "unmarshal" | "read" => Some("parse"),
+        _ => None,
+    }
+}
 
 /// The method `name` of a value of type `recv`.
 pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
@@ -143,6 +187,20 @@ pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
             sig(Method::ResultContext, vec![Type::String], recv.clone())
         }
         (Type::Error, "message") => sig(Method::ErrorMessage, vec![], Type::String),
+        // Each gives the value as one kind, or `None` (D-56).
+        (Type::Json, "as_object") => sig(
+            Method::JsonAsObject,
+            vec![],
+            Type::option(Type::map(Type::String, Type::Json)),
+        ),
+        (Type::Json, "as_list") => sig(
+            Method::JsonAsList,
+            vec![],
+            Type::option(Type::list(Type::Json)),
+        ),
+        (Type::Json, "as_string") => sig(Method::JsonAsString, vec![], Type::option(Type::String)),
+        (Type::Json, "as_int") => sig(Method::JsonAsInt, vec![], Type::option(Type::Int)),
+        (Type::Json, "as_bool") => sig(Method::JsonAsBool, vec![], Type::option(Type::Bool)),
         _ => None,
     }
 }
@@ -163,6 +221,9 @@ pub fn is_method_name(name: &str) -> bool {
 /// The Muga method that a name from another language most likely stands
 /// for, when `recv` has that method.
 pub fn similar_method(recv: &Type, name: &str) -> Option<&'static str> {
+    if *recv == Type::Json {
+        return similar_json_method(name);
+    }
     let similar = match name {
         "length" | "size" | "count" => "len",
         "append" | "add" | "push_back" => "push",
@@ -193,6 +254,27 @@ pub fn similar_method(recv: &Type, name: &str) -> Option<&'static str> {
     method(recv, similar).map(|_| similar)
 }
 
+/// The operation of a `Json` that a name from another language most likely
+/// stands for.
+fn similar_json_method(name: &str) -> Option<&'static str> {
+    match name {
+        "as_str" | "as_text" | "to_str" | "str" | "string" | "get_string" | "get_str" => {
+            Some("as_string")
+        }
+        "to_int" | "as_i64" | "as_i32" | "as_u64" | "as_integer" | "as_long" | "as_number"
+        | "to_i" | "to_integer" | "int" | "get_int" => Some("as_int"),
+        "as_boolean" | "to_bool" | "bool" | "boolean" | "get_bool" => Some("as_bool"),
+        "as_array" | "as_vec" | "as_arr" | "to_list" | "to_array" | "array" | "list"
+        | "elements" | "get_list" | "get_array" => Some("as_list"),
+        "as_map" | "as_dict" | "as_obj" | "as_hash" | "to_map" | "to_object" | "to_dict"
+        | "object" | "dict" | "map" | "get_object" => Some("as_object"),
+        _ => None,
+    }
+}
+
+/// What a `Json` gives, for a diagnostic.
+pub const JSON_OPERATIONS: &str = "a `Json` is looked into with its operations: `as_object()`, `as_list()`, `as_string()`, `as_int()`, and `as_bool()`, each of which gives an `Option`";
+
 /// What to write in place of an operation from another language that has no
 /// single Muga method. `recv` is the source text of the receiver, when it
 /// is short enough to repeat.
@@ -200,6 +282,13 @@ pub fn habit_fix(recv_type: &Type, name: &str, recv: Option<&str>) -> Option<Str
     match (recv_type, name) {
         (Type::String, "len" | "length" | "size" | "count") => Some(format!(
             "write `{}.chars().len()` for the number of characters",
+            recv.unwrap_or("text")
+        )),
+        (
+            Type::String,
+            "parse_json" | "to_json" | "json" | "from_json" | "as_json" | "decode_json",
+        ) => Some(format!(
+            "write `json.parse({})`, which gives a `Result[Json]`",
             recv.unwrap_or("text")
         )),
         (Type::Map(..), "entries" | "items" | "keys" | "values" | "iter" | "len") => Some(format!(
@@ -228,6 +317,45 @@ pub fn habit_fix(recv_type: &Type, name: &str, recv: Option<&str>) -> Option<Str
             "an `Error` gives only its message, with `.message()`; a function whose caller must tell failures apart returns an enum of its own"
                 .to_string(),
         ),
+        (
+            Type::Json,
+            "get" | "at" | "fetch" | "lookup" | "index" | "member" | "field" | "get_field" | "has"
+            | "has_key" | "contains" | "contains_key" | "keys" | "values" | "entries" | "items"
+            | "fields",
+        ) => Some(format!(
+            "take the value as an object first, with `{}.as_object()`: it gives an `Option[Map[String, Json]]`, and a map has `get`",
+            recv.unwrap_or("value")
+        )),
+        (Type::Json, "len" | "length" | "size" | "count" | "push" | "iter" | "first") => {
+            Some(format!(
+                "take the value as a list first, with `{}.as_list()`: it gives an `Option[List[Json]]`",
+                recv.unwrap_or("value")
+            ))
+        }
+        (
+            Type::Json,
+            "is_string" | "is_str" | "is_object" | "is_array" | "is_list" | "is_number" | "is_int"
+            | "is_i64" | "is_bool" | "is_boolean" | "kind" | "type" | "type_of" | "typeof",
+        ) => Some(
+            "nothing names the kind of a `Json`: ask for the kind that you need, as in `as_string()`, and take the `Option` apart with `match`"
+                .to_string(),
+        ),
+        (Type::Json, "is_null" | "is_none" | "as_null") => Some(
+            "no operation tells whether a `Json` is `null`: each of `as_object()`, `as_list()`, `as_string()`, `as_int()`, and `as_bool()` gives `None` for it"
+                .to_string(),
+        ),
+        (Type::Json, "as_float" | "as_f64" | "as_double" | "to_float" | "float" | "as_decimal") => {
+            Some(
+                "this version of muga has no `Float`: `as_int()` gives a whole number, and `None` for every other number"
+                    .to_string(),
+            )
+        }
+        (Type::Json, "to_string" | "to_text" | "to_json" | "dump" | "dumps" | "stringify" | "encode") => {
+            Some(
+                "`as_string()` gives the text of a JSON string; nothing writes a `Json` back as JSON text"
+                    .to_string(),
+            )
+        }
         _ => None,
     }
 }
@@ -248,6 +376,7 @@ mod tests {
             Type::Cap(Cap::Command),
             Type::Cap(Cap::Env),
             Type::Error,
+            Type::Json,
             Type::String,
             Type::list(Type::Int),
             Type::map(Type::String, Type::Int),
@@ -287,6 +416,42 @@ mod tests {
         );
         assert!(habit_fix(&Type::String, "length", Some("name")).is_some());
         assert!(habit_fix(&list, "length", Some("items")).is_none());
+    }
+
+    /// A `Json` is data: its operations take nothing, and what they give
+    /// holds no capability (D-56).
+    #[test]
+    fn the_operations_of_a_json_give_data() {
+        fn holds_a_capability(ty: &Type) -> bool {
+            match ty {
+                Type::Cap(_) => true,
+                Type::List(inner) | Type::Option(inner) | Type::Result(inner) => {
+                    holds_a_capability(inner)
+                }
+                Type::Map(key, value) | Type::Entry(key, value) => {
+                    holds_a_capability(key) || holds_a_capability(value)
+                }
+                _ => false,
+            }
+        }
+        let names = methods_of(&Type::Json);
+        assert_eq!(
+            names,
+            ["as_object", "as_list", "as_string", "as_int", "as_bool"]
+        );
+        for name in names {
+            let signature = method(&Type::Json, name).expect("the operation is listed");
+            assert!(signature.params.is_empty(), "{name}");
+            assert!(matches!(signature.ret, Type::Option(_)), "{name}");
+            assert!(!holds_a_capability(&signature.ret), "{name}");
+        }
+        // A habit is matched to an operation of the `Json`, and to no
+        // method of another type.
+        assert_eq!(similar_method(&Type::Json, "as_str"), Some("as_string"));
+        assert_eq!(similar_method(&Type::Json, "length"), None);
+        assert_eq!(similar_json_function("loads"), Some("parse"));
+        assert_eq!(similar_json_function("dumps"), Some("encode"));
+        assert_eq!(similar_json_function("open"), None);
     }
 
     /// `only` gives the type that it is called on, and only the two file

@@ -1,4 +1,5 @@
-// Sketch A of the reference solution of task 03. It does not run yet.
+// Sketch A of the reference solution of task 03, kept as a record of D-56.
+// It does not run: D-56 chose the other form.
 //
 // `json.parse` gives a `Json`. `Json` is a built-in enum, and `match` takes
 // it apart. The sketch names five of its variants:

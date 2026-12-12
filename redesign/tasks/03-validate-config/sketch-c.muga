@@ -1,4 +1,5 @@
-// Sketch C of the reference solution of task 03. It does not run yet.
+// Sketch C of the reference solution of task 03, kept as a record of D-56.
+// `solution.muga` is this program under another comment.
 //
 // `json.parse` gives a `Json`. Nothing in the language looks into a `Json`:
 // it has no variants, and `match` does not take it. Five operations each
