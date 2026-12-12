@@ -273,7 +273,10 @@ impl<'t> Parser<'t, '_> {
                 )
                 .with_fix("remove this line")
             }
-            ("import", _) => self.not_yet(span, "`import`"),
+            // A program of v1 is one file (D-61).
+            ("import", _) => self.not_yet(span, "`import`").with_fix(
+                "a program of this version is one file: write the functions that it needs in this file",
+            ),
             ("test", TokenKind::Str(_)) => self.not_yet(span, "`test` blocks"),
             ("const", _) => self.not_yet(span, "top-level constants"),
             ("def" | "func" | "function" | "fun", _) => {
@@ -2286,6 +2289,30 @@ fn f(a: Int) -> Int {
             assert!(module.is_none(), "{text}");
             let codes: Vec<Code> = diagnostics.iter().map(|d| d.code).collect();
             assert_eq!(codes, vec![code], "{text}");
+        }
+    }
+
+    /// A program of v1 is one file (D-61), and the diagnostic for an
+    /// `import` of another file says so.
+    #[test]
+    fn an_import_of_a_file_says_that_a_program_is_one_file() {
+        for text in [
+            "import config\n\nfn f(): Unit {\n}\n",
+            "import \"config.muga\"\n",
+            "import config.load\n",
+        ] {
+            let (module, diagnostics) = parse_text(text);
+            assert!(module.is_none(), "{text}");
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::NotSupportedYet, "{text}");
+            assert!(diagnostic.message.contains("`import`"), "{text}");
+            let fix = diagnostic.fix.as_deref().unwrap_or("");
+            assert!(
+                fix.contains("a program of this version is one file"),
+                "{text}"
+            );
         }
     }
 
