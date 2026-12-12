@@ -1,0 +1,109 @@
+// Task 09: print the settings of a server, read from the environment.
+// Run: muga run solution.muga --env APP_NAME --env APP_PORT --env APP_MODE
+//        --env APP_WORKERS --env APP_DEBUG
+
+enum Mode {
+  Dev,
+  Test,
+  Prod,
+}
+
+record Settings {
+  name: String,
+  port: Int,
+  mode: Mode,
+  workers: Int,
+  debug: Bool,
+}
+
+fn read_mode(env: Env): Result[Mode] {
+  let text = env.get("APP_MODE")?.or("dev")
+  if text == "dev" {
+    Ok(Dev)
+  } else if text == "test" {
+    Ok(Test)
+  } else if text == "prod" {
+    Ok(Prod)
+  } else {
+    Err(error("APP_MODE must be `dev`, `test`, or `prod`: `${text}`"))
+  }
+}
+
+fn mode_name(mode: Mode): String {
+  match mode {
+    Dev => "dev",
+    Test => "test",
+    Prod => "prod",
+  }
+}
+
+fn default_workers(mode: Mode): Int {
+  match mode {
+    Prod => 4,
+    _ => 1,
+  }
+}
+
+fn default_debug(mode: Mode): Bool {
+  match mode {
+    Dev => true,
+    _ => false,
+  }
+}
+
+// The whole number in the variable `name`, which must lie from `least` to
+// `most`. `default` when the variable is not set.
+fn number(env: Env, name: String, default: Int, least: Int, most: Int): Result[Int] {
+  match env.get(name)? {
+    None => Ok(default),
+    Some(text) => {
+      let value = text.to_int().or_err("${name} is not a whole number: `${text}`")?
+      if value < least || value > most {
+        return Err(error("${name} must be from ${least} to ${most}: ${value}"))
+      }
+      Ok(value)
+    },
+  }
+}
+
+fn read_debug(env: Env, mode: Mode): Result[Bool] {
+  match env.get("APP_DEBUG")? {
+    None => Ok(default_debug(mode)),
+    Some(text) => {
+      if text == "true" {
+        Ok(true)
+      } else if text == "false" {
+        Ok(false)
+      } else {
+        Err(error("APP_DEBUG must be `true` or `false`: `${text}`"))
+      }
+    },
+  }
+}
+
+// Every setting is read before anything is printed, so a setting that is
+// not valid prints nothing.
+fn load(env: Env): Result[Settings] {
+  let name = env.get("APP_NAME")?.or("app")
+  if name == "" {
+    return Err(error("APP_NAME is empty"))
+  }
+  let mode = read_mode(env)?
+  Ok(Settings {
+    name: name,
+    port: number(env, "APP_PORT", 8080, 1, 65535)?,
+    mode: mode,
+    workers: number(env, "APP_WORKERS", default_workers(mode), 1, 64)?,
+    debug: read_debug(env, mode)?,
+  })
+}
+
+fn main(env: Env, out: Stdout): Result[Unit] {
+  let settings = load(env)?
+  out.println("name: ${settings.name}")
+  out.println("port: ${settings.port}")
+  out.println("mode: ${mode_name(settings.mode)}")
+  out.println("workers: ${settings.workers}")
+  out.println("debug: ${settings.debug}")
+  Ok(unit)
+}

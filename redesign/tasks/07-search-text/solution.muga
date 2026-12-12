@@ -1,0 +1,40 @@
+// Task 07: print the lines that contain a text.
+// Run: muga run solution.muga --read notes/ -- TODO notes/a.txt notes/b.txt
+// Run: muga run solution.muga --read notes/ -- TODO < notes/a.txt
+
+// Prints the lines of `text` that contain `wanted`. `prefix` goes before
+// the line number.
+fn search(text: String, wanted: String, prefix: String, out: Stdout): Unit {
+  let lines = text.lines()
+  for i in 0..lines.len() {
+    if lines[i].contains(wanted) {
+      out.println("${prefix}${i + 1}:${lines[i]}")
+    }
+  }
+}
+
+fn main(files: ReadFiles, input: Stdin, args: Args, out: Stdout, err: Stderr): Result[Unit] {
+  let argv = args.list()
+  if argv.len() == 0 {
+    return Err(error("usage: solution <text> [<file>...]"))
+  }
+  if argv.len() == 1 {
+    search(input.read()?, argv[0], "", out)
+    return Ok(unit)
+  }
+  let mut failed = 0
+  for i in 1..argv.len() {
+    // A file that cannot be read is reported, and the search goes on.
+    match files.read(argv[i]) {
+      Ok(text) => search(text, argv[0], "${argv[i]}:", out),
+      Err(e) => {
+        err.println("${argv[i]}: ${e.message()}")
+        failed = failed + 1
+      },
+    }
+  }
+  if failed > 0 {
+    return Err(error("${failed} of ${argv.len() - 1} files could not be read"))
+  }
+  Ok(unit)
+}
