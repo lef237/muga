@@ -1,0 +1,17 @@
+// Counts lines and words of every file under a directory.
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let dir = args.list().get(0).or_err("usage: solution <directory>")?
+  let paths = files.walk(dir)?
+  let mut total_lines = 0
+  let mut total_words = 0
+  for path in paths {
+    let text = files.read(path)?
+    let n = text.lines().len()
+    let w = text.words().len()
+    out.println("${n} ${w} ${path}")
+    total_lines = total_lines + n
+    total_words = total_words + w
+  }
+  out.println("${total_lines} ${total_words} total")
+  Ok(unit)
+}

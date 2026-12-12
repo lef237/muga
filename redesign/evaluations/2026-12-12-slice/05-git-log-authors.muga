@@ -1,0 +1,22 @@
+record Author { name: String, count: Int }
+
+fn main(commands: Command, out: Stdout): Result[Unit] {
+  let listing = commands
+    .run("git", ["log", "--format=%an", "HEAD"])
+    .context("cannot read the git log")?
+  let mut counts = {}
+  for name in listing.lines() {
+    counts = counts.set(name, counts.get(name).or(0) + 1)
+  }
+  let mut authors = []
+  for entry in counts {
+    authors = authors.push(Author { name: entry.key, count: entry.value })
+  }
+  let sorted = authors.sort_by(fn(a, b) {
+    a.count > b.count || (a.count == b.count && a.name < b.name)
+  })
+  for author in sorted {
+    out.println("${author.count} ${author.name}")
+  }
+  Ok(unit)
+}
