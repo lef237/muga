@@ -10,18 +10,30 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer chooses the type of a JSON value (O-61). The
-  two sketches of task 03 and their comparison are in
-  [tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
-  It recommends form C. Nothing is implemented until the choice is made.
-- [ ] **NEXT:** Step 6, the third batch: the reference solution of task 03
-  in the chosen form, task 10, and what they need in the implementation.
-  Then the last item of step 6, and step 7.
+- [ ] **NOW:** The maintainer decides two things.
+  - Whether task 10 gets a module that its solution imports, or stays one
+    file with modules after v1 (O-65). The two ways are compared in
+    [tasks/10-fetch-json/modules.md](./tasks/10-fetch-json/modules.md). It
+    recommends one file.
+  - Whether to accept the three defaults that task 03 follows (O-62 to
+    O-64, in [DEFAULTS.md](./DEFAULTS.md#followed-by-the-implementation)).
+- [ ] **NEXT:** Finish task 10 in the chosen way: the reference solution,
+  the checks, and the guide. Then the last item of step 6, and step 7.
 - Last updated: 2026-12-12.
-  - The third batch has its first step. Task 03 has a statement, fixtures,
-    and expected outputs. Its reference solution is sketched in the forms A
-    and C. For task 03 the two cost the same: 127 lines each. They differ
-    in what they add to Muga, and in task 10.
+  - The maintainer chose the type of a JSON value: a `Json` that only
+    operations look into (D-56). Variants that hold data come after v1
+    (D-57).
+  - Task 03 is written and runs. It brought in `json.parse`, the type
+    `Json`, and its five operations. Nine of the ten tasks run. The release
+    gate passes.
+  - Task 10 has a statement, fixtures, expected outputs, and a sketch of
+    one file. The sketch runs against the fixtures with the real `curl`,
+    and it gives the expected outputs. It needs nothing new in the
+    implementation. No test runs it, and the guide does not cover it yet.
+  - The third batch started with documents only. Task 03 got a statement,
+    fixtures, and expected outputs, and its reference solution was sketched
+    in the forms A and C. For task 03 the two cost the same: 127 lines
+    each. They differ in what they add to Muga, and in task 10.
   - The maintainer accepted the six defaults that the second batch
     followed, each as it was proposed. They are recorded as D-51 to D-55 and
     folded into SPEC.md. The implementation needed no change.
@@ -30,7 +42,6 @@ Update this section at the end of every working session.
     data, `match` on an enum, an `Option`, or a `Result`, the capabilities
     `Stdin`, `Stderr`, and `Env` with the `--env` flag, and `e.message()`.
     `env.get` has the type of D-50.
-  - Eight of the ten tasks run. The release gate passes.
   - The maintainer accepted the six defaults that the first batch followed,
     each as it was proposed. They are recorded as D-45 to D-49 and folded
     into SPEC.md. The implementation needed no change.
@@ -269,7 +280,7 @@ what they need in the implementation, the end-to-end checks, and the guide.
 |---|---|---|---|
 | 1. Files and text | 04, 06, 08 | `break`, `continue`; `split`, `trim`, `contains`, `replace`, `to_int`; `files.size`, `out_files.rename`; `only` on `ReadFiles` and `WriteFiles` | O-1 in part, O-9, and the new O-54 to O-57: settled by D-45 to D-49 |
 | 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` with variants that hold no data; `match` on an enum, an `Option`, or a `Result`; `e.message()` | O-1 in part, O-24, O-39 in part, and the new O-58 to O-60: settled by D-51 to D-55. The type of `env.get` is settled by D-50 |
-| 3. JSON in, and more than one file | 03, 10 | reading JSON; `import` of a module that the task provides; `self` functions; a record that contains itself, if JSON values are a type of the language | O-10, O-21, more of O-1; one new question, on the type of a JSON value |
+| 3. JSON in | 03, 10 | `json.parse`, the type `Json`, and its five operations. As one file, task 10 adds nothing | O-61: settled by D-56. The new O-62 to O-64: followed, and not settled. The new O-65, on `import`: open |
 
 For each batch:
 
@@ -277,7 +288,8 @@ For each batch:
   it followed (D-45 to D-49).
 - [x] Batch 2 (2026-12-12). The maintainer accepted the six defaults that
   it followed (D-51 to D-55).
-- [ ] Batch 3.
+- [ ] Batch 3. Task 03 runs (2026-12-12). Task 10 is sketched, and it
+  waits for O-65.
 - [ ] Settle the open questions that the batches followed (D-28). Mark the
   open questions that no task needs as "after v1".
 
@@ -400,6 +412,11 @@ solution of task 03 is sketched in the forms A and C below, and the two are
 compared. That step writes documents only. The maintainer chooses from the
 comparison.
 
+The maintainer chose form C on 2026-12-12 (D-56), and put variants that
+hold data after v1 (D-57). `import` is the question O-65, and it is decided
+from the sketch of task 10. The rest of this section is the record of what
+was asked.
+
 The sketches and the comparison are written:
 [tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
 The question has the number O-61. What the sketches showed:
@@ -436,6 +453,51 @@ The question has the number O-61. What the sketches showed:
 - **`import`.** The plan gives batch 3 a module that the task provides. Task
   10 can do without one. If no task needs `import`, D-24 puts modules after
   v1, which is a large cut from SPEC.md and needs the maintainer's word.
+
+### Seen In The Third Batch
+
+This is the state after task 03. Task 10 adds to it.
+
+- **No settled decision had to change.** The maintainer chose the form of a
+  JSON value before anything was built (D-56), and the reference solution
+  of task 03 is sketch C under another comment.
+- **A `Json` is the first value that nests deeper than its type.** Step 4
+  noted that this needs a limit, or a way to free values without recursion.
+  `json.parse` has a limit of 100 lists and objects, and a deeper text is
+  an `Err` (O-63). A test reads a text of a million `[` on a stack of 256
+  KiB, and it reads and frees the deepest value that there is.
+- **The review for ways around the grants found none.** It started from the
+  type checker again. What it rests on:
+  - `json.parse` takes a text. Given a path, it fails on the path as a
+    text, and it opens no file. A test tries it with and without a grant
+    for the file.
+  - The five operations take nothing, and what they give holds no
+    capability. A test checks the signatures, and another tries to pass a
+    `Json` where a `ReadFiles` is expected.
+  - Nothing builds a `Json` but `json.parse`, and nothing in the host knows
+    the type.
+- **The habits of other JSON libraries get the Muga form.** `value.get("port")`,
+  `value["port"]`, `value.port`, `as_str()`, `to_int()`, `as_array()`,
+  `is_string()`, `is_null()`, `json.loads(text)`, and `json.decode(text)`
+  are compile errors with a `fix:` line. So are `==`, `${...}`, `match`,
+  and `for` on a `Json`.
+- **SPEC.md still shows `json.decode[Config](text)` once.** It is the
+  example for a type argument at a call in section 5.3, which no task uses.
+  The example in section 9.1 now uses `json.parse`.
+- **Task 10 needs nothing new as one file.** Its sketch uses a record,
+  `commands.run`, `json.parse`, and four of the five operations. The one
+  question that is left for it is `import` (O-65).
+- **What no task uses.** The nine reference solutions and the sketch of
+  task 10 use no `self` function, no generic function of their own, no
+  `Float`, no function type, no discard form, no top-level constant, and no
+  `commands.only`. The last item of step 6 puts these after v1, with the
+  maintainer's word.
+- **Chosen for now, and in no decision.** The wording of the failures of
+  `json.parse`. A character that does not show is named by its number, as
+  in `U+00A0`.
+- **Size.** `src/` has about 15,800 lines, and about 10,400 of them are not
+  tests. Task 03 added about 600 lines that are not tests. About 340 of
+  them read JSON, and about 200 are diagnostics for the habits above.
 
 ## Step 7: `muga test` And `muga fmt`
 

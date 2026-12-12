@@ -1,7 +1,9 @@
 # Two Sketches Of Task 03: The Type Of A JSON Value
 
-Status: written on 2026-12-12 for the maintainer, who chooses the form
-(O-61). Nothing here is implemented, and nothing is decided.
+Status: written on 2026-12-12 for the maintainer, who chose form C on the
+same day (D-56). This file is kept as the record of that decision, and the
+text below reads as it did before the choice. Form C is implemented now,
+and `solution.muga` is sketch C under another comment.
 
 Tasks 03 and 10 read JSON. `json.parse(text)` must return something, and
 [PLAN.md](../../PLAN.md) names three forms for it. The maintainer asked for

@@ -1,11 +1,12 @@
 # Muga v1 Task Suite
 
-Status: eight of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form
+Status: nine of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form
 the slice that the implementation ran first (D-28). Tasks 04, 06, and 08 are
 the first batch of the other seven, and tasks 07 and 09 the second
-([../PLAN.md](../PLAN.md), step 6). Task 03 has its statement, its fixtures,
-and its expected outputs. Its reference solution waits for the type of a
-JSON value (O-61).
+([../PLAN.md](../PLAN.md), step 6). Task 03 is the first task of the third
+batch. Task 10 has its statement, its fixtures, its expected outputs, and a
+sketch of its reference solution. It waits for the decision about `import`
+(O-65).
 
 The task suite is the definition of done for v1 (D-24). The evaluation
 protocol is in D-27.
@@ -34,16 +35,23 @@ NN-short-name/
 - The reference solutions of tasks 07 and 09 were written by hand against
   SPEC.md and the proposed defaults. The maintainer accepted those defaults
   afterwards, each as it was proposed (D-51 to D-55).
-- `tests/e2e/tasks.rs` runs every case of the eight task files with the
+- The reference solution of task 03 is the second of two sketches that
+  were written before the maintainer chose the type of a JSON value (D-56).
+  Its directory keeps both, `sketch-a.muga` and `sketch-c.muga`, and their
+  [comparison](./03-validate-config/comparison.md), as the record of that
+  decision. Its details follow proposed defaults that are not settled
+  (O-62 to O-64).
+- `tests/e2e/tasks.rs` runs every case of the nine task files with the
   minimum grants. Task 08 has one more run with wider grants (D-49).
-- The expected outputs of task 03 come from a Python script that was
-  written from the statement. Its directory holds two sketches of the
-  reference solution, `sketch-a.muga` and `sketch-c.muga`, and no
-  `solution.muga` yet. No test runs the task.
+- Task 10 has no `solution.muga`. Its directory holds `sketch.muga`, which
+  runs and gives the expected outputs, and
+  [modules.md](./10-fetch-json/modules.md), which compares the two ways to
+  finish the task. No test runs the task.
 - The expected outputs were checked against independent programs: on
   2026-12-11 a Python script for tasks 01 and 02, and `git` itself for task
-  05; on 2026-12-12 a Python script for tasks 04, 06, and 08, and another
-  one for tasks 07 and 09, each written from the statements.
+  05; on 2026-12-12 a Python script for tasks 04, 06, and 08, another one
+  for tasks 07 and 09, and one each for tasks 03 and 10, each written from
+  the statements.
 - The fixtures are compared byte for byte, and task 04 counts their bytes.
   `.gitattributes` keeps Git from changing their line endings.
 
@@ -55,31 +63,38 @@ The numbers follow the candidate list in [../PLAN.md](../PLAN.md).
 |---|---|---|
 | [01 Count lines and words](./01-count-lines-words.md) | `--read` | written, runs |
 | [02 Convert CSV to JSON](./02-csv-to-json.md) | `--read`, `--write` | written, runs |
-| [03 Validate a configuration file](./03-validate-config.md) | `--read` | statement written; two sketches of the solution are [compared](./03-validate-config/comparison.md) |
+| [03 Validate a configuration file](./03-validate-config.md) | `--read` | written, runs |
 | [04 List the N largest files](./04-largest-files.md) | `--read` | written, runs |
 | [05 Summarize the git log by author](./05-git-log-authors.md) | `--exec` | written, runs |
 | [06 Rename files that match a pattern](./06-rename-files.md) | `--read`, `--write` | written, runs |
 | [07 Search files for a text](./07-search-text.md) | `--read`, standard input | written, runs |
 | [08 Collect `TODO` comments into a report](./08-todo-report.md) | `--read`, `--write` | written, runs |
 | [09 Read settings from environment variables](./09-env-settings.md) | `--env` | written, runs |
-| 10 Fetch JSON with `curl` | `--exec` | not written |
+| [10 Fetch JSON with `curl`](./10-fetch-json.md) | `--exec` | statement written; the solution is a [sketch](./10-fetch-json/sketch.muga), and it waits for [O-65](./10-fetch-json/modules.md) |
 
 ## Standard Library Operations Used So Far
 
-The operations that the eight reference solutions use are listed in
+The operations that the nine reference solutions use are listed in
 [SPEC.md section 14](../SPEC.md#14-standard-library). The part that tasks
 01, 02, and 05 use is the standard library of the slice (D-39). Tasks 04,
 06, and 08 added nine operations (D-46). Tasks 07 and 09 added four:
-`input.read`, `err.println`, `env.get`, and `e.message` (D-50, D-51). An
-operation that no task uses is not part of v1 (D-24).
+`input.read`, `err.println`, `env.get`, and `e.message` (D-50, D-51). Task
+03 added six: `json.parse`, and the five operations of a `Json` (D-56). The
+sketch of task 10 adds none. An operation that no task uses is not part of
+v1 (D-24).
 
-## What The Eight Tasks Do Not Cover
+## What The Nine Tasks Do Not Cover
 
-The eight reference solutions use no `self` function, no generic function
+The nine reference solutions use no `self` function, no generic function
 declared by the user, no `import`, no `test` block, no `Float`, and no
-variant that holds a value in an enum of their own. The implementation
-leaves these out until a later task needs them. If neither of the remaining
-two tasks needs one of them, D-24 says it is not part of v1.
+variant that holds a value in an enum of their own. Neither does the sketch
+of task 10. The implementation leaves these out.
+
+- Variants that hold a value come after v1 (D-57).
+- `import` is the question O-65.
+- `test` blocks belong to `muga test`, which is step 7 of the plan.
+- For the others, D-24 says that what no task needs is not part of v1. The
+  last item of step 6 records that.
 
 Every capability is covered since the second batch: task 07 takes `Stdin`
 and `Stderr`, and task 09 takes `Env`.

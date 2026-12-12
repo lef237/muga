@@ -4,7 +4,11 @@ Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
 Updated on 2026-12-11 with D-26 to D-44. D-41 to D-44 settle the questions
 that the implementation of the slice raised. Updated on 2026-12-12 with D-45
 to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
-on the same day with D-51 to D-55: what tasks 07 and 09 use.
+on the same day with D-51 to D-55: what tasks 07 and 09 use. Updated on the
+same day with D-56 and D-57, and with what task 03 uses. The details of
+`json.parse` and of a `Json` cite an open question (O-62 to O-64): the
+implementation follows the proposed default, and the question is not
+settled.
 
 How to read this draft:
 
@@ -84,6 +88,7 @@ fn main(files: ReadFiles, out: Stdout): Result[Unit] {
 | `Option[T]` | `Some(value)` or `None` (D-29). |
 | `Result[T]` | `Ok(value)`, or `Err(error)` carrying an `Error` (D-12, D-29). |
 | `Error` | The built-in error value (D-12). |
+| `Json` | A value that `json.parse` read from a JSON text. Only its operations look into it (D-56, section 14.5). |
 | `record`, `enum` | User-defined nominal types (D-20, D-21). |
 | function types | Values created with `fn`. Their type syntax is Open (O-5). |
 | capability types | `ReadFiles`, `WriteFiles`, `Command`, `Env`, `Stdin`, `Stdout`, `Stderr`, `Args` (names Provisional, D-03). |
@@ -279,9 +284,11 @@ The details of `match` (D-52, D-54, D-55):
   (D-36), and not encoded by `json.encode`. A `match` tells its variants
   apart.
 - A variant that holds data in an enum that a program declares, and with it
-  a pattern with fields, is not implemented yet: no task uses one (D-24,
-  D-52). The variants of `Option` and `Result` hold their values. How a
-  pattern binds a field under another name is Open (O-39).
+  a pattern with fields, comes after v1: no task uses one (D-24, D-57). The
+  example above shows the design that D-21 keeps for that time. In v1 the
+  compiler says that such a variant is not supported yet. The variants of
+  `Option` and `Result` hold their values. How a pattern binds a field under
+  another name is Open, and it waits with them (O-39).
 - A variant cannot take the name of a built-in type or variant, of an enum,
   or of a record of the same file.
 
@@ -339,9 +346,9 @@ The details of `match` (D-52, D-54, D-55):
 ### 9.1 `Result` And `?`
 
 ```muga
-fn load(files: ReadFiles): Result[Config] {
+fn load(files: ReadFiles): Result[Json] {
   let text = files.read("config.json").context("cannot read the config file")?
-  json.decode[Config](text)
+  json.parse(text)
 }
 ```
 
@@ -660,17 +667,20 @@ form (D-08, D-17). The cases include:
 ## 14. Standard Library
 
 The standard library holds only what the reference solutions of the task
-suite use (D-24, D-39). This list covers tasks 01, 02, and 04 to 09. Later
-tasks extend it (O-1).
+suite use (D-24, D-39). This list covers tasks 01 to 09. The sketch of task
+10 uses nothing more (O-1).
 
 The operations of tasks 01, 02, and 05 are settled by D-39. The nine that
 tasks 04, 06, and 08 added are settled by D-46, and each of them cites it
 in the tables. The four that tasks 07 and 09 added are settled by D-51, and
-the type of `env.get` by D-50.
+the type of `env.get` by D-50. The six that task 03 added are settled by
+D-56. Their details cite O-62 to O-64: they follow a proposed default and
+are not settled.
 
 Operations that appear only in the examples of this draft, such as
 `json.decode`, `map`, `filter`, `join`, and `to_float`, are not part of the
-library. Each joins the list when a task uses it.
+library. Each joins the list when a task uses it. D-56 chose `json.parse`
+over `json.decode` for task 03.
 
 ### 14.1 Capabilities
 
@@ -736,7 +746,41 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 
 | Operation | Meaning |
 |---|---|
-| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). |
+| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). It does not take a `Json` (D-56). |
+| `json.parse(text): Result[Json]` | The value that a JSON text writes (D-56). Fails with the kind `InvalidData` when the text is not JSON. The message names the line and the column of the first problem (O-63). |
+
+What `json.parse` accepts follows proposed defaults:
+
+- The text is JSON as RFC 8259 defines it, and nothing more. A comment, a
+  `,` before a closing bracket, a string between `'`, and a byte order mark
+  are failures (O-62).
+- An object that has the same key twice is a failure (O-62).
+- A text that nests deeper than 100 lists and objects is a failure (O-63).
+
+### 14.6 `Json`
+
+Each operation gives the value as one kind, or `None` when the value is of
+another kind (D-56). `null` gives `None` from each of them.
+
+| Operation | Meaning |
+|---|---|
+| `value.as_object(): Option[Map[String, Json]]` | The entries of an object, in the order of the text. |
+| `value.as_list(): Option[List[Json]]` | The elements of a list. |
+| `value.as_string(): Option[String]` | The text of a string. |
+| `value.as_int(): Option[Int]` | A number that is written with digits only, with an optional `-` in front, and that fits an `Int`. `80.0`, `8e3`, and a number that does not fit give `None` (O-64). |
+| `value.as_bool(): Option[Bool]` | `true` or `false`. |
+
+- Nothing else looks into a `Json`. It has no literal and no variants. It
+  is not compared with `==`, not interpolated, not taken apart by `match`,
+  not gone over by `for`, not read with brackets, and not a key of a map.
+  Each of these is a compile error whose fix names the operations (D-56).
+- No operation converts: `as_string()` gives `None` for a number, and
+  `as_int()` gives `None` for a string (O-64).
+- What `as_object()` and `as_list()` give are an ordinary `Map` and `List`.
+  A `Json` is passed, returned, and kept in lists, maps, and records, as
+  other values are.
+- With these operations a program cannot tell `null` from a number that is
+  not whole. An operation for that is added when a task needs it (D-56).
 
 ## Open Questions
 
@@ -746,17 +790,20 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- Task 03 needs O-61. Its statement is written, and its reference solution
-  waits for the answer. Two sketches are compared in
-  [tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
-- No task that is written needs the others. Each is settled when the task
-  that needs it is sketched, or when `muga test` or `muga fmt` is built.
+- Task 03 needs three of them: O-62 to O-64. The implementation follows the
+  proposed default of each, and the text above cites them. None is settled
+  until the maintainer accepts it.
+- Task 10 needs O-65. Its statement and a sketch of its reference solution
+  are written, and nothing is implemented for it.
+- No task needs the others. Each is settled when `muga test` or `muga fmt`
+  is built, or at the evaluation. O-36 and O-39 are proposed for the time
+  after v1.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
 | ID | Question |
 |---|---|
-| O-1 | The standard library API beyond the eight tasks that are written (D-39, D-46, D-51). The other two tasks add the rest. |
+| O-1 | The standard library API beyond the nine tasks that run (D-39, D-46, D-51, D-56). Task 10 is the one that is left. |
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
 | O-10 | Where `self` functions may be declared (only for the project's own types?) and how dot calls resolve across modules. |
@@ -772,8 +819,11 @@ The questions below are still open.
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. |
 | O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
-| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. |
-| O-61 | The type of a JSON value, which `json.parse` returns: a built-in enum that `match` takes apart, a record of the program that `json.decode` fills, or a value that only operations look into. |
+| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). |
+| O-62 | Which texts `json.parse` accepts: JSON alone, or also what other notations add. What an object with the same key twice gives. |
+| O-63 | How `json.parse` fails: the kind and the message of the `Err`. How deep a text may nest. |
+| O-64 | The edges of the five operations of a `Json`: whether any of them converts, and what `as_int()` gives for `80.0`, for `8e3`, and for an integer that does not fit. |
+| O-65 | Whether v1 has modules. No reference solution needs `import`. Either task 10 is one file and modules come after v1, or task 10 provides a module that its solution imports. |
 
 ### Settled Questions
 
@@ -805,11 +855,12 @@ The questions below are still open.
 | O-58 | D-53 |
 | O-59 | D-54 |
 | O-60 | D-55 |
+| O-61 | D-56 |
 
 Three questions are settled in part, and stay in the table above for what
 remains:
 
 - O-1 is settled for the slice by D-39, for tasks 04, 06, and 08 by D-46,
-  and for tasks 07 and 09 by D-51.
+  for tasks 07 and 09 by D-51, and for task 03 by D-56.
 - O-26 is settled in its main part by D-27.
 - O-39 is settled by D-52, except for a pattern with fields.

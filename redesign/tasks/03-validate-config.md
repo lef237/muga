@@ -1,8 +1,7 @@
 # Task 03: Validate A Configuration File
 
-Status: the statement, the fixtures, and the expected outputs are written.
-The reference solution waits for the type of a JSON value (O-61). Two
-sketches of it are compared in
+The reference solution follows D-56. Two sketches of it were compared
+before that decision:
 [03-validate-config/comparison.md](./03-validate-config/comparison.md).
 
 ## Statement
@@ -116,6 +115,9 @@ key twice.
   with `80.5` and `null` among them. `edges.json` has a port of `0`, a port
   of `8e3`, a role that differs only in case, and a name with escapes in
   its string.
+- Two runs rest on proposed defaults that are not settled. Run 5 needs
+  `as_int` to give `None` for `8e3` (O-64). Run 8 needs `json.parse` to
+  fail on a text that ends too early, which every option of O-62 does.
 
 ## Minimum Grants
 
@@ -123,6 +125,13 @@ key twice.
 
 ## Exercises
 
-This list is filled in when the reference solution is written. Both sketches
-use `match` on an `Option` inside an arm, a list that is passed to a
-function and returned with more elements, `for` over a map, and a range.
+- Language: `match` on an `Option` inside an arm of another `match`, an
+  `if` expression as the body of an arm, a list that is passed to a
+  function and returned with more elements, `for` over a map, a range, `!`
+  and `||`, and a `return` before the end of `main`.
+- Standard library: `json.parse`, `Json.as_object`, `Json.as_list`,
+  `Json.as_string`, `Json.as_int`, `Json.as_bool`, `ReadFiles.read`,
+  `Map.get`, `List.push`, `List.len`, `Option.or_err`, `Result.context`,
+  `Stdout.println`, and `error`.
+- Reference solution:
+  [03-validate-config/solution.muga](./03-validate-config/solution.muga).
