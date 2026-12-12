@@ -21,3 +21,19 @@ fn main(commands: Command, out: Stdout): Result[Unit] {
   }
   Ok(unit)
 }
+
+test "authors are ranked by their commits, and then by name" {
+  let commands = fake.command({"git log --format=%an": "Bob\nAda\nCy\nAda\nBob\n"})
+  let out = fake.stdout()
+  main(commands, out)?
+  assert_eq(fake.printed(out), "2 Ada\n2 Bob\n1 Cy\n")
+}
+
+test "a failure of git is passed on with its context" {
+  let out = fake.stdout()
+  match main(fake.command({}), out) {
+    Ok(_) => assert(false),
+    Err(e) => assert(e.message().contains("cannot read the git log")),
+  }
+  assert_eq(fake.printed(out), "")
+}

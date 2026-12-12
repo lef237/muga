@@ -57,3 +57,24 @@ fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
   out_files.write(argv[1], json.encode(rows))?
   Ok(unit)
 }
+
+test "a quoted field keeps its comma and its quotes" {
+  let fields = split_row("1,\"Lovelace, Ada\",\"say \"\"hi\"\"\"")
+  assert_eq(fields.len(), 3)
+  assert_eq(fields[1], "Lovelace, Ada")
+  assert_eq(fields[2], "say \"hi\"")
+}
+
+test "each row becomes an object with the names of the header" {
+  let files = fake.read_files({"in/people.csv": "name,city\nAda,London\n"})
+  main(files, fake.write_files(files), fake.args(["in/people.csv", "out/people.json"]))?
+  assert_eq(files.read("out/people.json")?, "[{\"name\":\"Ada\",\"city\":\"London\"}]")
+}
+
+test "a row with a missing field names its line" {
+  let files = fake.read_files({"people.csv": "name,city\nAda\n"})
+  match main(files, fake.write_files(files), fake.args(["people.csv", "people.json"])) {
+    Ok(_) => assert(false),
+    Err(e) => assert_eq(e.message(), "line 2: expected 2 fields, found 1"),
+  }
+}
