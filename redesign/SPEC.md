@@ -13,7 +13,9 @@ assertions, and the command. Updated on the same day with D-67: `muga fmt`
 comes after v1. Updated on the same day with D-68: what `muga` itself
 prints of a character that steers a terminal. Updated on the same day with
 D-69: the rest of the evaluation protocol, which is no part of the
-language.
+language. Updated on 2026-12-13 with D-70 and D-71, which change nothing
+in the language: after the first run of the evaluation the guide gets
+nine additions, the suite runs again, and v1 gets no further operation.
 
 How to read this draft:
 
@@ -361,7 +363,8 @@ The details of `match` (D-52, D-54, D-55):
   D-45).
 - A value of an enum is not compared with `==` (D-41), not interpolated
   (D-36), and not encoded by `json.encode`. A `match` tells its variants
-  apart.
+  apart. The first run of the evaluation did not change the rule about
+  `==` (D-71).
 - A variant cannot take the name of a built-in type or variant, of an enum,
   or of a record of the same file.
 
@@ -1006,8 +1009,9 @@ D-56, and their details by D-58 to D-60.
 
 `map`, `filter`, `join`, `to_float`, and `json.decode` are not part of the
 library: no task uses them. An operation joins the list by a new decision,
-when the evaluation shows that agents fail without it (D-62). What else
-the library gets after v1 is O-1.
+when the evaluation shows that agents fail without it (D-62). In the
+first run no agent failed without one, so v1 gets no further operation
+(D-71). What else the library gets after v1 is O-1.
 
 ### 14.1 Capabilities
 
@@ -1127,7 +1131,8 @@ The questions below are still open.
 - What `muga` prints needs none of them. The question about a character
   that steers a terminal is settled (D-68).
 - The evaluation needs none of them. What D-27 left of its protocol is
-  settled (D-69).
+  settled (D-69). After its first run the guide got nine additions, and
+  the suite runs again on that guide (D-70).
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -1236,7 +1241,8 @@ Two questions are settled in part, and stay in the table above for what
 remains:
 
 - O-1 is settled for v1 by D-62: the library is the list in section 14.
-  What it gets after v1 stays open. Before that, it was settled for the
+  D-71 keeps it so after the first run of the evaluation. What it gets
+  after v1 stays open. Before that, it was settled for the
   slice by D-39, for tasks 04, 06, and 08 by D-46, for tasks 07 and 09 by
   D-51, and for task 03 by D-56.
 - O-39 is settled by D-52, except for a pattern with fields.

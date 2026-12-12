@@ -10,25 +10,23 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer reads the record of the evaluation,
-  [evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md),
-  and decides on its proposal. Thirty of thirty trials passed, so ten of
-  ten tasks are solved, and D-27 asks for nine. Nothing was fixed after
-  the run. The proposal asks for these decisions:
-  - which of its nine changes to the guide are made. None is needed to
-    meet D-27. The first two answer the two trials that passed only
-    after a fix whose cause was the guide.
-  - whether a changed guide needs a new run before the release. The
-    proposed default is that it does not.
-  - two questions about the language, each with the default "no change
-    in v1": one more operation (O-1), and `==` on a value of an enum.
-- [ ] **NEXT:** The release, when the definition of done in VISION.md is
-  met. Two questions have a deadline in step 8, and both are the
-  maintainer's (D-62):
-  - O-27, a capability in a record field, before the release. None of the
-    thirty programs of the evaluation puts one into a record field.
-  - O-19, the version number, at the release.
+- [ ] **NOW:** Make the nine additions to the guide, and run the suite
+  again on the changed guide (D-70): thirty trials, three for each task,
+  with the model, the prompt, and the procedure of the first run. The
+  guide is committed before the first trial. The second run gets a record
+  of its own, which compares the two runs. When it is worse than the
+  first in what counts, it is recorded as it is, and nothing is fixed.
+- [ ] **NEXT:** The maintainer decides O-27, a capability in a record
+  field, before the release (D-62). None of the thirty programs of the
+  first run puts one into a record field. Then comes the release, when
+  the definition of done in VISION.md is met, with O-19, the version
+  number.
 - Last updated: 2026-12-13.
+  - The maintainer decided on the proposal of the first run. The guide
+    gets its nine additions, and the whole suite runs again on the
+    changed guide, which is not the default that the record proposed
+    (D-70). The language of v1 does not change: no operation is added,
+    and a value of an enum is not compared with `==` (D-71).
   - The evaluation of step 8 ran on 2026-12-12, with Claude Sonnet 5.5
     (D-69). All thirty trials passed, twenty-seven with the first
     version, and no trial was void. One compile error appeared in the
@@ -758,11 +756,13 @@ Follow D-27.
   Changing the language needs a new decision entry. Watch what D-62 left
   out: an operation that agents reach for (O-1), a value that is not
   needed (O-7), and a constant at the top level (O-18).
-  - No agent failed. No program called an operation that v1 lacks, had
-    a value that it did not need, or wrote a top-level constant. The
-    record proposes nine changes to the guide, and none to the
-    diagnostics or to the language. The maintainer decides which are
-    made.
+  - No agent failed in the first run. No program called an operation
+    that v1 lacks, had a value that it did not need, or wrote a top-level
+    constant. The record proposes nine additions to the guide, and none
+    to the diagnostics or to the language. The maintainer accepted the
+    nine, and decided that the language does not change (D-70, D-71).
+- [ ] Make the nine additions to the guide, and run the suite again on
+  the changed guide (D-70). Record the second run next to the first.
 - [ ] Before the release, the maintainer decides whether a record field may
   hold a capability (O-27). Count the programs of the evaluation that put
   one in a record. Forbidding it after a release breaks programs.

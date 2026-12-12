@@ -15,7 +15,10 @@ accepted the five defaults that it follows (D-63 to D-66), and decided that
 the default for what `muga` prints of a character that steers a terminal
 (D-68), which `muga check` and `muga run` follow. On the same day, before
 the first trial of the evaluation, the maintainer accepted the default for
-the rest of the evaluation protocol and chose the model (D-69). The rows
+the rest of the evaluation protocol and chose the model (D-69). On
+2026-12-13, after the first run of the evaluation, the maintainer decided
+that the guide gets nine additions and that the suite runs again on it
+(D-70), and that the language of v1 does not change (D-71). The rows
 under [Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
@@ -210,7 +213,7 @@ still proposals: each is reviewed when its time comes.
 
 | ID | Proposed default | When |
 |---|---|---|
-| O-1 | What D-39, D-46, D-51, and D-56 left: an operation is added only when the reference solution of a task uses it. The ten tasks are written, and task 10 added none. An operation is added after that by a new decision, when the evaluation shows that agents fail without it. | after v1 |
+| O-1 | What D-39, D-46, D-51, and D-56 left: an operation is added only when the reference solution of a task uses it. The ten tasks are written, and task 10 added none. An operation is added after that by a new decision, when the evaluation shows that agents fail without it. In the first run no agent failed without one, and v1 gets none (D-71). | after v1 |
 | O-5 | `fn(Int): Bool`. | after v1 |
 | O-7 | `let _ = expr`. | after v1 |
 | O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. The part about calls across modules waits for modules, after v1 (D-61). The first part waits for `self` functions that a program declares. | after v1 |
