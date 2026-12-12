@@ -104,6 +104,30 @@ pub fn task(relative: &str) -> PathBuf {
         .join(relative)
 }
 
+/// The program that the checks of a task run.
+///
+/// It is the reference solution of the task. When `MUGA_SOLUTIONS` names a
+/// directory, it is the file `<task>.muga` in that directory instead: that
+/// grades the programs of an evaluation with the same checks
+/// (`redesign/evaluations/README.md`).
+pub fn solution(task_name: &str) -> PathBuf {
+    match std::env::var_os("MUGA_SOLUTIONS") {
+        Some(dir) => {
+            let path = Path::new(&dir).join(format!("{task_name}.muga"));
+            // The checks run in other directories, so the path must not
+            // depend on the working directory.
+            fs::canonicalize(&path).expect("the solution to grade exists")
+        }
+        None => task(task_name).join("solution.muga"),
+    }
+}
+
+/// Whether the checks run programs of an evaluation, and not the reference
+/// solutions.
+pub fn grades_an_evaluation() -> bool {
+    std::env::var_os("MUGA_SOLUTIONS").is_some()
+}
+
 /// The text of a file of the task suite.
 pub fn task_text(relative: &str) -> String {
     fs::read_to_string(task(relative)).expect("the file of the task suite exists")

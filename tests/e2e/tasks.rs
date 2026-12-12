@@ -1,5 +1,8 @@
 //! The reference solutions of the slice tasks, run against the fixtures of
 //! each task with its minimum grants (`redesign/tasks/`).
+//!
+//! With `MUGA_SOLUTIONS` set, the same checks grade the programs that an
+//! agent wrote in an evaluation (`support::solution`).
 
 use crate::json;
 use crate::support::{self, Scratch};
@@ -9,7 +12,8 @@ fn task_01_counts_lines_and_words() {
     // The fixtures are only read, so the task directory itself is the
     // working directory.
     let dir = support::task("01-count-lines-words");
-    let grants = ["run", "solution.muga", "--read", "input/"];
+    let solution = support::solution("01-count-lines-words");
+    let grants = ["run", support::arg(&solution), "--read", "input/"];
 
     let run = support::run(support::muga(&dir, &grants).args(["--", "input"]));
     assert_eq!(run.err, "");
@@ -28,7 +32,7 @@ fn task_01_counts_lines_and_words() {
 
 #[test]
 fn task_02_converts_csv_to_json() {
-    let solution = support::task("02-csv-to-json/solution.muga");
+    let solution = support::solution("02-csv-to-json");
     let scratch = Scratch::new();
     for file in ["people.csv", "bad.csv"] {
         let from = support::task("02-csv-to-json/input").join(file);
@@ -82,7 +86,7 @@ fn without_git_configuration(command: &mut std::process::Command) -> &mut std::p
 fn task_05_summarizes_the_git_log_by_author() {
     use std::process::Command;
 
-    let solution = support::task("05-git-log-authors/solution.muga");
+    let solution = support::solution("05-git-log-authors");
     let scratch = Scratch::new();
     let setup = support::task("05-git-log-authors/setup.sh");
     let repository = scratch.path("repository");
@@ -113,11 +117,16 @@ fn task_05_summarizes_the_git_log_by_author() {
     );
     assert_eq!(run.status, Some(1));
     assert_eq!(run.out, "");
-    assert!(
-        run.err.starts_with("error: cannot read the git log\n"),
-        "{}",
-        run.err
-    );
+    assert!(!run.err.is_empty());
+    // The task only asks for a message. The reference solution says what
+    // it could not do, before what `git` reported.
+    if !support::grades_an_evaluation() {
+        assert!(
+            run.err.starts_with("error: cannot read the git log\n"),
+            "{}",
+            run.err
+        );
+    }
 }
 
 #[test]
