@@ -141,6 +141,13 @@ impl<'t> Parser<'t, '_> {
         )
     }
 
+    /// A top-level constant comes after v1 (D-62).
+    fn constant(&self, span: Span) -> Diagnostic {
+        self.not_yet(span, "top-level constants").with_fix(
+            "write a function that gives the value, as in `fn limit(): Int { 80 }`, and call it as `limit()`",
+        )
+    }
+
     fn arrow_function(&self, span: Span) -> Diagnostic {
         Diagnostic::new(
             Code::ArrowFunction,
@@ -254,7 +261,7 @@ impl<'t> Parser<'t, '_> {
             TokenKind::Fn => self.function().map(Item::Fn),
             TokenKind::Record => self.record().map(Item::Record),
             TokenKind::Enum => self.enumeration().map(Item::Enum),
-            TokenKind::Let => Err(self.not_yet(token.span, "top-level constants")),
+            TokenKind::Let => Err(self.constant(token.span)),
             TokenKind::Lower(word) => Err(self.top_level_word(word, token.span)),
             _ => Err(self.unexpected("`fn`, `record`, or `enum` at the top level")),
         }
@@ -278,7 +285,7 @@ impl<'t> Parser<'t, '_> {
                 "a program of this version is one file: write the functions that it needs in this file",
             ),
             ("test", TokenKind::Str(_)) => self.not_yet(span, "`test` blocks"),
-            ("const", _) => self.not_yet(span, "top-level constants"),
+            ("const", _) => self.constant(span),
             ("def" | "func" | "function" | "fun", _) => {
                 Diagnostic::new(Code::Syntax, span, "a function is declared with `fn`")
                     .with_fix("write `fn name(param: Type): ReturnType { ... }`")
@@ -313,7 +320,11 @@ impl<'t> Parser<'t, '_> {
     fn param(&mut self) -> Parse<Param> {
         let token = self.peek();
         if token.kind == TokenKind::Lower("self".to_string()) {
-            return Err(self.not_yet(token.span, "`self` functions"));
+            // A `self` function that a program declares comes after v1
+            // (D-62).
+            return Err(self.not_yet(token.span, "`self` functions").with_fix(
+                "write an ordinary function, as in `fn is_adult(user: User): Bool`, and call it as `is_adult(user)`",
+            ));
         }
         let name = self.value_name("a parameter name")?;
         if !self.eat(&TokenKind::Colon) {
@@ -2291,6 +2302,50 @@ fn f(a: Int) -> Int {
             let codes: Vec<Code> = diagnostics.iter().map(|d| d.code).collect();
             assert_eq!(codes, vec![code], "{text}");
         }
+    }
+
+    /// A top-level constant and a `self` function come after v1 (D-62). The
+    /// diagnostic for each shows the form that v1 has.
+    #[test]
+    fn a_constant_and_a_self_function_show_the_form_of_v1() {
+        for (text, what, fix) in [
+            (
+                "let limit = 80\n",
+                "top-level constants",
+                "as in `fn limit(): Int { 80 }`, and call it as `limit()`",
+            ),
+            (
+                "const LIMIT = 80\n",
+                "top-level constants",
+                "as in `fn limit(): Int { 80 }`, and call it as `limit()`",
+            ),
+            (
+                "fn is_adult(self: User): Bool {\n  self.age > 17\n}\n",
+                "`self` functions",
+                "as in `fn is_adult(user: User): Bool`, and call it as `is_adult(user)`",
+            ),
+        ] {
+            let (module, diagnostics) = parse_text(text);
+            assert!(module.is_none(), "{text}");
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::NotSupportedYet, "{text}");
+            assert_eq!(
+                diagnostic.message,
+                format!("this version of muga does not support {what} yet"),
+                "{text}"
+            );
+            let found = diagnostic.fix.as_deref().unwrap_or("");
+            assert!(found.contains(fix), "{text}: {found}");
+        }
+
+        // The forms that the fixes show are programs of v1.
+        let (module, diagnostics) = parse_text(
+            "record User { age: Int }\n\nfn limit(): Int { 80 }\n\nfn is_adult(user: User): Bool {\n  user.age > limit()\n}\n",
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        assert!(module.is_some());
     }
 
     /// A program of v1 is one file (D-61), and the diagnostic for an
