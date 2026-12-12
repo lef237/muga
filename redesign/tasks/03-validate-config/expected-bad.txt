@@ -1,0 +1,13 @@
+name: must not be empty
+port: must be from 1 to 65535
+debug: expected true or false
+database.port: missing
+database.prot: unknown key
+users[0].role: must be admin, editor, or viewer
+users[1].name: missing
+users[1].email: unknown key
+users[2]: expected an object
+users[3].name: must not be empty
+users[3].role: expected a string
+verbose: unknown key
+mode: unknown key

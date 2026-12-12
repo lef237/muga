@@ -1,0 +1,10 @@
+{
+  "name": "shop",
+  "port": 8080,
+  "debug": true,
+  "database": {"host": "db.internal", "port": 5432},
+  "users": [
+    {"name": "ana", "role": "admin"},
+    {"name": "bo", "role": "viewer"}
+  ]
+}

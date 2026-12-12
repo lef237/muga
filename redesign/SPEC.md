@@ -746,8 +746,11 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- No task that is written needs them. Each is settled when the task that
-  needs it is sketched, or when `muga test` or `muga fmt` is built.
+- Task 03 needs O-61. Its statement is written, and its reference solution
+  waits for the answer. Two sketches are compared in
+  [tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
+- No task that is written needs the others. Each is settled when the task
+  that needs it is sketched, or when `muga test` or `muga fmt` is built.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
@@ -770,6 +773,7 @@ The questions below are still open.
 | O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. |
+| O-61 | The type of a JSON value, which `json.parse` returns: a built-in enum that `match` takes apart, a record of the program that `json.decode` fills, or a value that only operations look into. |
 
 ### Settled Questions
 

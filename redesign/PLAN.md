@@ -10,14 +10,18 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 6, the third batch: tasks 03 and 10. It starts with the
-  reference solution of task 03, sketched in two forms of a JSON value and
-  compared, as documents only. The maintainer chooses the form from that
-  comparison, and the implementation starts after it. See
-  [Before The Third Batch](#before-the-third-batch).
-- [ ] **NEXT:** Step 6, the last item: mark the open questions that no task
-  needs as "after v1". Then step 7, `muga test` and `muga fmt`.
+- [ ] **NOW:** The maintainer chooses the type of a JSON value (O-61). The
+  two sketches of task 03 and their comparison are in
+  [tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
+  It recommends form C. Nothing is implemented until the choice is made.
+- [ ] **NEXT:** Step 6, the third batch: the reference solution of task 03
+  in the chosen form, task 10, and what they need in the implementation.
+  Then the last item of step 6, and step 7.
 - Last updated: 2026-12-12.
+  - The third batch has its first step. Task 03 has a statement, fixtures,
+    and expected outputs. Its reference solution is sketched in the forms A
+    and C. For task 03 the two cost the same: 127 lines each. They differ
+    in what they add to Muga, and in task 10.
   - The maintainer accepted the six defaults that the second batch
     followed, each as it was proposed. They are recorded as D-51 to D-55 and
     folded into SPEC.md. The implementation needed no change.
@@ -72,8 +76,9 @@ Update this section at the end of every working session.
     followed the proposed default of each. The maintainer accepted all eight
     as proposed. They are recorded as D-41 to D-44 and folded into SPEC.md.
     The implementation needed no change.
-  - 17 questions are open. Each waits until the task that needs it is
-    sketched (step 6), or until `muga test` or `muga fmt` is built (step 7).
+  - 18 questions are open. Task 03 waits for O-61. Each of the others waits
+    until the task that needs it is sketched (step 6), or until `muga test`
+    or `muga fmt` is built (step 7).
 
 ## Step 1: The Slice Tasks (done)
 
@@ -238,7 +243,8 @@ can change without a decision entry.
 
 ## Step 6: The Other Seven Tasks
 
-Candidate tasks (adjust freely). Tasks 1, 2, and 4 to 9 are written.
+Candidate tasks (adjust freely). Tasks 1, 2, and 4 to 9 are written. Task 3
+has its statement.
 
 1. Count lines and words in every file under a directory (`--read`).
 2. Convert a CSV file to JSON (`--read`, `--write`).
@@ -393,6 +399,20 @@ The maintainer decided on 2026-12-12 how the batch starts: the reference
 solution of task 03 is sketched in the forms A and C below, and the two are
 compared. That step writes documents only. The maintainer chooses from the
 comparison.
+
+The sketches and the comparison are written:
+[tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
+The question has the number O-61. What the sketches showed:
+
+- For task 03 the two forms cost the same. The files differ in the eight
+  places where a value is taken apart.
+- The built-in `Json` of form A needs no data in the variants of the
+  program's own enums, and no type of the program that contains itself.
+  It does need answers to three questions that no task asks.
+- Form C needs six operations and nothing in the language.
+- Task 10 is where they differ. A program that picks fields is 16 lines in
+  C and 36 in A.
+- Neither sketch needs `import` or a `self` function.
 
 - **The type of a JSON value.** It decides the largest part of the batch.
   - A. `json.parse(text): Result[Json]`, with a built-in enum `Json` whose

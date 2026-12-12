@@ -3,7 +3,9 @@
 Status: eight of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form
 the slice that the implementation ran first (D-28). Tasks 04, 06, and 08 are
 the first batch of the other seven, and tasks 07 and 09 the second
-([../PLAN.md](../PLAN.md), step 6).
+([../PLAN.md](../PLAN.md), step 6). Task 03 has its statement, its fixtures,
+and its expected outputs. Its reference solution waits for the type of a
+JSON value (O-61).
 
 The task suite is the definition of done for v1 (D-24). The evaluation
 protocol is in D-27.
@@ -34,6 +36,10 @@ NN-short-name/
   afterwards, each as it was proposed (D-51 to D-55).
 - `tests/e2e/tasks.rs` runs every case of the eight task files with the
   minimum grants. Task 08 has one more run with wider grants (D-49).
+- The expected outputs of task 03 come from a Python script that was
+  written from the statement. Its directory holds two sketches of the
+  reference solution, `sketch-a.muga` and `sketch-c.muga`, and no
+  `solution.muga` yet. No test runs the task.
 - The expected outputs were checked against independent programs: on
   2026-12-11 a Python script for tasks 01 and 02, and `git` itself for task
   05; on 2026-12-12 a Python script for tasks 04, 06, and 08, and another
@@ -49,7 +55,7 @@ The numbers follow the candidate list in [../PLAN.md](../PLAN.md).
 |---|---|---|
 | [01 Count lines and words](./01-count-lines-words.md) | `--read` | written, runs |
 | [02 Convert CSV to JSON](./02-csv-to-json.md) | `--read`, `--write` | written, runs |
-| 03 Validate a JSON configuration file | `--read` | not written |
+| [03 Validate a configuration file](./03-validate-config.md) | `--read` | statement written; two sketches of the solution are [compared](./03-validate-config/comparison.md) |
 | [04 List the N largest files](./04-largest-files.md) | `--read` | written, runs |
 | [05 Summarize the git log by author](./05-git-log-authors.md) | `--exec` | written, runs |
 | [06 Rename files that match a pattern](./06-rename-files.md) | `--read`, `--write` | written, runs |

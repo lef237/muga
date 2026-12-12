@@ -90,12 +90,13 @@ another name. No enum that a program declares has a variant with fields yet
 
 ## Still Proposed
 
-No task that is written needs these. Each row is reviewed when the work that
-needs it is sketched (PLAN.md step 6 and step 7), so that the answer rests
-on a real program.
+Each row is reviewed when the work that needs it is sketched (PLAN.md step 6
+and step 7), so that the answer rests on a real program.
 
 The **When** column says what that work is:
 
+- **now**: task 03 needs it, and its reference solution waits for the
+  answer. Nothing is implemented.
 - **later**: a later task, `muga test`, or `muga fmt`.
 - **after v1**: not part of v1.
 
@@ -118,3 +119,4 @@ The **When** column says what that work is:
 | O-37 | No. Test fakes get another spelling (O-20). | later |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | later |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. | later |
+| O-61 | A value that only operations look into: `json.parse(text): Result[Json]`, and `as_object`, `as_list`, `as_string`, `as_int`, and `as_bool`, each of which gives an `Option`. The options, two sketches of task 03, and the reasons are in [tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md). | now |
