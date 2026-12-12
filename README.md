@@ -71,7 +71,8 @@ fails.
 
 - [redesign/](./redesign/README.md): the vision, the decisions, the
   specification draft, the plan, and the task suite that defines when version
-  1 is done.
+  1 is done. [redesign/GUIDE.md](./redesign/GUIDE.md) is the short guide
+  that an agent writes Muga from.
 - `src/` and `tests/`: the new implementation. `tests/e2e/` runs the
   reference solutions of the task suite, and programs that try to go beyond
   their grants.

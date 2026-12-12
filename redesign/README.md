@@ -28,6 +28,10 @@ Read these documents in order:
 6. [tasks/README.md](./tasks/README.md): the v1 task suite, the standard
    library operations it uses, and what writing the reference solutions
    showed.
+7. [GUIDE.md](./GUIDE.md): what an agent gets to write Muga. It covers what
+   the implementation runs today.
+8. [evaluations/README.md](./evaluations/README.md): how an agent is tried
+   on the tasks with the guide alone, and what each run showed.
 
 ## Rules For Continuing The Work
 
