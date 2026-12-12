@@ -1,0 +1,71 @@
+// Renames files under a directory whose names contain a pattern.
+// Run: muga run solution.muga --read photos/ --write photos/ -- photos IMG_ trip_ --dry-run
+
+record Plan { old_path: String, new_path: String }
+
+fn new_path_of(path: String, from: String, to: String): String {
+  let pieces = path.split("/")
+  let mut result = ""
+  for i in 0..pieces.len() {
+    if i == pieces.len() - 1 {
+      result = "${result}${pieces[i].replace(from, to)}"
+    } else {
+      result = "${result}${pieces[i]}/"
+    }
+  }
+  result
+}
+
+fn name_of(path: String): String {
+  let pieces = path.split("/")
+  pieces[pieces.len() - 1]
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
+  let all = args.list()
+  if all.len() != 3 && all.len() != 4 {
+    return Err(error("usage: solution <dir> <from> <to> [--dry-run]"))
+  }
+  let dir = all[0]
+  let from = all[1]
+  let to = all[2]
+  let dry = all.len() == 4
+  if dry && all[3] != "--dry-run" {
+    return Err(error("the fourth argument must be --dry-run"))
+  }
+  if from == "" || to == "" {
+    return Err(error("<from> and <to> must not be empty"))
+  }
+  if to.contains("/") {
+    return Err(error("<to> must not contain /"))
+  }
+  let paths = files.walk(dir)?
+  let mut existing = {}
+  for path in paths {
+    existing = existing.set(path, 1)
+  }
+  let mut plans = []
+  let mut seen = {}
+  for path in paths {
+    if name_of(path).contains(from) {
+      let target = new_path_of(path, from, to)
+      if target != path {
+        if existing.get(target).or(0) == 1 {
+          return Err(error("${target} exists already"))
+        }
+        if seen.get(target).or(0) == 1 {
+          return Err(error("two files would get the path ${target}"))
+        }
+        seen = seen.set(target, 1)
+        plans = plans.push(Plan { old_path: path, new_path: target })
+      }
+    }
+  }
+  for plan in plans {
+    if !dry {
+      out_files.rename(plan.old_path, plan.new_path)?
+    }
+    out.println("${plan.old_path} -> ${plan.new_path}")
+  }
+  Ok(unit)
+}

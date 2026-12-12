@@ -1,0 +1,33 @@
+// Lists the largest files under a directory.
+// Run: muga run solution.muga --read input/ -- input 3
+
+record Entry { path: String, size: Int }
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let given = args.list()
+  if given.len() != 2 {
+    return Err(error("usage: solution <directory> <count>"))
+  }
+  let dir = given[0]
+  let count = given[1].to_int().or_err("the count is not a whole number: ${given[1]}")?
+  if count < 1 {
+    return Err(error("the count must be 1 or more"))
+  }
+  let mut entries = []
+  for path in files.walk(dir)? {
+    entries = entries.push(Entry { path: path, size: files.size(path)? })
+  }
+  let sorted = entries.sort_by(fn(a, b) {
+    a.size > b.size || (a.size == b.size && a.path < b.path)
+  })
+  let mut lines = []
+  for i in 0..sorted.len() {
+    if i < count {
+      lines = lines.push("${sorted[i].size} ${sorted[i].path}")
+    }
+  }
+  for line in lines {
+    out.println(line)
+  }
+  Ok(unit)
+}

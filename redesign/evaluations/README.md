@@ -19,6 +19,7 @@ The protocol is D-27, with the rest of it in D-69:
 | Run | Tasks | Trials | Result |
 |---|---|---|---|
 | [2026-12-12, the slice](./2026-12-12-slice.md) | 01, 02, 05 | one for each task | 3 of 3 passed with the first version |
+| [2026-12-12, the suite](./2026-12-12-suite.md) | 01 to 10 | three for each task | 30 of 30 passed, 27 with the first version. 10 of 10 tasks are solved, and D-27 asks for 9. |
 
 ## How A Trial Runs
 

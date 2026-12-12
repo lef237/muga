@@ -1,0 +1,63 @@
+// Converts a CSV file to a JSON file.
+// Run: muga run solution.muga --read input/ --write output/ -- input/people.csv output/people.json
+
+fn parse_line(line: String): List[String] {
+  let chars = line.chars()
+  let n = chars.len()
+  let mut fields = []
+  let mut cur = ""
+  let mut in_quotes = false
+  let mut i = 0
+  while i < n {
+    let c = chars[i]
+    if in_quotes {
+      if c == "\"" {
+        if i + 1 < n && chars[i + 1] == "\"" {
+          cur = "${cur}\""
+          i = i + 1
+        } else {
+          in_quotes = false
+        }
+      } else {
+        cur = "${cur}${c}"
+      }
+    } else {
+      if c == "\"" {
+        in_quotes = true
+      } else if c == "," {
+        fields = fields.push(cur)
+        cur = ""
+      } else {
+        cur = "${cur}${c}"
+      }
+    }
+    i = i + 1
+  }
+  fields.push(cur)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let paths = args.list()
+  if paths.len() != 2 {
+    return Err(error("usage: solution <input.csv> <output.json>"))
+  }
+  let lines = files.read(paths[0])?.lines()
+  if lines.len() == 0 {
+    return Err(error("${paths[0]}: the file has no header"))
+  }
+  let header = parse_line(lines[0])
+  let mut rows = []
+  for i in 1..lines.len() {
+    let fields = parse_line(lines[i])
+    if fields.len() != header.len() {
+      return Err(error("line ${i + 1}: expected ${header.len()} fields but found ${fields.len()}"))
+    }
+    let mut obj = {}
+    for j in 0..header.len() {
+      obj = obj.set(header[j], fields[j])
+    }
+    rows = rows.push(obj)
+  }
+  out_files.write(paths[1], json.encode(rows))?
+  Ok(unit)
+}

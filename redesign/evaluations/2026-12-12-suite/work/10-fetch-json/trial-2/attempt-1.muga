@@ -1,0 +1,71 @@
+// Fetches a list of issues with curl and prints one line for each.
+// Run: muga run solution.muga --exec curl -- <address>
+
+fn get_field(fields: Map[String, Json], key: String, at: String): Result[Json] {
+  fields.get(key).or_err("${at}.${key} is missing")
+}
+
+fn text_of(fields: Map[String, Json], key: String, at: String): Result[String] {
+  let value = get_field(fields, key, at)?
+  value.as_string().or_err("${at}.${key} is not a string")
+}
+
+fn object_of(fields: Map[String, Json], key: String, at: String): Result[Map[String, Json]] {
+  let value = get_field(fields, key, at)?
+  value.as_object().or_err("${at}.${key} is not an object")
+}
+
+fn labels_text(fields: Map[String, Json], at: String): Result[String] {
+  let value = get_field(fields, "labels", at)?
+  let labels = value.as_list().or_err("${at}.labels is not a list")?
+  let mut text = ""
+  for i in 0..labels.len() {
+    let label = labels[i].as_string().or_err("${at}.labels[${i}] is not a string")?
+    if i == 0 {
+      text = label
+    } else {
+      text = "${text}, ${label}"
+    }
+  }
+  if labels.len() == 0 {
+    return Ok("")
+  }
+  Ok(" [${text}]")
+}
+
+fn main(commands: Command, args: Args, out: Stdout): Result[Unit] {
+  let address = args.list().get(0).or_err("usage: solution <address>")?
+  let text = commands
+    .run("curl", ["--silent", "--show-error", "--fail", "--", address])
+    .context("cannot fetch ${address}")?
+  let root = json.parse(text).context("${address} is not JSON")?
+  let fields = root.as_object().or_err("${address} does not hold an object")?
+  let found = get_field(fields, "issues", "root")?
+  let issues = found.as_list().or_err("root.issues is not a list")?
+  let mut lines = []
+  let mut open = 0
+  let mut closed = 0
+  for i in 0..issues.len() {
+    let at = "issues[${i}]"
+    let issue = issues[i].as_object().or_err("${at} is not an object")?
+    let number = get_field(issue, "number", at)?.as_int().or_err("${at}.number is not a whole number")?
+    let title = text_of(issue, "title", at)?
+    let state = text_of(issue, "state", at)?
+    let author = object_of(issue, "author", at)?
+    let login = text_of(author, "login", "${at}.author")?
+    let labels = labels_text(issue, at)?
+    if state == "open" {
+      open = open + 1
+    } else if state == "closed" {
+      closed = closed + 1
+    } else {
+      return Err(error("${at}.state is neither open nor closed"))
+    }
+    lines = lines.push("#${number} ${state} ${login}: ${title}${labels}")
+  }
+  for line in lines {
+    out.println(line)
+  }
+  out.println("${open} open, ${closed} closed")
+  Ok(unit)
+}

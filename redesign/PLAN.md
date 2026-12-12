@@ -10,21 +10,34 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Run the evaluation of step 8: thirty trials, three for
-  each of the ten tasks, with Claude Sonnet 5.5 (D-27, D-69). The
-  maintainer settled the rest of the protocol before the first trial
-  (D-69): a trial passes by the checks of its task, a task is solved by
-  two of its three trials, and v1 passes with nine of ten tasks. Nothing
-  of the guide, the tasks, or the tool changes during the run. How a trial
-  runs and how it is graded is in
-  [evaluations/README.md](./evaluations/README.md).
-- [ ] **NEXT:** The record of the run goes to the maintainer with a
-  proposal, before anything is fixed. Two more questions have a deadline
-  in step 8, and both are the maintainer's (D-62):
-  - O-27, a capability in a record field, before the release. The programs
-    of the evaluation show whether agents bundle capabilities.
+- [ ] **NOW:** The maintainer reads the record of the evaluation,
+  [evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md),
+  and decides on its proposal. Thirty of thirty trials passed, so ten of
+  ten tasks are solved, and D-27 asks for nine. Nothing was fixed after
+  the run. The proposal asks for these decisions:
+  - which of its nine changes to the guide are made. None is needed to
+    meet D-27. The first two answer the two trials that passed only
+    after a fix whose cause was the guide.
+  - whether a changed guide needs a new run before the release. The
+    proposed default is that it does not.
+  - two questions about the language, each with the default "no change
+    in v1": one more operation (O-1), and `==` on a value of an enum.
+- [ ] **NEXT:** The release, when the definition of done in VISION.md is
+  met. Two questions have a deadline in step 8, and both are the
+  maintainer's (D-62):
+  - O-27, a capability in a record field, before the release. None of the
+    thirty programs of the evaluation puts one into a record field.
   - O-19, the version number, at the release.
-- Last updated: 2026-12-12.
+- Last updated: 2026-12-13.
+  - The evaluation of step 8 ran on 2026-12-12, with Claude Sonnet 5.5
+    (D-69). All thirty trials passed, twenty-seven with the first
+    version, and no trial was void. One compile error appeared in the
+    whole run, so the run says little about the diagnostics. No program
+    called an operation that v1 lacks, none had a value that it did not
+    need, and none wrote a top-level constant. No program declared an
+    `enum`. The record holds what the agents found unclear and a
+    proposal, and nothing of the guide, the diagnostics, the tasks, or
+    the checks was changed.
   - Step 8 has started. The maintainer accepted the default of O-26 as it
     was proposed, and chose Claude Sonnet 5.5 as the model of the
     evaluation (D-69). No trial ran before that.
@@ -737,14 +750,22 @@ Follow D-27.
   evaluation protocol (O-26): the model, how three trials count, held-out
   tasks, and a test for promise 2. Decided on 2026-12-12, as DEFAULTS.md
   proposed, with Claude Sonnet 5.5 as the model (D-69).
-- [ ] Give the agent only GUIDE.md and run it on the task suite. Record the
-  results in `redesign/evaluations/`.
+- [x] Give the agent only GUIDE.md and run it on the task suite. Record the
+  results in `redesign/evaluations/`. Ran on 2026-12-12: thirty of thirty
+  trials passed, and ten of ten tasks are solved
+  ([evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md)).
 - [ ] Fix the guide, the diagnostics, or the language where the agent fails.
   Changing the language needs a new decision entry. Watch what D-62 left
   out: an operation that agents reach for (O-1), a value that is not
   needed (O-7), and a constant at the top level (O-18).
+  - No agent failed. No program called an operation that v1 lacks, had
+    a value that it did not need, or wrote a top-level constant. The
+    record proposes nine changes to the guide, and none to the
+    diagnostics or to the language. The maintainer decides which are
+    made.
 - [ ] Before the release, the maintainer decides whether a record field may
   hold a capability (O-27). Count the programs of the evaluation that put
   one in a record. Forbidding it after a release breaks programs.
+  - The count is zero of thirty.
 - [ ] Release when the definition of done in VISION.md is met. The version
   number is the maintainer's decision (O-19).

@@ -1,0 +1,60 @@
+// Prints the settings of a server from environment variables.
+
+fn int_setting(env: Env, name: String, default: Int, low: Int, high: Int): Result[Int] {
+  match env.get(name).context("cannot read ${name}")? {
+    None => Ok(default),
+    Some(text) => {
+      let n = text.to_int().or_err("${name} is not a whole number: `${text}`")?
+      if n < low || n > high {
+        return Err(error("${name} must be from ${low} to ${high}: `${text}`"))
+      }
+      Ok(n)
+    },
+  }
+}
+
+fn bool_setting(env: Env, name: String, default: Bool): Result[Bool] {
+  match env.get(name).context("cannot read ${name}")? {
+    None => Ok(default),
+    Some(text) => {
+      if text == "true" {
+        Ok(true)
+      } else if text == "false" {
+        Ok(false)
+      } else {
+        Err(error("${name} must be true or false: `${text}`"))
+      }
+    },
+  }
+}
+
+fn main(env: Env, out: Stdout): Result[Unit] {
+  let name = match env.get("APP_NAME").context("cannot read APP_NAME")? {
+    None => "app",
+    Some(text) => {
+      if text == "" {
+        return Err(error("APP_NAME must not be empty"))
+      }
+      text
+    },
+  }
+  let port = int_setting(env, "APP_PORT", 8080, 1, 65535)?
+  let mode = match env.get("APP_MODE").context("cannot read APP_MODE")? {
+    None => "dev",
+    Some(text) => {
+      if text == "dev" || text == "test" || text == "prod" {
+        text
+      } else {
+        return Err(error("APP_MODE must be dev, test, or prod: `${text}`"))
+      }
+    },
+  }
+  let workers = int_setting(env, "APP_WORKERS", if mode == "prod" { 4 } else { 1 }, 1, 64)?
+  let debug = bool_setting(env, "APP_DEBUG", mode == "dev")?
+  out.println("name: ${name}")
+  out.println("port: ${port}")
+  out.println("mode: ${mode}")
+  out.println("workers: ${workers}")
+  out.println("debug: ${debug}")
+  Ok(unit)
+}
