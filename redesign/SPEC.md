@@ -9,7 +9,9 @@ same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
 program of one file. Updated on the same day with D-62: what no task uses
 comes after v1. Updated on the same day with `muga test`, which is built,
 and with D-63 to D-66, which settle its fakes, its `test` blocks, its
-assertions, and the command.
+assertions, and the command. Section 12 also says what `muga` prints of a
+character that steers a terminal, which follows the proposed default of
+O-69.
 
 How to read this draft:
 
@@ -492,6 +494,9 @@ call stack:
   main at tool.muga:7:18
 ```
 
+A character that steers a terminal is shown as a mark in this report
+(section 12).
+
 ## 10. Capabilities
 
 ### 10.1 Capability Values
@@ -548,6 +553,10 @@ error: cannot load the settings
   caused by: cannot read `settings.json`: it does not exist
   kind: NotFound
 ```
+
+A message can have several lines. Each further line is moved in by two
+spaces, and a character that steers a terminal is shown as a mark
+(section 12).
 
 ### 10.3 Granting
 
@@ -893,6 +902,27 @@ error[E012]: `total` is reassigned, but it was declared with `let`
   fix: declare it as `let mut total = 0` on line 3
 ```
 
+What `muga` itself prints holds no character that steers a terminal. This
+follows the proposed default of O-69, which is not settled.
+
+- It covers everything that `muga check`, `muga run`, and `muga test` say
+  themselves: a diagnostic, the report of an `Err` from `main` (section
+  10.2), the report of a stop (section 9.2), the report of a missing grant,
+  the report of `muga test`, and an error of the command line.
+- A control character in it, such as the escape character, a carriage
+  return, or a backspace, is shown as the mark `�`. One mark stands for one
+  character.
+- The name of a file, a word of the command line, and the message and the
+  `fix:` line of a diagnostic are one line each: a line break in one of
+  them is shown as the mark. A tab in a line of the source is shown as a
+  space.
+- A message of an `Error` and the message of a stop keep their line
+  breaks and their tabs. Each further line of one is moved in by two
+  spaces, so that only the lines of `muga` start at the left edge.
+- What a program prints through `Stdout` and `Stderr` is not changed.
+  `muga run` passes it on byte for byte. So a program that holds one of
+  the two writes to the terminal of the one who runs it.
+
 The compiler recognizes habits from other languages and suggests the Muga
 form (D-08, D-17). The cases include:
 
@@ -1091,6 +1121,9 @@ The questions below are still open.
   task raised is settled.
 - `muga test` needs none of them. Its five questions are settled (D-63 to
   D-66).
+- The implementation follows the proposed default of one of them, O-69,
+  and section 12 cites it. It is not settled until the maintainer accepts
+  it.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -1101,6 +1134,8 @@ The questions below are still open.
   - **step 7**: decided when `muga fmt` is built.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
+  - **followed by default**: the implementation follows the proposed
+    default, which waits for the maintainer's answer.
 
 | ID | Question | When |
 |---|---|---|
@@ -1119,6 +1154,7 @@ The questions below are still open.
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
+| O-69 | What `muga check` and `muga run` do with a character that steers a terminal in what they print: a line of the source, a message of an `Error`, the name of a file. The report of `muga test` replaces such a character (D-66). | followed by default |
 
 ### After v1
 

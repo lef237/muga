@@ -7,4 +7,5 @@ mod permissions;
 mod run;
 mod support;
 mod tasks;
+mod terminal;
 mod testing;

@@ -113,15 +113,75 @@ impl Diagnostic {
         self
     }
 
-    /// The text shown to the author, ending with a line break.
+    /// The text shown to the author, ending with a line break. The message
+    /// and the fix can quote the source, so each is kept to its one line.
     pub fn render(&self, source: &Source) -> String {
-        let mut text = format!("error[{}]: {}\n", self.code, self.message);
+        let mut text = format!("error[{}]: {}\n", self.code, one_line(&self.message));
         text.push_str(&excerpt(source, self.span));
         if let Some(fix) = &self.fix {
-            text.push_str(&format!("  fix: {fix}\n"));
+            text.push_str(&format!("  fix: {}\n", one_line(fix)));
         }
         text
     }
+}
+
+// ----- text of a program in what `muga` prints -----
+//
+// What `muga` prints holds text that a program chose: a line of the source,
+// a message of an `Error`, the name of a file. A character that steers a
+// terminal in it could hide a line of a report, or draw another line over
+// it. So `muga check`, `muga run`, and `muga test` share the three functions
+// below. What a running program prints itself is its output, and it never
+// comes through them.
+
+/// What `muga` prints in place of a character that steers a terminal.
+const MARK: char = char::REPLACEMENT_CHARACTER;
+
+/// The character itself, or the mark for a control character.
+fn marked(ch: char) -> char {
+    if ch.is_control() { MARK } else { ch }
+}
+
+/// Everything that `muga` itself prints, as it goes out: a control
+/// character is replaced by the mark. The line breaks stay, because they
+/// are the line breaks of the report, and so does a tab, which only a
+/// message of an `Error` or of a stop still holds.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if matches!(ch, '\n' | '\t') {
+                ch
+            } else {
+                marked(ch)
+            }
+        })
+        .collect()
+}
+
+/// Text that stands in one line of a report: the name of a file, a word of
+/// the command line, the message of a diagnostic. Every control character
+/// is replaced by the mark, also a line break and a tab, so the text does
+/// not end the line that it stands in.
+pub fn one_line(text: &str) -> String {
+    text.chars().map(marked).collect()
+}
+
+/// A message that may have lines of its own: a message of an `Error`, a
+/// context, the message of a stop. Each further line is moved in by two
+/// spaces, so that only the lines of `muga` start at the left edge. An
+/// empty line stays empty.
+pub fn moved_in(message: &str) -> String {
+    let mut text = String::with_capacity(message.len());
+    for (index, line) in message.split('\n').enumerate() {
+        if index > 0 {
+            text.push('\n');
+            if !line.is_empty() {
+                text.push_str("  ");
+            }
+        }
+        text.push_str(line);
+    }
+    text
 }
 
 /// The most characters of a source line that an excerpt shows. A longer
@@ -138,7 +198,9 @@ const MAX_SHOWN: usize = 50;
 /// The location line, the source line, and the marker under the span.
 pub fn excerpt(source: &Source, span: Span) -> String {
     let (line, column) = source.position(span.start);
-    let line_text = source.line_text(line).replace('\t', " ");
+    // A tab becomes a space, and every other control character the mark:
+    // one character for each, so the marker stays under the span.
+    let line_text = one_line(&source.line_text(line).replace('\t', " "));
     let number = line.to_string();
     let gutter = " ".repeat(number.len());
 
@@ -230,6 +292,61 @@ error[E012]: `total` is reassigned, but it was declared with `let`
    |   ^^^^^
   fix: declare it with `let mut`
 "
+        );
+    }
+
+    #[test]
+    fn a_diagnostic_shows_a_mark_for_a_character_that_steers_a_terminal() {
+        // The line erases itself, goes back to its start, and steps back
+        // over a character. The span stands after all of that.
+        let source = Source::new(
+            "to\u{1b}[1Aol\n.muga".to_string(),
+            "fn main(): Unit {\n\tlet a = \"\u{1b}[2K\rb\u{8}\" + c\n}\n".to_string(),
+        );
+        let diagnostic = Diagnostic::new(
+            Code::StringPlus,
+            Span::new(37, 38),
+            "`+` does not join `\"\u{1b}[2K\rb\u{8}\"`\nerror[E001]: forged",
+        )
+        .with_fix("write `\"\u{1b}[2K\rb\u{8}${c}\"`\n\tfix: forged");
+        assert_eq!(
+            diagnostic.render(&source),
+            "\
+error[E027]: `+` does not join `\"\u{fffd}[2K\u{fffd}b\u{fffd}\"`\u{fffd}error[E001]: forged
+  --> to\u{fffd}[1Aol\u{fffd}.muga:2:20
+   |
+ 2 |  let a = \"\u{fffd}[2K\u{fffd}b\u{fffd}\" + c
+   |                    ^
+  fix: write `\"\u{fffd}[2K\u{fffd}b\u{fffd}${c}\"`\u{fffd}\u{fffd}fix: forged
+"
+        );
+    }
+
+    #[test]
+    fn what_muga_prints_keeps_its_line_breaks_and_nothing_else_that_steers() {
+        // Every control character of Unicode, in the two ranges that hold
+        // them.
+        let controls: String = ('\u{0}'..='\u{1f}').chain('\u{7f}'..='\u{9f}').collect();
+        assert_eq!(controls.chars().count(), 65);
+        let printed = printable(&controls);
+        assert_eq!(printed.chars().count(), 65);
+        for (written, shown) in controls.chars().zip(printed.chars()) {
+            let stays = written == '\n' || written == '\t';
+            assert_eq!(shown, if stays { written } else { MARK }, "{written:?}");
+        }
+        assert!(one_line(&controls).chars().all(|ch| ch == MARK));
+        // Text without such a character is not changed.
+        let plain = "naïve 日本語 \u{1f600} ~ \u{a0}";
+        assert_eq!(printable(plain), plain);
+        assert_eq!(one_line(plain), plain);
+    }
+
+    #[test]
+    fn a_further_line_of_a_message_is_moved_in() {
+        assert_eq!(moved_in("one line"), "one line");
+        assert_eq!(
+            moved_in("first\nsecond\n  third\n\nlast\n"),
+            "first\n  second\n    third\n\n  last\n"
         );
     }
 

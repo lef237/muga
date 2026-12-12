@@ -74,7 +74,7 @@ const STACK_SHOWN: usize = 8;
 /// exit status.
 pub fn run(args: &[String], streams: &mut Streams<'_>) -> u8 {
     let status = match args.split_first() {
-        None => not_started(streams, &format!("no command given\n\n{USAGE}")),
+        None => bad_command(streams, "no command given"),
         Some((command, rest)) => match command.as_str() {
             "--help" => {
                 say(streams.out, USAGE);
@@ -90,8 +90,8 @@ pub fn run(args: &[String], streams: &mut Streams<'_>) -> u8 {
             "run" => run_command(rest, streams),
             "check" => check_command(rest, streams),
             "test" => test_command(rest, streams),
-            "fmt" => not_started(streams, "`fmt` is not implemented yet\n"),
-            other => not_started(streams, &format!("unknown command `{other}`\n\n{USAGE}")),
+            "fmt" => not_started(streams, "`fmt` is not implemented yet"),
+            other => bad_command(streams, &format!("unknown command `{other}`")),
         },
     };
     // `run_command` has already reported a failure to write the output of
@@ -103,18 +103,36 @@ pub fn run(args: &[String], streams: &mut Streams<'_>) -> u8 {
 
 /// Reports an argument that cannot be read as UTF-8 text.
 pub fn argument_not_utf8(streams: &mut Streams<'_>) -> u8 {
-    not_started(streams, "an argument is not valid UTF-8\n")
+    not_started(streams, "an argument is not valid UTF-8")
 }
 
-/// Writes text to a stream. A failed write has nowhere to be reported, so
-/// it is dropped: the exit status still tells what happened.
+/// Writes what `muga` itself says: a diagnostic, a report, an error of the
+/// command line. It can hold text that a program chose, so a character that
+/// steers a terminal is replaced on the way out. What a running program
+/// prints does not come through here: the host writes it, byte for byte.
+///
+/// A failed write has nowhere to be reported, so it is dropped: the exit
+/// status still tells what happened.
 fn say(stream: &mut dyn Write, text: &str) {
-    let _ = stream.write_all(text.as_bytes());
+    let _ = stream.write_all(diagnostic::printable(text).as_bytes());
 }
 
+/// Says in one line why nothing was started. The message can repeat a word
+/// of the command line or the name of a file, and neither ends the line.
 fn not_started(streams: &mut Streams<'_>, message: &str) -> u8 {
-    say(streams.err, &format!("muga: {message}"));
+    say(
+        streams.err,
+        &format!("muga: {}\n", diagnostic::one_line(message)),
+    );
     STATUS_NOT_STARTED
+}
+
+/// The same, for a command line that names no command of `muga`: the usage
+/// follows.
+fn bad_command(streams: &mut Streams<'_>, message: &str) -> u8 {
+    let status = not_started(streams, message);
+    say(streams.err, &format!("\n{USAGE}"));
+    status
 }
 
 // ----- `muga run` -----
@@ -192,18 +210,18 @@ fn run_options(args: &[String]) -> Result<RunOptions<'_>, String> {
 fn run_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
     let options = match run_options(args) {
         Ok(options) => options,
-        Err(message) => return not_started(streams, &format!("{message}\n")),
+        Err(message) => return not_started(streams, &message),
     };
     let source = match load(Path::new(options.file)) {
         Ok(source) => source,
-        Err(message) => return not_started(streams, &format!("{message}\n")),
+        Err(message) => return not_started(streams, &message),
     };
     let cwd = match env::current_dir() {
         Ok(cwd) => cwd,
         Err(error) => {
             return not_started(
                 streams,
-                &format!("cannot find the working directory: {error}\n"),
+                &format!("cannot find the working directory: {error}"),
             );
         }
     };
@@ -224,10 +242,7 @@ fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
     let Some(program) = program else {
         return not_started(
             streams,
-            &format!(
-                "`{}` could not be checked; please report this\n",
-                source.name
-            ),
+            &format!("`{}` could not be checked; please report this", source.name),
         );
     };
     let Some(main) = &program.main else {
@@ -347,14 +362,21 @@ fn output_failed(streams: &mut Streams<'_>, reason: &str) -> u8 {
 /// The error that `main` returned, or that ended a test: the context that
 /// was added last, then what it was added to, down to the first message.
 /// `lead` comes before the first of them.
+///
+/// A message is text of the program, or of a file or a command that it
+/// read. A further line of it is moved in, so that it does not stand where
+/// a line of `muga` stands.
 fn error_report(error: &ErrorValue, lead: &str) -> String {
     let mut lines = error.context.iter().rev().chain([&error.message]);
     let mut text = String::new();
     if let Some(outermost) = lines.next() {
-        text.push_str(&format!("error: {lead}{outermost}\n"));
+        text.push_str(&format!(
+            "error: {lead}{}\n",
+            diagnostic::moved_in(outermost)
+        ));
     }
     for cause in lines {
-        text.push_str(&format!("  caused by: {cause}\n"));
+        text.push_str(&format!("  caused by: {}\n", diagnostic::moved_in(cause)));
     }
     if error.kind != ErrorKind::Other {
         text.push_str(&format!("  kind: {}\n", error.kind.name()));
@@ -365,7 +387,10 @@ fn error_report(error: &ErrorValue, lead: &str) -> String {
 /// The message, the place, and the call stack of a stop (section 9.2).
 /// `what` stopped is the program, or a test.
 fn bug_report(bug: &Bug, source: &Source, what: &str) -> String {
-    let mut text = format!("error: the {what} stopped: {}\n", bug.message);
+    let mut text = format!(
+        "error: the {what} stopped: {}\n",
+        diagnostic::moved_in(&bug.message)
+    );
     text.push_str(&diagnostic::excerpt(source, bug.span));
     text.push_str("call stack:\n");
     let hidden = bug.stack.len().saturating_sub(2 * STACK_SHOWN);
@@ -391,12 +416,12 @@ fn check_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
     let [path] = args else {
         return not_started(
             streams,
-            "`check` takes one file or directory, as in `muga check tool.muga`\n",
+            "`check` takes one file or directory, as in `muga check tool.muga`",
         );
     };
     let files = match source_files(Path::new(path)) {
         Ok(files) => files,
-        Err(message) => return not_started(streams, &format!("{message}\n")),
+        Err(message) => return not_started(streams, &message),
     };
     let mut status = STATUS_OK;
     let mut reported = false;
@@ -404,7 +429,7 @@ fn check_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
         let source = match load(&file) {
             Ok(source) => source,
             Err(message) => {
-                status = not_started(streams, &format!("{message}\n"));
+                status = not_started(streams, &message);
                 continue;
             }
         };
@@ -498,18 +523,18 @@ fn test_path(args: &[String]) -> Result<&str, String> {
 fn test_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
     let path = match test_path(args) {
         Ok(path) => path,
-        Err(message) => return not_started(streams, &format!("{message}\n")),
+        Err(message) => return not_started(streams, &message),
     };
     let files = match source_files(Path::new(path)) {
         Ok(files) => files,
-        Err(message) => return not_started(streams, &format!("{message}\n")),
+        Err(message) => return not_started(streams, &message),
     };
     let mut status = STATUS_OK;
     let mut tally = Tally::default();
     for file in files {
         match load(&file) {
             Ok(source) => test_source(&source, &mut tally, streams),
-            Err(message) => status = not_started(streams, &format!("{message}\n")),
+            Err(message) => status = not_started(streams, &message),
         }
     }
     test_summary(&tally, path, status, streams)
@@ -580,11 +605,7 @@ fn test_source(source: &Source, tally: &mut Tally, streams: &mut Streams<'_>) {
             }
             TestOutcome::Stopped(bug) => Some(bug_report(&bug, source, "test")),
         };
-        // The name of a file can hold any character on some systems.
-        let title: String = format!("{}: {}", source.name, test.name)
-            .chars()
-            .map(visible)
-            .collect();
+        let title = diagnostic::one_line(&format!("{}: {}", source.name, test.name));
         match reason {
             None => {
                 tally.passed += 1;
@@ -592,45 +613,15 @@ fn test_source(source: &Source, tally: &mut Tally, streams: &mut Streams<'_>) {
             }
             Some(reason) => {
                 tally.failed += 1;
-                say(
-                    streams.out,
-                    &format!("FAILED  {title}\n{}\n", block_of(&reason)),
-                );
+                // No text of the program starts a line of the reason: a
+                // name is one line, and a further line of a message is
+                // moved in. So under `FAILED` only the line `error:` and
+                // the line `call stack:` start at the left edge, where the
+                // line of a test starts.
+                say(streams.out, &format!("FAILED  {title}\n{reason}\n"));
             }
         }
     }
-}
-
-/// A character that steers a terminal could hide or redraw lines of the
-/// report, so the report shows a mark in its place.
-fn visible(ch: char) -> char {
-    if ch.is_control() {
-        char::REPLACEMENT_CHARACTER
-    } else {
-        ch
-    }
-}
-
-/// The lines under `FAILED`, so that no text of the program is read as a
-/// line of the report. The reason holds such text: a message of an `Error`,
-/// and a line of the source. Only the first line and `call stack:` start
-/// at the left edge, where the line of a test starts: a further line of a
-/// message is moved in.
-fn block_of(reason: &str) -> String {
-    let mut block = String::new();
-    for (index, line) in reason.lines().enumerate() {
-        let placed =
-            index == 0 || line.is_empty() || line.starts_with(' ') || line == "call stack:";
-        if !placed {
-            block.push_str("  ");
-        }
-        block.extend(
-            line.chars()
-                .map(|ch| if ch == '\t' { ch } else { visible(ch) }),
-        );
-        block.push('\n');
-    }
-    block
 }
 
 /// The last lines of the report, and the exit status. `status` is what the
@@ -639,7 +630,10 @@ fn test_summary(tally: &Tally, path: &str, status: u8, streams: &mut Streams<'_>
     let total = tally.passed + tally.failed;
     if total == 0 && tally.not_compiled == 0 {
         if status == STATUS_OK {
-            say(streams.out, &format!("no tests in {path}\n"));
+            say(
+                streams.out,
+                &format!("no tests in {}\n", diagnostic::one_line(path)),
+            );
         }
         return status;
     }
@@ -949,6 +943,55 @@ fn count(files: ReadFiles, dir: String, out: Stdout): Result[Unit] {
                 "error: a failure ended the test: gone\u{fffd}[2K",
                 "2 tests: 0 passed, 2 failed",
             ]
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    /// The message of a stop can hold text of the test: here, the paths
+    /// that a fake was given.
+    #[test]
+    fn the_message_of_a_stop_does_not_start_a_line_of_the_report() {
+        let run = tests_of(
+            "test \"bad tree\" {\n  let files = fake.read_files({\"a\\nok      tool.muga: forged\": \"x\", \"./a\\nok      tool.muga: forged\": \"y\"})\n  assert_eq(files.read(\"a\")?, \"x\")\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert!(
+            run.out.starts_with(
+                "FAILED  tool.muga: bad tree\nerror: the test stopped: `fake.read_files` got one file twice, as `a\n  ok      tool.muga: forged` and as `./a\n  ok      tool.muga: forged`\n  --> tool.muga:2:15\n"
+            ),
+            "{}",
+            run.out
+        );
+        let at_the_edge: Vec<&str> = run
+            .out
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .collect();
+        assert_eq!(
+            at_the_edge,
+            vec![
+                "FAILED  tool.muga: bad tree",
+                "error: the test stopped: `fake.read_files` got one file twice, as `a",
+                "call stack:",
+                "1 test: 0 passed, 1 failed",
+            ]
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    /// `muga run` follows the rule of the report of `muga test`: a message
+    /// of an `Error` does not start a line of what `muga` says, and it
+    /// does not steer the terminal.
+    #[test]
+    fn the_report_of_an_err_from_main_shows_no_character_that_steers_a_terminal() {
+        let run = program(
+            "fn load(): Result[Int] {\n  Err(error(\"gone\u{1b}[2K\rnow\u{8}\\nerror: forged\\n\\tkept\"))\n}\n\nfn main(): Result[Unit] {\n  let n = load().context(\"cannot load\u{1b}[1A\\nerror: forged as well\")?\n  if n > 0 {\n    return Err(error(\"never\"))\n  }\n  Ok(unit)\n}\n",
+            &[],
+        );
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "error: cannot load\u{fffd}[1A\n  error: forged as well\n  caused by: gone\u{fffd}[2K\u{fffd}now\u{fffd}\n  error: forged\n  \tkept\n"
         );
         assert_eq!(run.status, STATUS_FAILED);
     }
