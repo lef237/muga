@@ -146,8 +146,9 @@ and none is recorded in DECISIONS.md.
 
 Before anything was built, `test` blocks were drafted for the reference
 solutions of tasks 01, 02, 05, 06, 07, and 09. What a fake must do comes
-from those drafts. The blocks are now in the six `solution.muga` files, and
-`muga test redesign/tasks` runs them.
+from those drafts. The blocks are now in the six `solution.muga` files, 16
+tests in all, and `muga test` passes on each file. Between them they use
+every function of `fake`.
 
 `muga fmt` is not started, and O-12 stays under
 [Still Proposed](#still-proposed).
@@ -164,7 +165,7 @@ capability type and one that reads a fake back.
 | `fake.stdout(): Stdout` | It keeps what is printed. |
 | `fake.stderr(): Stderr` | It keeps what is printed. |
 | `fake.read_files(files): ReadFiles` | A tree of files in memory. `files` is a `Map[String, String]` from each path to the text of the file. |
-| `fake.write_files(files): WriteFiles` | It writes into the tree of the fake `ReadFiles` that it is given. |
+| `fake.write_files(files): WriteFiles` | It writes into the tree of the fake `ReadFiles` that it is given, within the limits that `only` put on that one. |
 | `fake.command(answers): Command` | `answers` is a `Map[String, String]` from a command line to what the command prints. |
 | `fake.env(variables): Env` | `variables` is a `Map[String, String]` from each name to its value. |
 | `fake.printed(out): String` | Everything that was printed to a fake `Stdout` or `Stderr`, each line with its line break. |
@@ -185,6 +186,11 @@ capability type and one that reads a fake back.
     written.
   - A failure has the kind and the message of the same failure in a run,
     as in ``cannot read `a.txt`: it does not exist``.
+  - A map that does not make a tree is a mistake of the test, and it stops
+    the test as a bug does (SPEC.md section 9.2): a path that names no
+    file, such as `""` or `.`; one file under two spellings, such as
+    `a.txt` and `./a.txt`; and a path that is a file and also the
+    directory of another file.
 - A fake `Command` runs nothing. The key of an answer is the program and
   its arguments, joined by one space each, as in `git log --format=%an`. A
   command line without an answer is an `Err`, and its message lists the
@@ -295,13 +301,19 @@ gets a compile error that says to return an `Err`. All are loud.
   when they differ. The types are those of `==`: `Int`, `Bool`, and
   `String` (D-41).
 - Neither takes a message. The report of a failure shows the line, and for
-  `assert_eq` both values.
+  `assert_eq` both values. A `String` is shown as a program writes it, with
+  its quotes and with `\n` for a line break, so a space at the end or a
+  missing line break is visible.
 - A failed assertion ends its test. Nothing catches it.
 - `assert(a == b)` is a compile error whose fix is `assert_eq(a, b)`, so
   the check has one spelling (D-08). `assert(a != b)` stays: there is no
   `assert_ne`.
 - A test that expects a failure takes the `Result` apart with `match`, and
   writes `Ok(_) => assert(false)` for the arm that must not run.
+- The spellings of other languages are compile errors whose fix shows the
+  Muga form: `assert x == y` without parentheses, `assert!(...)`,
+  `assertEquals(...)`, `assert_ne(...)`, `expect(...)`, a message as a
+  further argument, and, inside a test, `fail(...)` and `panic(...)`.
 
 The part with a trade-off is what `assert_eq` compares.
 
@@ -327,6 +339,8 @@ whose fix shows the length and one element. That is loud.
 - It takes no grant flags, and a test starts with no capability. A `test`
   block reaches the outside world through nothing: the runtime of a test
   has no grant, no argument, no variable, and no stream of the process.
+- It takes one path at most, no option, and no arguments after `--`. Each
+  of these is an error of the command line.
 - The tests of a file run in the order of the file, each one alone. A test
   that fails does not stop the others. A stop on a bug (SPEC.md section
   9.2) fails the test that it happens in.
@@ -334,7 +348,12 @@ whose fix shows the length and one element. That is loud.
   error, as with `muga check`.
 - The report goes to standard output: one line for each test, the place
   and the reason under a test that failed, and one last line with the
-  counts.
+  counts. When a file has a compile error, one more line says how many
+  files ran no test.
+- A test fails in three ways, and the report tells them apart: an
+  assertion failed; a failure ended the test, which shows the message, the
+  context, and the kind of the `Error`, and the `?` that passed it on; and
+  the test stopped on a bug, which shows the call stack as a run does.
 - The exit statuses:
 
 | Status | Meaning |
@@ -344,18 +363,22 @@ whose fix shows the length and one element. That is loud.
 | 2 | The command did not start: a path that cannot be read, a directory with no `.muga` file, or a bad command line. |
 
 ```text
-ok      tool.muga: counts lines
-FAILED  tool.muga: a quoted field keeps its comma
+FAILED  count.muga: prints one line for each file
 error: the assertion failed: the two values differ
-  --> tool.muga:41:3
-   |
-41 |   assert_eq(fields[1], "Lovelace, A.")
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  actual:   "Lovelace"
-  expected: "Lovelace, A."
+  --> count.muga:20:3
+    |
+ 20 |   assert_eq(fake.printed(out), "2 notes/a.txt\n")
+    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  actual:   "2 notes/a.txt\n1 notes/sub/b.txt\n"
+  expected: "2 notes/a.txt\n"
 
+ok      count.muga: fails without an argument, and prints nothing
 2 tests: 1 passed, 1 failed
 ```
+
+This is the report of the first program with tests in
+[GUIDE.md](./GUIDE.md), with one expected text cut short. An end-to-end
+test keeps the guide and `muga test` in step.
 
 The layout of the report is Provisional.
 

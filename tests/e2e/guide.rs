@@ -1,5 +1,6 @@
 //! The programs in the guide (`redesign/GUIDE.md`). An agent learns the
-//! language from them, so each one must pass `muga check`.
+//! language from them, so each one must pass `muga check`, and the tests
+//! that the guide shows must pass under `muga test`.
 
 use std::fs;
 use std::path::Path;
@@ -46,4 +47,67 @@ fn every_program_in_the_guide_passes_the_check() {
         assert_eq!(check.err, "", "{program}");
         assert_eq!(check.status, Some(0), "{program}");
     }
+}
+
+#[test]
+fn every_test_in_the_guide_passes() {
+    let scratch = Scratch::new();
+    let mut with_tests = 0;
+    for (index, program) in programs_of_the_guide().iter().enumerate() {
+        let tests = program
+            .lines()
+            .filter(|line| line.starts_with("test \""))
+            .count();
+        if tests == 0 {
+            continue;
+        }
+        with_tests += 1;
+        let name = format!("block{}.muga", index + 1);
+        scratch.file(&name, program);
+        let run = scratch.muga(&["test", &name]);
+        assert_eq!(run.err, "", "{program}");
+        assert_eq!(run.status, Some(0), "{program}\n{}", run.out);
+        let noun = if tests == 1 { "test" } else { "tests" };
+        assert!(
+            run.out
+                .ends_with(&format!("\n{tests} {noun}: {tests} passed, 0 failed\n")),
+            "{program}\n{}",
+            run.out
+        );
+    }
+    assert!(with_tests >= 2, "the guide shows no program with tests");
+    // A test of the guide leaves nothing behind but the files of this
+    // check.
+    assert_eq!(scratch.files(".").len(), with_tests);
+}
+
+/// The report that the guide shows is what `muga test` prints for the
+/// first program with tests, when the expected text of its first
+/// `assert_eq` is cut short.
+#[test]
+fn the_report_in_the_guide_is_what_a_failed_test_prints() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("redesign/GUIDE.md");
+    let guide = fs::read_to_string(path).expect("the guide exists");
+    let report = guide
+        .split("```text\n")
+        .filter_map(|block| block.split_once("```\n").map(|(text, _)| text))
+        .find(|text| text.starts_with("FAILED  "))
+        .expect("the guide shows the report of a failed test");
+
+    let programs = programs_of_the_guide();
+    let program = programs
+        .iter()
+        .find(|program| program.contains("\ntest \""))
+        .expect("the guide shows a program with tests");
+    let whole = "\"2 notes/a.txt\\n1 notes/sub/b.txt\\n\")";
+    assert!(program.contains(whole), "{program}");
+    let scratch = Scratch::new();
+    scratch.file(
+        "count.muga",
+        &program.replace(whole, "\"2 notes/a.txt\\n\")"),
+    );
+    let run = scratch.muga(&["test", "count.muga"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.out, report);
+    assert_eq!(run.status, Some(1));
 }

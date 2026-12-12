@@ -1,7 +1,7 @@
 # Muga Guide
 
-Status: sixth draft (2026-12-12). It covers what `muga` runs today, which is
-all ten tasks.
+Status: seventh draft (2026-12-12). It covers what `muga` runs today, which
+is all ten tasks, and the tests of `muga test`.
 
 This guide is all that an agent gets besides its task. It lists the whole
 language and the whole standard library of this version. **What is not
@@ -9,7 +9,7 @@ listed here does not exist.** Do not guess an operation from another
 language.
 
 Every `muga` block below is a complete program, and `tests/e2e/guide.rs`
-checks each one.
+checks each one, and runs the tests of those that have tests.
 
 ## A Program
 
@@ -48,7 +48,7 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
 ```
 
 - A program is one `.muga` file. Its top level holds only `fn`, `record`,
-  and `enum` declarations.
+  and `enum` declarations, and `test` blocks ([Tests](#tests)).
 - The program starts at `main`. `main` always returns `Result[Unit]`, and its
   last expression is `Ok(unit)`.
 - A program reaches the outside world only through capability values.
@@ -60,11 +60,14 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
 ```text
 muga check tool.muga
 muga run tool.muga --read data/ --write out/ --exec git --env HOME -- arg1 arg2
+muga test tool.muga
 ```
 
 `muga check` reports every compile error without running the program. Each
 error shows the line, and most have a `fix:` line that shows the Muga form.
 When it finds no error, it prints nothing.
+
+`muga test` runs the `test` blocks of the file. See [Tests](#tests).
 
 | Parameter type of `main` | Grant flag | Operations |
 |---|---|---|
@@ -141,7 +144,8 @@ Variables:
   is no `+=` and no `++`.
 - A local variable has no type annotation: `let x: Int = 1` is an error.
 - A name cannot be declared again while it is visible. This also holds for
-  the name of a function and for `json`: `let json = ...` is an error.
+  the name of a function, and for `json` and `fake`: `let json = ...` is
+  an error.
 - Every `let` variable and every parameter of a named function must be used.
   A `let mut` variable must be reassigned somewhere.
 - A value that is not `Unit` must be used: `xs.push(1)` alone on a line is an
@@ -713,9 +717,167 @@ fn main(commands: Command, out: Stdout): Result[Unit] {
 - The program that `--exec` names is trusted in full. It reads files and
   reaches hosts that the Muga program has no grant for.
 
+## Tests
+
+```muga
+// Prints the number of lines of each file under a directory.
+// Run:  muga run count.muga --read notes/ -- notes
+// Test: muga test count.muga
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let dir = args.list().get(0).or_err("usage: count <dir>")?
+  for path in files.walk(dir)? {
+    out.println("${files.read(path)?.lines().len()} ${path}")
+  }
+  Ok(unit)
+}
+
+test "prints one line for each file" {
+  let files = fake.read_files({
+    "notes/a.txt": "one\ntwo\n",
+    "notes/sub/b.txt": "three\n",
+  })
+  let out = fake.stdout()
+  main(files, fake.args(["notes"]), out)?
+  assert_eq(fake.printed(out), "2 notes/a.txt\n1 notes/sub/b.txt\n")
+}
+
+test "fails without an argument, and prints nothing" {
+  let out = fake.stdout()
+  match main(fake.read_files({}), fake.args([]), out) {
+    Ok(_) => assert(false),
+    Err(e) => assert_eq(e.message(), "usage: count <dir>"),
+  }
+  assert_eq(fake.printed(out), "")
+}
+```
+
+- A test is `test "name" { ... }` at the top level, in the same file as the
+  code that it checks. The name is plain text, and a file has each name
+  once. A test takes nothing.
+- The body is statements. It gives no value: it does not end with
+  `Ok(unit)`. `?` works in it, and a failure that `?` passes on fails the
+  test. `return` is an error in it.
+- `assert(condition)` fails the test when the `Bool` is `false`.
+- `assert_eq(actual, expected)` fails the test when the two values differ,
+  and the report shows both. The values are two `Int`, two `Bool`, or two
+  `String` values. Always compare with it: `assert(a == b)` is an error.
+- For another type, compare its parts: `assert_eq(items.len(), 2)` and
+  `assert_eq(items[0], "a")` for a list, `assert_eq(found.or(""), "a")`
+  for an `Option`, and `assert_eq(point.x, 1)` for a record. For an enum,
+  write a `match` whose other arms are `assert(false)`.
+- A failure that is expected is checked with `match`, as the second test
+  above does. `assert(false)` marks a place that the test must not reach.
+- Neither assertion takes a message. There is no `assert_ne`: write
+  `assert(a != b)`.
+- `assert`, `assert_eq`, and `fake` exist only inside a `test` block. A
+  function cannot use them, also not one that only a test calls.
+
+A test calls the functions of the file with fakes, which it gets from the
+module `fake`. A fake has the type of a capability, and it never touches a
+real file, program, variable, or stream. This is the whole list:
+
+| Function | Gives |
+|---|---|
+| `fake.args(list): Args` | An `Args` whose `list()` is the `List[String]`. |
+| `fake.stdin(text): Stdin` | A `Stdin` whose `read()` gives the text. |
+| `fake.stdout(): Stdout` | A `Stdout` that keeps what is printed to it. |
+| `fake.stderr(): Stderr` | A `Stderr` that keeps what is printed to it. |
+| `fake.printed(out): String` | Everything that was printed so far to a fake `Stdout` or `Stderr`, with the line break of each `println`. |
+| `fake.read_files(files): ReadFiles` | Files in memory, from a `Map[String, String]`: each key is a path, and its value is the text of the file. |
+| `fake.write_files(files): WriteFiles` | A `WriteFiles` that writes into the files of a fake `ReadFiles`. What the code wrote is read back from that `ReadFiles`. |
+| `fake.command(answers): Command` | A `Command` that runs nothing, from a `Map[String, String]`: each key is a program and its arguments joined by single spaces, and its value is the output. `run` of any other command line is an `Err`. |
+| `fake.env(variables): Env` | An `Env` from a `Map[String, String]` of names and values. A name that is not in the map is not set: `get` gives `Ok(None)`. |
+
+- A fake with nothing in it takes an empty map or list: `fake.read_files({})`,
+  `fake.command({})`, `fake.env({})`, `fake.args([])`.
+- The files of a fake are named from one place: `a.txt`, `./a.txt`, and
+  `/a.txt` are the same file. A directory exists while a file is under it,
+  so `write` needs no directory, and `walk` of a directory without files is
+  an `Err`.
+- `only` limits a fake as it limits a capability of a run.
+- Each test starts with nothing: a fake of one test is not seen by another.
+
+```muga
+// Writes the current branch of a repository and the name of the user to a
+// file.
+// Run:  muga run branch.muga --exec git --env USER --write out/ -- out/branch.txt
+// Test: muga test branch.muga
+
+fn main(commands: Command, env: Env, out_files: WriteFiles, args: Args): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: branch <file>")?
+  let branch = commands.run("git", ["branch", "--show-current"])?.trim()
+  let user = env.get("USER")?.or("unknown")
+  out_files.write(path, "${branch} (${user})\n")?
+  Ok(unit)
+}
+
+test "writes the branch and the user" {
+  let files = fake.read_files({})
+  let commands = fake.command({"git branch --show-current": "main\n"})
+  let env = fake.env({"USER": "ada"})
+  main(commands, env, fake.write_files(files), fake.args(["out/branch.txt"]))?
+  assert_eq(files.read("out/branch.txt")?, "main (ada)\n")
+}
+
+test "writes nothing when git fails" {
+  let files = fake.read_files({"out/branch.txt": "old\n"})
+  let result = main(
+    fake.command({}),
+    fake.env({}),
+    fake.write_files(files),
+    fake.args(["out/branch.txt"]),
+  )
+  match result {
+    Ok(_) => assert(false),
+    Err(e) => assert(e.message().contains("cannot run `git branch --show-current`")),
+  }
+  assert_eq(files.read("out/branch.txt")?, "old\n")
+}
+```
+
+```text
+muga test tool.muga
+muga test tools/
+muga test
+```
+
+`muga test` runs the tests of one file, or of every `.muga` file under a
+directory. Without a path, the directory is the working directory. It
+takes no grant flag and no arguments after `--`: a test gets everything
+from its fakes. `muga run` never runs a test, and `muga check` checks the
+tests with the rest of the file.
+
+The tests of a file run in the order of the file, and each prints one line.
+A test that fails shows the reason:
+
+```text
+FAILED  count.muga: prints one line for each file
+error: the assertion failed: the two values differ
+  --> count.muga:20:3
+    |
+ 20 |   assert_eq(fake.printed(out), "2 notes/a.txt\n")
+    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  actual:   "2 notes/a.txt\n1 notes/sub/b.txt\n"
+  expected: "2 notes/a.txt\n"
+
+ok      count.muga: fails without an argument, and prints nothing
+2 tests: 1 passed, 1 failed
+```
+
+| Exit status of `muga test` | Meaning |
+|---|---|
+| 0 | Every test passed, or there is no test. |
+| 1 | A test failed, or a file has a compile error. No test of a file with a compile error runs. |
+| 2 | The command could not start: a path that does not exist, a directory without a `.muga` file, or a bad flag. |
+
+A test fails when an assertion fails, when `?` passes a failure on, and
+when the code stops on a bug, such as `xs[i]` out of range. The tests after
+it still run.
+
 ## Not In This Version
 
-`import`, `test`, `Float`, constants at the top level, functions with type
+`import`, `Float`, constants at the top level, functions with type
 parameters, a parameter named `self`, a variant that holds a value, and a
 function stored in a variable or passed to your own function. A program is
 one file: what it needs is declared in that file. A value that several

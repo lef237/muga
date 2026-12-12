@@ -10,16 +10,25 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 7: `muga test` and `muga fmt`. Before anything is
-  built, ask the maintainer whether v1 needs `muga fmt` (D-62). No task
-  needs either tool. `muga test` settles O-20 and O-37, and `muga fmt`
-  settles O-12.
+- [ ] **NOW:** The maintainer reviews the five defaults that `muga test`
+  followed: O-20, O-37, and O-66 to O-68 (DEFAULTS.md, "Followed By The
+  Implementation"). Record what is accepted in DECISIONS.md. The
+  maintainer also decides whether v1 needs `muga fmt` (D-62), with the
+  size under [Seen In Step 7](#seen-in-step-7) in view. `muga fmt` is not
+  started.
 - [ ] **NEXT:** Step 8: the evaluation and the release. Two questions have
   a deadline there, and both are the maintainer's (D-62):
   - O-26, the rest of the evaluation protocol, before the first trial.
   - O-27, a capability in a record field, before the release. The programs
     of the evaluation show whether agents bundle capabilities.
 - Last updated: 2026-12-12.
+  - `muga test` is built, which is the first part of step 7. A file may
+    hold `test` blocks, and a test checks code that does I/O with fakes
+    from the module `fake`. Six reference solutions carry tests, 16 in
+    all, and they pass. The guide has a part on tests, and an end-to-end
+    test runs the tests that it shows. The release gate passes.
+  - It follows the proposed defaults of five open questions, which wait
+    for the maintainer. No settled decision had to change.
   - Step 6 is complete. The maintainer accepted the proposal for its last
     item as it was written, and it is recorded as D-62: what no task uses
     comes after v1, and what is implemented stays. Of the seventeen open
@@ -173,12 +182,12 @@ Each of these is a compile error today, most with a message that says so. A
 later task brings each one in (step 6). The first batch of step 6 has
 brought in `break`, `continue`, and `only` on the two file capabilities. The
 second has brought in `enum`, `match`, and the capabilities `Env`, `Stdin`,
-and `Stderr`. So they are no longer in this list.
+and `Stderr`. Step 7 has brought in `test` blocks, `assert`, and
+`assert_eq`. So they are no longer in this list.
 
 - A variant that holds a value or fields in an enum that a program declares,
   and a pattern with fields.
-- `self` functions, generic functions declared by the user, `import`, `test`
-  blocks, `assert`, and `assert_eq`.
+- `self` functions, generic functions declared by the user, and `import`.
 - `Float`.
 - `commands.only(program)`.
 - Function values other than an anonymous function written directly as an
@@ -197,6 +206,8 @@ can change without a decision entry.
 
 - The layout of the two run-time reports (SPEC.md sections 9.2 and 10.2), and
   of the report for missing grants beyond what D-35 fixes.
+- The layout of the report of `muga test` (SPEC.md section 12), and the
+  wording of the failures of a fake.
 - The nesting limits: 150 levels in the source, and 50,000 levels while a
   program runs. The interpreter runs on a thread with a 512 MiB stack so
   that the second limit is reached before the stack ends. Memory is only
@@ -534,13 +545,89 @@ This is the state after tasks 03 and 10.
 
 ## Step 7: `muga test` And `muga fmt`
 
-- [ ] Ask the maintainer whether v1 needs `muga fmt` (D-62). No task needs
-  it, and it is the first thing to cut if the size or the time presses.
-- [ ] `muga test`, with the test fakes (O-20) and their spelling (O-37).
-- [ ] `muga fmt` (O-12). It comes last because no task needs it.
+- [x] `muga test`, with the test fakes (O-20) and their spelling (O-37)
+  (2026-12-12). It follows the proposed defaults of five open questions,
+  which wait for the maintainer: O-20, O-37, and O-66 to O-68.
+- [ ] The maintainer decides whether v1 needs `muga fmt` (D-62). No task
+  needs it, and it is the first thing to cut if the size or the time
+  presses. The size after `muga test` is under
+  [Seen In Step 7](#seen-in-step-7).
+- [ ] `muga fmt` (O-12), if v1 needs it. It comes last because no task
+  needs it.
 
 Keep the size guardrail in VISION.md in view. When the implementation heads
 past about 20,000 lines, cut scope.
+
+### Seen In Step 7
+
+This is the state after `muga test`.
+
+- **No settled decision had to change.** D-16 gives the frame: tests are
+  built in, a `test` block is a top-level item, and a fake is made only
+  inside one. The rest follows proposed defaults.
+- **The design was tried on programs first.** `test` blocks were drafted
+  for six reference solutions before anything was built: tasks 01, 02, 05,
+  06, 07, and 09, one for each kind of capability. What a fake must do
+  comes from those drafts. No question came out of them that the defaults
+  could not answer, so nothing waited for the maintainer.
+- **One default moved from its starting point.** The starting point of
+  O-20 showed `fake.files(...)`. The implementation names each fake after
+  its type, as in `fake.read_files(...)`, so that the name follows from
+  the signature of the function under test. `fake.files(...)` is a compile
+  error whose fix shows the other name. DEFAULTS.md compares the two.
+- **The review for ways around the grants found none.** It started from
+  the type checker again. What it rests on:
+  - A capability of a run has no way into a test. A `test` block takes
+    nothing, and no expression makes a capability (D-25).
+  - A fake has no way out of a test. The checker takes `fake`, `assert`,
+    and `assert_eq` only in the text of a `test` block, so a function
+    cannot make a fake, also not a function that only a test calls.
+    `muga run` runs no test, and a `test` block has no name that a call
+    could reach.
+  - A fake never leads to the host. The evaluator sends every operation on
+    a fake to the fakes of the running test before any code that calls the
+    host, and the host code refuses a fake. In a run there are no fakes at
+    all: whatever asks for them is reported as a defect of the
+    interpreter.
+  - `muga test` gives no grant, and refuses a grant flag. The runtime of a
+    test has no argument, no variable, and no stream of the process. So a
+    defect in the points above would still reach nothing.
+  - Each test has fakes of its own. Nothing of one test is visible in
+    another.
+  `tests/e2e/permissions.rs` checks each point from outside: a test whose
+  fakes name files, programs, and variables that exist leaves them
+  unread, unchanged, and not run; `fake` and the assertions do not compile
+  outside a test; and a file with tests gives the same output and status
+  under `muga run` as the same file without them.
+- **The habits of other test tools get the Muga form.** `#[test]`,
+  `@Test`, `def test_x():`, `fn test_x() {`, `describe(...)`, and
+  `it "..."` are answered with the `test` block. `assert x == y`,
+  `assert!(...)`, `assert_eq!(...)`, `assertEquals(...)`, `assert_ne(...)`,
+  `expect(...)`, a message as a further argument, and `assert_eq` on a
+  list are answered with the assertion to write. `ReadFiles.memory(...)`,
+  `fake.files(...)`, and `out.text()` are answered with the function of
+  `fake`.
+- **Two reports can appear for one mistake.** `#[test]` above
+  `fn test_x() {` gives one for each line, and so does `assert!(a == b)`:
+  one for the `!`, and one for the `==`. Each fix is right for its part.
+- **What a fake cannot stand for.** A fake file holds text, a fake
+  `Stdin` never fails, and a fake `Command` fails in one way: it has no
+  answer. So a test cannot show a program what a failed `git` printed, or
+  a file that is not UTF-8. No reference solution needs either (D-24).
+- **Four reference solutions have no tests.** Tasks 03 and 10 are left as
+  they are, because decisions cite their text (D-56, D-61). Tasks 04 and
+  08 use no capability that the six do not.
+- **`muga test redesign/tasks` exits with status 1.** All 16 tests pass,
+  and `03-validate-config/sketch-a.muga` does not compile: it is the
+  sketch in the form that was not chosen. `muga check redesign/tasks`
+  fails for the same reason. The end-to-end test runs `muga test` on each
+  solution.
+- **Size.** `src/` has about 18,900 lines, and about 12,200 of them are
+  not tests. `muga test` added about 1,700 lines that are not tests.
+  About 420 are the fakes, about 420 are in the checker, about 340 in the
+  evaluator, about 170 in the command line, and about 150 in the parser.
+  Most of what the checker and the parser got is diagnostics for the
+  habits above.
 
 ## Step 8: Evaluation And Release
 

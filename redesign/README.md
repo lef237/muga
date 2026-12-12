@@ -9,7 +9,8 @@ and coding agents.
 The legacy implementation (the `v0.6.x` line) is on the `legacy` branch and
 under the `v0.6.0` tag. It was removed from `main` in the replacement step of
 [PLAN.md](./PLAN.md). The new implementation in `src/` runs all ten tasks:
-the three-task slice (D-28), and the three batches of the other seven.
+the three-task slice (D-28), and the three batches of the other seven. It
+also has `muga test`, which runs the `test` blocks of a file.
 
 ## Start Here
 
