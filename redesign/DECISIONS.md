@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-55 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-57 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -24,6 +24,9 @@ D-51 to D-55 record the defaults for the six questions that the second
 batch of PLAN.md step 6 needed: O-1 in part, O-24, O-39 in part, and O-58 to
 O-60. The implementation of tasks 07 and 09 followed them, and the
 maintainer accepted them as a fourth batch, each as it was proposed.
+
+D-56 and D-57 open the third batch. The maintainer chose the type of a JSON
+value (O-61) from two sketches of task 03, before anything was implemented.
 
 ## D-01: Safety Is The Top Priority
 
@@ -1341,3 +1344,88 @@ Settles O-60. Adds to D-21, D-32, and D-43, which are unchanged.
 | an arm after the arm for `_` | an error | ignored |
 | an arm for `_` after arms for every variant | an error | allowed, in case a variant is added later |
 | a `match` whose only arm is for `_` | an error | allowed |
+
+## D-56: `json.parse` Gives A `Json` That Only Operations Look Into
+
+Settles O-61. Follows from D-24. The two sketches of task 03 and their
+comparison are kept as the record of this decision:
+[tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
+
+- **Decision:**
+  - `json.parse(text): Result[Json]` gives the value that a JSON text
+    writes.
+  - `Json` is a built-in type. Nothing in the language looks into a `Json`:
+    it has no literal and no variants, `match` does not take it, it is not
+    compared, and it is not interpolated.
+  - Five operations each give the value as one kind, or `None` when it is
+    of another kind. The table below lists them.
+  - `as_int` gives the number when it is whole and fits an `Int`.
+  - The entries of an object keep the order of the text, as a `Map` does
+    (D-30).
+- **Alternatives:**
+  - A built-in enum `Json` that `match` takes apart, with variants such as
+    `JsonString(text)` and `JsonInt(n)`. It adds a third built-in family of
+    variants and eight names that every program loses. It also raises three
+    questions that no task asks: what the variant for other numbers holds,
+    whether a program builds a `Json`, and how deep a built value may nest.
+    A program that picks fields has no operation that gives one kind, so
+    every such program writes the same small functions.
+  - `json.decode[Config](text)` into a record that the program declares. It
+    stops at the first problem, and task 03 reports every problem. It also
+    needs a type argument at a call.
+- **Why:**
+  - Task 03 costs the same in the first two forms: 127 lines each, and the
+    files differ only in the eight places where a value is taken apart.
+  - Task 10 picks fields. A small program of that kind is 16 lines in this
+    form and 36 with the enum.
+  - This form adds one type and six operations, and no syntax. Its
+    implementation is smaller.
+- **Misreading:**
+  - Someone who expects `as_int()` to give an `Int` gets a type error that
+    names `Option[Int]`. Someone who expects `value.get("port")` or
+    `value["port"]` on a `Json` gets a compile error that names
+    `as_object()`. Both are loud.
+  - Someone who expects `as_int()` to give `80` for `80.0`, or
+    `as_string()` to turn a number into text, gets `None`. The type makes
+    the program handle it, and the reason is not shown.
+- **Consequence:**
+  - With the five operations a program cannot tell `null` from a number
+    that is not whole, and it cannot say which kind a value has. An
+    operation for that is added when a task needs it (D-24). This form does
+    not stand in its way.
+  - Nothing builds a `Json`. `json.encode` writes records, maps, and lists,
+    and it does not take a `Json`.
+  - The spelling `as_` is chosen over `to_`. `text.to_int()` already gives
+    an `Option[Int]`, and `value.to_string()` would read as "the JSON text
+    of any value".
+  - Three details are open, and each has a proposed default: which texts
+    `json.parse` accepts (O-62), how it fails and how deep a text nests
+    (O-63), and the edges of the operations, with whether `80.0` is whole
+    for `as_int` among them (O-64).
+
+| Operation | Meaning |
+|---|---|
+| `json.parse(text): Result[Json]` | The value that the text writes. |
+| `value.as_object(): Option[Map[String, Json]]` | The entries, in the order of the text, or `None` when the value is not an object. |
+| `value.as_list(): Option[List[Json]]` | The elements, or `None`. |
+| `value.as_string(): Option[String]` | The string, or `None`. |
+| `value.as_int(): Option[Int]` | The number when it is whole and fits an `Int`, or `None`. |
+| `value.as_bool(): Option[Bool]` | `true` or `false`, or `None`. |
+
+## D-57: Variants That Hold Data Come After v1
+
+Adds to D-21 and D-24, which are unchanged.
+
+- **Decision:**
+  - In v1, an enum that a program declares has variants without data.
+  - A variant with a value or with named fields stays a compile error that
+    says "not supported yet". Its fix says to keep the value in a record
+    beside the enum.
+  - D-21 stays the design for the time when they come: a variant carries no
+    data, one value, or named fields.
+  - The part of O-39 that D-52 left, a pattern that binds a field under
+    another name, waits with them.
+- **Why:** No task needs them (D-24). The built-in enum for JSON values was
+  the one reason to bring them in now, and D-56 chose the other form.
+- **Consequence:** `Option` and `Result` are the only types whose variants
+  hold a value.
