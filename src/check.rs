@@ -279,10 +279,19 @@ enum Pending {
         ty: Type,
         span: Span,
     },
+    /// `assert_eq(actual, expected)`. `of_eq` is set for `assert(a == b)`,
+    /// which is answered as the `assert_eq` that it stands for: it holds
+    /// the condition and the right side.
     AssertEq {
         ty: Type,
         span: Span,
         actual: Span,
+        of_eq: Option<(Span, Span)>,
+    },
+    /// The argument of `fake.printed`.
+    Printed {
+        ty: Type,
+        span: Span,
     },
 }
 
@@ -1728,15 +1737,27 @@ impl Checker<'_> {
                     return (K::Unit, Type::Unknown);
                 };
                 if self.in_test {
+                    let fails = matches!(
+                        &value.kind,
+                        ast::ExprKind::Variant { name, .. } if name.name == "Err"
+                    );
+                    let fix = if fails {
+                        "to fail the test at this place, write `assert(false)`; a failure of a function that the test calls is passed on with `?`"
+                    } else {
+                        "a test ends where its block ends: put the code that follows inside an `if`"
+                    };
                     self.report(
                         Diagnostic::new(
                             Code::TestForm,
                             span,
                             "`return` cannot be used in a `test` block",
                         )
-                        .with_fix("a test ends where its block ends: put the code that follows inside an `if`"),
+                        .with_fix(fix),
                     );
-                    self.value(value, None);
+                    // The value is read as what the body of a test may
+                    // pass on, so that an `Err` needs no report about the
+                    // type that it stands for.
+                    self.value(value, Some(&ret));
                     return (K::Unit, Type::Unknown);
                 }
                 let value = self.expect(value, &ret);
@@ -2390,18 +2411,28 @@ impl Checker<'_> {
                 (
                     "asserttrue" | "assertthat" | "expect" | "expecttrue" | "check" | "ensure",
                     [condition, ..],
-                ) => Some(format!(
-                    "write `assert({condition})`; to compare two values, write `assert_eq(actual, expected)`"
-                )),
+                ) => Some(match args.first().map(|arg| &arg.kind) {
+                    // `assert(a == b)` is not the form either.
+                    Some(ast::ExprKind::Binary(BinaryOp::Eq, left, right)) => format!(
+                        "write `assert_eq({}, {})`",
+                        self.snippet(left.span),
+                        self.snippet(right.span)
+                    ),
+                    _ => format!(
+                        "write `assert({condition})`; to compare two values, write `assert_eq(actual, expected)`"
+                    ),
+                }),
                 ("assertfalse" | "expectfalse", [condition, ..]) => {
-                    let joined = matches!(
-                        args.first().map(|arg| &arg.kind),
-                        Some(ast::ExprKind::Binary(..))
-                    );
-                    Some(if joined {
-                        format!("write `assert(!({condition}))`")
-                    } else {
-                        format!("write `assert(!{condition})`")
+                    Some(match args.first().map(|arg| &arg.kind) {
+                        Some(ast::ExprKind::Binary(BinaryOp::Eq, left, right)) => format!(
+                            "write `assert({} != {})`",
+                            self.snippet(left.span),
+                            self.snippet(right.span)
+                        ),
+                        Some(ast::ExprKind::Binary(..)) => {
+                            format!("write `assert(!({condition}))`")
+                        }
+                        _ => format!("write `assert(!{condition})`"),
                     })
                 }
                 ("fail" | "panic" | "unreachable", _) => {
@@ -2567,20 +2598,24 @@ impl Checker<'_> {
         let written: Vec<String> = args.iter().map(|arg| self.snippet(arg.span)).collect();
         match (function, args) {
             ("assert", [condition]) => {
+                // `assert(a == b)` is answered as the `assert_eq(a, b)`
+                // that it stands for. So two lists get the fix for two
+                // lists, and not a form that `assert_eq` refuses as well.
                 if let ast::ExprKind::Binary(BinaryOp::Eq, left, right) = &condition.kind {
-                    self.report(
-                        Diagnostic::new(
-                            Code::Assertion,
-                            condition.span,
-                            "an `assert` of `==` reports only that the condition is false",
-                        )
-                        .with_fix(format!(
-                            "write `assert_eq({}, {})`, which reports both values",
-                            self.snippet(left.span),
-                            self.snippet(right.span)
-                        )),
-                    );
-                    self.value(condition, None);
+                    let (_, left_ty) = self.value(left, None);
+                    let (_, right_ty) = self.value(right, Some(&left_ty));
+                    let of_eq = Some((condition.span, right.span));
+                    if !self.unifier.unify(&left_ty, &right_ty) {
+                        self.mismatch(right.span, &left_ty, &right_ty);
+                        self.assert_of_eq(condition.span, left.span, right.span);
+                    } else if !self.check_assert_eq(&left_ty, span, left.span, of_eq) {
+                        self.pending.push(Pending::AssertEq {
+                            ty: left_ty,
+                            span,
+                            actual: left.span,
+                            of_eq,
+                        });
+                    }
                     return (K::Unit, Type::Unit);
                 }
                 let condition = self.expect(condition, &Type::Bool);
@@ -2603,11 +2638,12 @@ impl Checker<'_> {
                     } else {
                         self.mismatch(expected.span, &actual_ty, &expected_ty);
                     }
-                } else if !self.check_assert_eq(&actual_ty, span, actual.span) {
+                } else if !self.check_assert_eq(&actual_ty, span, actual.span, None) {
                     self.pending.push(Pending::AssertEq {
                         ty: actual_ty,
                         span,
                         actual: actual.span,
+                        of_eq: None,
                     });
                 }
                 (
@@ -2650,21 +2686,54 @@ impl Checker<'_> {
         }
     }
 
+    /// The answer to `assert(a == b)` for two values that `assert_eq`
+    /// takes.
+    fn assert_of_eq(&mut self, condition: Span, left: Span, right: Span) {
+        self.report(
+            Diagnostic::new(
+                Code::Assertion,
+                condition,
+                "an `assert` of `==` reports only that the condition is false",
+            )
+            .with_fix(format!(
+                "write `assert_eq({}, {})`, which reports both values",
+                self.snippet(left),
+                self.snippet(right)
+            )),
+        );
+    }
+
     /// `assert_eq` compares what `==` compares (D-41). Returns `false` when
-    /// the type is not known yet.
-    fn check_assert_eq(&mut self, ty: &Type, span: Span, actual: Span) -> bool {
+    /// the type is not known yet. `of_eq` is set for `assert(a == b)`.
+    fn check_assert_eq(
+        &mut self,
+        ty: &Type,
+        span: Span,
+        actual: Span,
+        of_eq: Option<(Span, Span)>,
+    ) -> bool {
         let other = match self.resolve(ty) {
             Type::Var(_) => return false,
-            Type::Int | Type::Bool | Type::String | Type::Unknown => return true,
+            Type::Int | Type::Bool | Type::String | Type::Unknown => {
+                if let Some((condition, expected)) = of_eq {
+                    self.assert_of_eq(condition, actual, expected);
+                }
+                return true;
+            }
             other => other,
         };
         let shown = self.show(&other);
         let text = self.snippet(actual);
+        let compares = if of_eq.is_some() {
+            "`==` and `assert_eq` compare"
+        } else {
+            "`assert_eq` compares"
+        };
         let diagnostic = Diagnostic::new(
             Code::Assertion,
             span,
             format!(
-                "`assert_eq` compares values of the types `Int`, `Bool`, and `String`, and these are `{shown}`"
+                "{compares} values of the types `Int`, `Bool`, and `String`, and these are `{shown}`"
             ),
         );
         let fix = match &other {
@@ -2712,8 +2781,12 @@ impl Checker<'_> {
             );
             // The arguments are checked against the function all the same,
             // so that an empty map in them needs no second report.
+            // `printed` takes one of two types, so it is left out here.
             match builtins::fake_function(function) {
-                Some(signature) if signature.params.len() == args.len() => {
+                Some(signature)
+                    if signature.fake != ir::Fake::Printed
+                        && signature.params.len() == args.len() =>
+                {
                     for (arg, param) in args.iter().zip(&signature.params) {
                         self.expect_argument(arg, param);
                     }
@@ -2737,8 +2810,30 @@ impl Checker<'_> {
             );
             let similar = builtins::similar_fake_function(function)
                 .and_then(|similar| Some((similar, builtins::fake_function(similar)?)));
+            let types: Vec<Type> = args.iter().map(|arg| self.argument(arg, None).1).collect();
+            // The fix keeps what was written only where the function that
+            // it names takes it.
+            let fits = similar.as_ref().is_some_and(|(_, signature)| {
+                signature.params.len() == types.len()
+                    && types.iter().zip(&signature.params).all(|(ty, param)| {
+                        if signature.fake == ir::Fake::Printed {
+                            matches!(self.resolve(ty), Type::Cap(Cap::Stdout | Cap::Stderr))
+                        } else {
+                            self.unifier.clone().unify(ty, param)
+                        }
+                    })
+            });
+            // An empty map gets its types from the function that the fix
+            // names, so that it needs no report of its own.
+            if let Some((_, signature)) = similar.as_ref().filter(|_| fits) {
+                for (ty, param) in types.iter().zip(&signature.params) {
+                    if signature.fake != ir::Fake::Printed {
+                        self.unifier.unify(ty, param);
+                    }
+                }
+            }
             self.report(match similar {
-                Some((similar, signature)) if signature.params.len() == args.len() => {
+                Some((similar, _)) if fits => {
                     diagnostic.with_fix(format!("write `fake.{similar}({})`", written.join(", ")))
                 }
                 Some((similar, _)) => {
@@ -2746,7 +2841,6 @@ impl Checker<'_> {
                 }
                 None => diagnostic,
             });
-            self.check_all(args);
             return (K::Unit, Type::Unknown);
         };
         if args.len() != signature.params.len() {
@@ -2769,20 +2863,11 @@ impl Checker<'_> {
             && let [stream] = args
         {
             let (value, ty) = self.value(stream, None);
-            match self.resolve(&ty) {
-                Type::Cap(Cap::Stdout | Cap::Stderr) | Type::Unknown => {}
-                Type::Var(_) => self.require(&ty, &Type::Cap(Cap::Stdout), stream.span),
-                other => {
-                    let shown = self.show(&other);
-                    self.report(
-                        Diagnostic::new(
-                            Code::TypeMismatch,
-                            stream.span,
-                            format!("`fake.printed` takes a fake `Stdout` or `Stderr`, found `{shown}`"),
-                        )
-                        .with_fix("make the fake first, as in `let out = fake.stdout()`, pass `out` to the code that prints, and then read `fake.printed(out)`"),
-                    );
-                }
+            if !self.check_printed(&ty, stream.span) {
+                self.pending.push(Pending::Printed {
+                    ty,
+                    span: stream.span,
+                });
             }
             return (K::Fake(signature.fake, vec![value]), signature.ret);
         }
@@ -2792,6 +2877,26 @@ impl Checker<'_> {
             .map(|(arg, param)| self.expect_argument(arg, param))
             .collect();
         (K::Fake(signature.fake, values), signature.ret)
+    }
+
+    /// `fake.printed` takes a `Stdout` or a `Stderr`. Returns `false` when
+    /// the type is not known yet.
+    fn check_printed(&mut self, ty: &Type, span: Span) -> bool {
+        let other = match self.resolve(ty) {
+            Type::Var(_) => return false,
+            Type::Cap(Cap::Stdout | Cap::Stderr) | Type::Unknown | Type::Never => return true,
+            other => other,
+        };
+        let shown = self.show(&other);
+        self.report(
+            Diagnostic::new(
+                Code::TypeMismatch,
+                span,
+                format!("`fake.printed` takes a fake `Stdout` or `Stderr`, found `{shown}`"),
+            )
+            .with_fix("make the fake first, as in `let out = fake.stdout()`, pass `out` to the code that prints, and then read `fake.printed(out)`"),
+        );
+        true
     }
 
     /// A call of a function of a standard module. The functions of `json`
@@ -3804,7 +3909,13 @@ impl Checker<'_> {
             Pending::Discard { ty, span, update } => self.check_discard(ty, *span, update),
             Pending::MapKey { ty, span } => self.check_map_key(ty, *span),
             Pending::Json { ty, span } => self.check_json(ty, *span),
-            Pending::AssertEq { ty, span, actual } => self.check_assert_eq(ty, *span, *actual),
+            Pending::AssertEq {
+                ty,
+                span,
+                actual,
+                of_eq,
+            } => self.check_assert_eq(ty, *span, *actual, *of_eq),
+            Pending::Printed { ty, span } => self.check_printed(ty, *span),
         }
     }
 }
@@ -3998,6 +4109,13 @@ mod tests {
             "`return` cannot be used in a `test` block",
             "put the code that follows inside an `if`",
         );
+        // An `Err` after `return` gets no second report about its type.
+        expect_one(
+            &diagnose_test("  return Err(error(\"boom\"))"),
+            Code::TestForm,
+            "`return` cannot be used in a `test` block",
+            "to fail the test at this place, write `assert(false)`",
+        );
         expect_one(
             &diagnose_test("  let unused = 1\n  assert(true)"),
             Code::UnusedBinding,
@@ -4094,6 +4212,14 @@ mod tests {
                 );
             }
         }
+        // `fake.printed` takes a `Stdout` or a `Stderr`: outside a test it
+        // gets the one report as well.
+        for stream in ["out", "err"] {
+            let diagnostics = diagnose(&format!(
+                "fn peek(out: Stdout, err: Stderr): String {{\n  out.println(\"x\")\n  err.println(\"y\")\n  fake.printed({stream})\n}}\n"
+            ));
+            assert_eq!(codes(&diagnostics), vec![Code::TestForm], "{stream}");
+        }
         // An anonymous function of a function is part of the function.
         expect_one(
             &in_function(
@@ -4116,6 +4242,32 @@ mod tests {
             Code::Assertion,
             "an `assert` of `==` reports only that the condition is false",
             "write `assert_eq(1 + 1, 2)`",
+        );
+        // An `assert` of `==` is answered as the `assert_eq` that it
+        // stands for: one report, with a fix that `assert_eq` takes.
+        expect_one(
+            &diagnose_test("  assert([1] == [1])"),
+            Code::Assertion,
+            "`==` and `assert_eq` compare values of the types `Int`, `Bool`, and `String`, and these are `List[Int]`",
+            "`assert_eq([1].len(), 2)`",
+        );
+        expect_one(
+            &diagnose_test("  assert(origin() == origin())"),
+            Code::Assertion,
+            "and these are `Point`",
+            "`assert_eq(origin().x, ...)`",
+        );
+        expect_one(
+            &diagnose_test(
+                "  let sorted = [2, 1].sort_by(fn(a, b) {\n    assert(a == b)\n    a < b\n  })\n  assert_eq(sorted.len(), 2)",
+            ),
+            Code::Assertion,
+            "an `assert` of `==` reports only that the condition is false",
+            "write `assert_eq(a, b)`",
+        );
+        assert_eq!(
+            codes(&diagnose_test("  assert(1 == \"1\")")),
+            vec![Code::TypeMismatch, Code::Assertion]
         );
         expect_one(
             &diagnose_test("  assert(1)"),
@@ -4240,6 +4392,46 @@ mod tests {
             "the module `fake` has no function `out_files`",
             "write `fake.write_files(files)`, where `files` is a fake `ReadFiles`",
         );
+        // The fix keeps what was written only where the function that it
+        // names takes it.
+        expect_one(
+            &diagnose_test("  fake.writer({\"a\": \"b\"}).write(\"a\", \"b\")?"),
+            Code::UnknownMember,
+            "the module `fake` has no function `writer`",
+            "write `fake.write_files(files)`, where `files` is a fake `ReadFiles`",
+        );
+        expect_one(
+            &diagnose_test("  let files = fake.files({})\n  assert_eq(load(files, \"a\")?, \"\")"),
+            Code::UnknownMember,
+            "the module `fake` has no function `files`",
+            "write `fake.read_files({})`",
+        );
+        expect_one(
+            &diagnose_test("  assert_eq(fake.read(\"a.txt\"), \"\")"),
+            Code::UnknownMember,
+            "the module `fake` has no function `read`",
+            "write `fake.printed(out)`, where `out` is a fake `Stdout` or `Stderr`",
+        );
+        expect_one(
+            &diagnose_test("  let err = fake.stderr()\n  assert_eq(fake.output(err), \"\")"),
+            Code::UnknownMember,
+            "the module `fake` has no function `output`",
+            "write `fake.printed(err)`",
+        );
+        // The stream of `fake.printed` may get its type later.
+        let later = |element: &str| {
+            diagnose_test(&format!(
+                "  let mut streams = []\n  for i in 0..2 {{\n    if i == 1 {{\n      assert_eq(fake.printed(streams[0]), \"\")\n    }}\n    streams = streams.push({element})\n  }}"
+            ))
+        };
+        assert_eq!(later("fake.stderr()"), Vec::new());
+        assert_eq!(later("fake.stdout()"), Vec::new());
+        expect_one(
+            &later("fake.stdin(\"\")"),
+            Code::TypeMismatch,
+            "`fake.printed` takes a fake `Stdout` or `Stderr`, found `Stdin`",
+            "let out = fake.stdout()",
+        );
         expect_one(
             &diagnose_test("  fake.write_files().write(\"a\", \"b\")?"),
             Code::ArgumentCount,
@@ -4291,10 +4483,18 @@ mod tests {
             ("assert_equal(1, 2)", "write `assert_eq(1, 2)`"),
             ("assert_ne(1, 2)", "write `assert(1 != 2)`"),
             ("assertTrue(1 < 2)", "write `assert(1 < 2)`"),
+            // `assert(a == b)` is not the form either.
+            (
+                "assertTrue(origin().x == 0)",
+                "write `assert_eq(origin().x, 0)`",
+            ),
+            ("check(origin().y == 0)", "write `assert_eq(origin().y, 0)`"),
+            // The parser took the `!` away without a report of its own.
+            ("assert_ne!(1, 2)", "write `assert(1 != 2)`"),
             ("assert_false(1 > 2)", "write `assert(!(1 > 2))`"),
             (
                 "assertFalse(origin().x == 1)",
-                "write `assert(!(origin().x == 1))`",
+                "write `assert(origin().x != 1)`",
             ),
             ("expect_false(true)", "write `assert(!true)`"),
             (

@@ -198,6 +198,16 @@ impl World {
             line.push(' ');
             line.push_str(arg);
         }
+        // A whole command line as the program would find its answer, and a
+        // run would look for a program of that name and find none.
+        if program.chars().any(char::is_whitespace) {
+            return Some(Err(ErrorValue::of(
+                ErrorKind::NotFound,
+                format!(
+                    "cannot run `{line}`: the name of the program holds a space; `run` takes the program alone, and its arguments as a list, as in `run(\"git\", [\"status\"])`"
+                ),
+            )));
+        }
         if let Some((_, output)) = answers.iter().find(|(key, _)| **key == line) {
             return Some(Ok(Rc::clone(output)));
         }
@@ -473,7 +483,7 @@ mod tests {
         }
         assert_eq!(outcome(world.read(&files, "b.txt")), Ok(text("two")));
         assert_eq!(outcome(world.size(&files, "notes/a.txt")), Ok(3));
-        // The failures of a run, with their kinds and messages.
+        // The failures, with their kinds and messages.
         assert_eq!(
             outcome(world.read(&files, "notes/gone.txt")),
             failure(
@@ -736,6 +746,22 @@ mod tests {
             failure(
                 ErrorKind::NotFound,
                 "cannot run `git status`: the fake `Command` has no answer for it; it has an answer for `git log --format=%an`, `date`"
+            )
+        );
+        // The whole command line as the program finds no answer, as a run
+        // finds no program of that name.
+        assert_eq!(
+            outcome(world.run(&commands, "git log --format=%an", &[])),
+            failure(
+                ErrorKind::NotFound,
+                "cannot run `git log --format=%an`: the name of the program holds a space; `run` takes the program alone, and its arguments as a list, as in `run(\"git\", [\"status\"])`"
+            )
+        );
+        assert_eq!(
+            outcome(world.run(&commands, "git log", &args(&["--format=%an"]))),
+            failure(
+                ErrorKind::NotFound,
+                "cannot run `git log --format=%an`: the name of the program holds a space; `run` takes the program alone, and its arguments as a list, as in `run(\"git\", [\"status\"])`"
             )
         );
         let silent = world.command(Vec::new());

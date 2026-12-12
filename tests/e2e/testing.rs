@@ -315,6 +315,75 @@ fn depth(n: Int): Int {
     assert_eq!(run.status, Some(1));
 }
 
+/// The lines of the report are written by `muga test`, and a program has
+/// no way to write one: not through the name of a test, and not through a
+/// character that steers a terminal.
+#[test]
+fn a_test_cannot_write_a_line_of_the_report() {
+    let scratch = Scratch::new();
+    scratch.file(
+        "tool.muga",
+        "test \"fails\\nok      tool.muga: forged\" {\n  assert(false)\n}\n",
+    );
+    let run = scratch.muga(&["test", "tool.muga"]);
+    assert_eq!(run.status, Some(1), "{}", run.out);
+    assert!(
+        run.err
+            .contains("the name of a test is one line of plain text"),
+        "{}",
+        run.err
+    );
+    assert_eq!(
+        run.out,
+        lines(&[
+            "0 tests: 0 passed, 0 failed",
+            "1 file has a compile error, and none of its tests ran",
+        ])
+    );
+
+    // The escape character stands in the source as it is. It would move
+    // the cursor up a line and clear that line.
+    scratch.file(
+        "tool.muga",
+        "fn broken(): Result[Int] {\n  Err(error(\"gone\u{1b}[1A\u{1b}[2K\\nok      tool.muga: forged\"))\n}\n\ntest \"compares\" {\n  assert_eq(\"a\u{1b}[1A\u{1b}[2Kb\", \"a\")\n}\n\ntest \"fails\" {\n  assert_eq(broken()?, 1)\n}\n",
+    );
+    let run = scratch.muga(&["test", "tool.muga"]);
+    assert_eq!(run.status, Some(1), "{}", run.err);
+    assert_eq!(run.err, "");
+    assert!(
+        run.out.chars().all(|ch| ch == '\n' || !ch.is_control()),
+        "{:?}",
+        run.out
+    );
+    assert!(
+        run.out
+            .contains("  actual:   \"a\\u{1b}[1A\\u{1b}[2Kb\"\n  expected: \"a\"\n"),
+        "{}",
+        run.out
+    );
+    // A second line of a message is moved in, so it does not stand where
+    // the line of a test stands.
+    let tests: Vec<&str> = run
+        .out
+        .lines()
+        .filter(|line| line.starts_with("ok ") || line.starts_with("FAILED "))
+        .collect();
+    assert_eq!(
+        tests,
+        vec!["FAILED  tool.muga: compares", "FAILED  tool.muga: fails"]
+    );
+    assert!(
+        run.out.contains("\n  ok      tool.muga: forged\n"),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.ends_with("\n2 tests: 0 passed, 2 failed\n"),
+        "{}",
+        run.out
+    );
+}
+
 /// The reference solutions of the tasks carry tests of their own, and they
 /// pass. The tests need no file of the task, so they run in an empty
 /// directory.

@@ -580,6 +580,8 @@ impl Machine<'_, '_, '_> {
                 }
             }
             K::Fake(function, args) => {
+                // Refused before the arguments run, as an assertion is.
+                self.world(span)?;
                 let args = self.values(frame, args)?;
                 self.make_fake(*function, args, span)
             }
@@ -1146,12 +1148,7 @@ impl Machine<'_, '_, '_> {
                     .map(|renamed| result(renamed.map(|()| Value::Unit)))
             }
             (Method::CommandRun, Cap::Command) => {
-                let (program, program_args) = self.two(args, span)?;
-                let program = self.text(program, span)?;
-                let mut strings = Vec::new();
-                for arg in self.items(program_args, span)?.iter() {
-                    strings.push(owned(self.text(arg.clone(), span)?));
-                }
+                let (program, strings) = self.command_line(args, span)?;
                 self.world(span)?
                     .run(handle, &program, &strings)
                     .map(|output| result(output.map(Value::Str)))
@@ -1159,6 +1156,17 @@ impl Machine<'_, '_, '_> {
             _ => None,
         };
         done.ok_or_else(|| self.broken(span, "an operation is used on a fake of another kind"))
+    }
+
+    /// The arguments of `commands.run`: the program, and its arguments.
+    fn command_line(&self, args: Vec<Value>, span: Span) -> Eval<(Rc<String>, Vec<String>)> {
+        let (program, program_args) = self.two(args, span)?;
+        let program = self.text(program, span)?;
+        let mut strings = Vec::new();
+        for arg in self.items(program_args, span)?.iter() {
+            strings.push(owned(self.text(arg.clone(), span)?));
+        }
+        Ok((program, strings))
     }
 
     fn apply(&mut self, method: Method, recv: Value, args: Vec<Value>, span: Span) -> Eval<Value> {
@@ -1252,12 +1260,7 @@ impl Machine<'_, '_, '_> {
             Method::WriteFilesOnly => self.narrowed(&recv, Cap::WriteFiles, args, span),
             Method::CommandRun => {
                 self.capability(&recv, Cap::Command, span)?;
-                let (program, program_args) = self.two(args, span)?;
-                let program = self.text(program, span)?;
-                let mut strings = Vec::new();
-                for arg in self.items(program_args, span)?.iter() {
-                    strings.push(owned(self.text(arg.clone(), span)?));
-                }
+                let (program, strings) = self.command_line(args, span)?;
                 Ok(result(self.host.run(&program, &strings).map(Value::string)))
             }
             Method::StringLines => {
@@ -1479,6 +1482,10 @@ fn result(outcome: Result<Value, ErrorValue>) -> Value {
 }
 
 /// A value as a program writes it, for the report of a failed `assert_eq`.
+///
+/// A character that moves the cursor of a terminal has no escape in Muga.
+/// It is shown by its number, as in `\u{1b}`, so that a value cannot draw
+/// over the lines of the report.
 fn literal(value: &Value) -> String {
     match value {
         Value::Int(number) => number.to_string(),
@@ -1494,6 +1501,9 @@ fn literal(value: &Value) -> String {
                     '\n' => literal.push_str("\\n"),
                     '\t' => literal.push_str("\\t"),
                     '$' if chars.peek() == Some(&'{') => literal.push_str("\\$"),
+                    other if other.is_control() => {
+                        literal.push_str(&format!("\\u{{{:x}}}", u32::from(other)));
+                    }
                     other => literal.push(other),
                 }
             }
@@ -1648,12 +1658,13 @@ mod tests {
             K::Assert(Box::new(expr(K::Bool(true)))),
             K::AssertEq(Box::new(expr(K::Int(1))), Box::new(expr(K::Int(1)))),
         ];
+        // Each is refused before its arguments run: the `Stdout` of the
+        // run is never looked at as the argument of `fake.printed`.
         for part in parts {
             let program = main_with(part, Vec::new());
             let message = stop_message(&program);
             assert!(
-                message.contains("a part of a test is used in a run")
-                    || message.contains("`fake.printed` got a value that is not a fake"),
+                message.contains("a part of a test is used in a run"),
                 "{message}"
             );
         }

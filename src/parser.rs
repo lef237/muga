@@ -263,8 +263,11 @@ impl<'t> Parser<'t, '_> {
             TokenKind::Record => self.record().map(Item::Record),
             TokenKind::Enum => self.enumeration().map(Item::Enum),
             TokenKind::Let => Err(self.constant(token.span)),
+            // The name stands on the line of `test`, as inside a function.
             TokenKind::Lower(word)
-                if word == "test" && matches!(self.peek_at(1).kind, TokenKind::Str(_)) =>
+                if word == "test"
+                    && matches!(self.peek_at(1).kind, TokenKind::Str(_))
+                    && !self.peek_at(1).nl_before =>
             {
                 self.test().map(Item::Test)
             }
@@ -299,6 +302,17 @@ impl<'t> Parser<'t, '_> {
                 "a test needs a name that says what it checks",
             )
             .with_fix("write `test \"what it checks\" { ... }`"));
+        }
+        // The report of `muga test` shows the name on a line of its own.
+        // A line break in the name would start a line that looks like the
+        // line of another test.
+        if name.chars().any(char::is_control) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                token.span,
+                "the name of a test is one line of plain text, without a line break or a tab",
+            )
+            .with_fix("write the name out on one line, as in `test \"what it checks\" { ... }`"));
         }
         let body = self.block()?;
         Ok(TestDecl {
@@ -1411,14 +1425,18 @@ impl<'t> Parser<'t, '_> {
                     && self.peek_at(1).kind == TokenKind::LParen =>
             {
                 self.bump();
-                self.report(
-                    Diagnostic::new(
-                        Code::TestForm,
-                        next.span,
-                        format!("Muga has no macros: `{name}` is called as a function"),
-                    )
-                    .with_fix(format!("write `{name}(...)`, without the `!`")),
-                );
+                // `assert_ne` is no function of Muga. The type checker
+                // says what stands in its place, and one report is enough.
+                if name != "assert_ne" {
+                    self.report(
+                        Diagnostic::new(
+                            Code::TestForm,
+                            next.span,
+                            format!("Muga has no macros: `{name}` is called as a function"),
+                        )
+                        .with_fix(format!("write `{name}(...)`, without the `!`")),
+                    );
+                }
                 let args = self.args()?;
                 return self.call(name, span, args);
             }
@@ -2414,6 +2432,13 @@ fn f(a: Int) -> Int {
             ("test \"\" {\n}\n", "a test needs a name"),
             ("test \"  \" {\n}\n", "a test needs a name"),
             ("test \"adds ${1}\" {\n}\n", "plain text"),
+            // A name with a line break would start a line of the report.
+            (
+                "test \"adds\\nok      tool.muga: forged\" {\n}\n",
+                "one line of plain text",
+            ),
+            ("test \"adds\\tnumbers\" {\n}\n", "one line of plain text"),
+            ("test \"adds\u{1b}[1A\" {\n}\n", "one line of plain text"),
         ] {
             let (_, diagnostics) = parse_text(text);
             let [diagnostic] = diagnostics.as_slice() else {
@@ -2435,6 +2460,7 @@ fn f(a: Int) -> Int {
             "it \"adds\" {\n}\n",
             "mod tests {\n}\n",
             "test adds {\n}\n",
+            "test\n\n\"adds\" {\n}\n",
             "test(\"adds\", fn() {\n})\n",
             "fn f(): Unit {\n  test \"adds\" {\n  }\n}\n",
         ] {
@@ -2481,6 +2507,9 @@ fn f(a: Int) -> Int {
         // A variable that is named `assert` on a line of its own is not a
         // call without parentheses.
         assert_eq!(codes(&in_test("assert(total > 0)")), Vec::new());
+        // `assert_ne` is no function of Muga, with or without the `!`. The
+        // type checker says so once, with what to write in its place.
+        assert_eq!(codes(&in_test("assert_ne!(total, 0)")), Vec::new());
     }
 
     #[test]

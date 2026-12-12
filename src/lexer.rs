@@ -414,7 +414,17 @@ impl Lexer<'_> {
                 span,
                 format!("Muga has no marks such as `{mark}` on an item"),
             );
-            let about_tests = mark.to_ascii_lowercase().contains("test");
+            // `#[test]`, `#[tokio::test]`, `@Test`, `@ParameterizedTest`,
+            // `@pytest.fixture`: a word of the mark is about tests.
+            // `@latest` has no such word.
+            let about_tests = mark
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .any(|word| {
+                    matches!(word, "test" | "tests" | "pytest" | "unittest")
+                        || word.starts_with("test_")
+                        || word.starts_with("Test")
+                        || word.ends_with("Test")
+                });
             self.diagnostics.push(if about_tests {
                 diagnostic.with_fix(
                     "a test is written `test \"what it checks\" { ... }` at the top level",
@@ -711,6 +721,40 @@ mod tests {
 
     /// `#[test]` and `@Test`: the mark of another language is one report,
     /// and the one that marks a test is answered with the `test` block.
+    #[test]
+    fn a_mark_is_about_tests_when_a_word_of_it_is() {
+        let fix_of = |text: &str| {
+            let mut diagnostics = Vec::new();
+            lex(text, &mut diagnostics);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            diagnostic.fix.clone().unwrap_or_default()
+        };
+        for mark in [
+            "#[test]",
+            "#[tokio::test]",
+            "#[cfg(test)]",
+            "@Test",
+            "@ParameterizedTest",
+            "@test_case",
+            "@pytest.mark.parametrize",
+        ] {
+            assert!(
+                fix_of(&format!("{mark}\nfn f(): Int {{\n  1\n}}\n"))
+                    .contains("test \"what it checks\""),
+                "{mark}"
+            );
+        }
+        for mark in ["@latest", "@attested", "#[derive(Debug)]", "@Override"] {
+            assert_eq!(
+                fix_of(&format!("{mark}\nfn f(): Int {{\n  1\n}}\n")),
+                "remove it",
+                "{mark}"
+            );
+        }
+    }
+
     #[test]
     fn a_mark_on_an_item_is_one_report() {
         for (text, mark, fix) in [

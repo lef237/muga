@@ -580,18 +580,57 @@ fn test_source(source: &Source, tally: &mut Tally, streams: &mut Streams<'_>) {
             }
             TestOutcome::Stopped(bug) => Some(bug_report(&bug, source, "test")),
         };
-        let (name, test) = (&source.name, &test.name);
+        // The name of a file can hold any character on some systems.
+        let title: String = format!("{}: {}", source.name, test.name)
+            .chars()
+            .map(visible)
+            .collect();
         match reason {
             None => {
                 tally.passed += 1;
-                say(streams.out, &format!("ok      {name}: {test}\n"));
+                say(streams.out, &format!("ok      {title}\n"));
             }
             Some(reason) => {
                 tally.failed += 1;
-                say(streams.out, &format!("FAILED  {name}: {test}\n{reason}\n"));
+                say(
+                    streams.out,
+                    &format!("FAILED  {title}\n{}\n", block_of(&reason)),
+                );
             }
         }
     }
+}
+
+/// A character that steers a terminal could hide or redraw lines of the
+/// report, so the report shows a mark in its place.
+fn visible(ch: char) -> char {
+    if ch.is_control() {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        ch
+    }
+}
+
+/// The lines under `FAILED`, so that no text of the program is read as a
+/// line of the report. The reason holds such text: a message of an `Error`,
+/// and a line of the source. Only the first line and `call stack:` start
+/// at the left edge, where the line of a test starts: a further line of a
+/// message is moved in.
+fn block_of(reason: &str) -> String {
+    let mut block = String::new();
+    for (index, line) in reason.lines().enumerate() {
+        let placed =
+            index == 0 || line.is_empty() || line.starts_with(' ') || line == "call stack:";
+        if !placed {
+            block.push_str("  ");
+        }
+        block.extend(
+            line.chars()
+                .map(|ch| if ch == '\t' { ch } else { visible(ch) }),
+        );
+        block.push('\n');
+    }
+    block
 }
 
 /// The last lines of the report, and the exit status. `status` is what the
@@ -779,7 +818,12 @@ mod tests {
     /// Runs the tests of a file from its text, as `muga test tool.muga`
     /// does.
     fn tests_of(source: &str) -> Run {
-        let source = Source::new("tool.muga".to_string(), source.to_string());
+        tests_in("tool.muga", source)
+    }
+
+    /// The same, for a file of another name.
+    fn tests_in(name: &str, source: &str) -> Run {
+        let source = Source::new(name.to_string(), source.to_string());
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut streams = Streams {
             out: &mut out,
@@ -791,7 +835,7 @@ mod tests {
         };
         let mut tally = Tally::default();
         test_source(&source, &mut tally, &mut streams);
-        let status = test_summary(&tally, "tool.muga", STATUS_OK, &mut streams);
+        let status = test_summary(&tally, name, STATUS_OK, &mut streams);
         Run {
             status,
             out: text(out),
@@ -858,6 +902,69 @@ fn count(files: ReadFiles, dir: String, out: Stdout): Result[Unit] {
             run.out
         );
         assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_report_shows_no_character_that_steers_a_terminal() {
+        // The escape character and the carriage return are in the source
+        // as they are: Muga has no escape for them.
+        let run = tests_of(
+            "fn broken(): Result[Int] {\n  Err(error(\"gone\u{1b}[2K\\nok      tool.muga: forged\"))\n}\n\ntest \"compares\" {\n  assert_eq(\"a\u{1b}[1A\rb\", \"a\")\n}\n\ntest \"fails\" {\n  assert_eq(broken()?, 1)\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert!(
+            run.out.chars().all(|ch| ch == '\n' || !ch.is_control()),
+            "{:?}",
+            run.out
+        );
+        // The values show the character by its number, and the line of the
+        // source and the message show a mark in its place.
+        assert!(
+            run.out.contains(
+                " 6 |   assert_eq(\"a\u{fffd}[1A\u{fffd}b\", \"a\")\n   |   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  actual:   \"a\\u{1b}[1A\\u{d}b\"\n  expected: \"a\"\n"
+            ),
+            "{}",
+            run.out
+        );
+        // A second line of a message is moved in: it does not stand where
+        // the line of a test stands.
+        assert!(
+            run.out.contains(
+                "error: a failure ended the test: gone\u{fffd}[2K\n  ok      tool.muga: forged\n  --> "
+            ),
+            "{}",
+            run.out
+        );
+        let at_the_edge: Vec<&str> = run
+            .out
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .collect();
+        assert_eq!(
+            at_the_edge,
+            vec![
+                "FAILED  tool.muga: compares",
+                "error: the assertion failed: the two values differ",
+                "FAILED  tool.muga: fails",
+                "error: a failure ended the test: gone\u{fffd}[2K",
+                "2 tests: 0 passed, 2 failed",
+            ]
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    /// The name of a file can hold a line break on some systems.
+    #[test]
+    fn the_name_of_a_file_does_not_start_a_line_of_the_report() {
+        let run = tests_in(
+            "a\nok      b.muga: forged.muga",
+            "test \"passes\" {\n  assert(true)\n}\n",
+        );
+        assert_eq!(
+            run.out,
+            "ok      a\u{fffd}ok      b.muga: forged.muga: passes\n1 test: 1 passed, 0 failed\n"
+        );
+        assert_eq!(run.status, STATUS_OK);
     }
 
     #[test]
