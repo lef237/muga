@@ -610,6 +610,41 @@ This is the state after `muga test`.
 - **Two reports can appear for one mistake.** `#[test]` above
   `fn test_x() {` gives one for each line, and so does `assert!(a == b)`:
   one for the `!`, and one for the `==`. Each fix is right for its part.
+- **A second reader looked for ways around the grants, and found none.**
+  It was given the change and not the review above. It tried each wall
+  with programs, and ran 20,000 changed programs through `muga check` and
+  `muga test` without a crash. What it did find is fixed, each with a
+  test:
+  - The name of a test could hold a line break, and so write a line of the
+    report that looks like the line of another test. A name is now one
+    line. The same was true of a message of an `Error` with a line break,
+    which the reader did not name: a second line of a message is now
+    moved in. A character that steers a terminal is no longer written as
+    it is in a value, in a message, or in a line of the source.
+  - Six `fix:` lines named a form that is an error as well, such as
+    `assert(n == 2)` for `check(n == 2)`, and `assert_eq(a, b)` for two
+    lists. `assert(a == b)` is now answered as the `assert_eq` that it
+    stands for.
+  - `fake.printed` refused a `Stderr` whose type was known only later.
+  - `run("git status", [])` found the answer for `git status` in a fake,
+    and finds no program in a run. A fake now has no answer for a program
+    whose name holds a space.
+- **Taking a wall away makes a test fail.** In a copy of the sources, the
+  checker was changed to take `fake` in every function: a unit test and
+  `a_fake_is_made_only_in_a_test_block` failed, and the evaluator still
+  stopped the run. With the wall of the evaluator taken away as well, a
+  third test failed, and the program still read the fake and not the file
+  on disk.
+- **Left as it is, and wider than `muga test`.** `muga check` and
+  `muga run` show a line of the source and a message of an `Error` as they
+  are, also with a character that steers a terminal. The report of
+  `muga test` replaces such a character, and the other two commands do
+  not yet. That is a change to what they print, and it is not part of
+  this step.
+- **A fake and a run differ in three ways that the documents name.** A
+  fake resolves `..` in a path as text, so `nosuch/../a.txt` is `a.txt`.
+  A directory need not exist before a `write`. Where a run passes on the
+  words of the operating system, the fake has words of its own.
 - **What a fake cannot stand for.** A fake file holds text, a fake
   `Stdin` never fails, and a fake `Command` fails in one way: it has no
   answer. So a test cannot show a program what a failed `git` printed, or
@@ -622,10 +657,10 @@ This is the state after `muga test`.
   sketch in the form that was not chosen. `muga check redesign/tasks`
   fails for the same reason. The end-to-end test runs `muga test` on each
   solution.
-- **Size.** `src/` has about 18,900 lines, and about 12,200 of them are
-  not tests. `muga test` added about 1,700 lines that are not tests.
-  About 420 are the fakes, about 420 are in the checker, about 340 in the
-  evaluator, about 170 in the command line, and about 150 in the parser.
+- **Size.** `src/` has about 19,300 lines, and about 12,400 of them are
+  not tests. `muga test` added about 1,900 lines that are not tests.
+  About 430 are the fakes, about 540 are in the checker, about 350 in the
+  evaluator, about 210 in the command line, and about 170 in the parser.
   Most of what the checker and the parser got is diagnostics for the
   habits above.
 

@@ -753,8 +753,8 @@ test "fails without an argument, and prints nothing" {
 ```
 
 - A test is `test "name" { ... }` at the top level, in the same file as the
-  code that it checks. The name is plain text, and a file has each name
-  once. A test takes nothing.
+  code that it checks. The name is one line of plain text, and a file has
+  each name once. A test takes nothing.
 - The body is statements. It gives no value: it does not end with
   `Ok(unit)`. `?` works in it, and a failure that `?` passes on fails the
   test. `return` is an error in it.
@@ -786,7 +786,7 @@ real file, program, variable, or stream. This is the whole list:
 | `fake.printed(out): String` | Everything that was printed so far to a fake `Stdout` or `Stderr`, with the line break of each `println`. |
 | `fake.read_files(files): ReadFiles` | Files in memory, from a `Map[String, String]`: each key is a path, and its value is the text of the file. |
 | `fake.write_files(files): WriteFiles` | A `WriteFiles` that writes into the files of a fake `ReadFiles`. What the code wrote is read back from that `ReadFiles`. |
-| `fake.command(answers): Command` | A `Command` that runs nothing, from a `Map[String, String]`: each key is a program and its arguments joined by single spaces, and its value is the output. `run` of any other command line is an `Err`. |
+| `fake.command(answers): Command` | A `Command` that runs nothing, from a `Map[String, String]`: each key is a program and its arguments joined by single spaces, and its value is the output. `run` of any other command line is an `Err`. So is `run("git status", [])`, as in a run: the program is `"git"`, and `"status"` goes into the list. |
 | `fake.env(variables): Env` | An `Env` from a `Map[String, String]` of names and values. A name that is not in the map is not set: `get` gives `Ok(None)`. |
 
 - A fake with nothing in it takes an empty map or list: `fake.read_files({})`,
@@ -869,7 +869,7 @@ ok      count.muga: fails without an argument, and prints nothing
 |---|---|
 | 0 | Every test passed, or there is no test. |
 | 1 | A test failed, or a file has a compile error. No test of a file with a compile error runs. |
-| 2 | The command could not start: a path that does not exist, a directory without a `.muga` file, or a bad flag. |
+| 2 | A file could not be read, a directory has no `.muga` file, or the command line is wrong. |
 
 A test fails when an assertion fails, when `?` passes a failure on, and
 when the code stops on a bug, such as `xs[i]` out of range. The tests after

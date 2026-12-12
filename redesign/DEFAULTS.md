@@ -184,8 +184,11 @@ capability type and one that reads a fake back.
   - A file holds text. The tree has no links.
   - `only` limits a fake as it limits a capability of a run, by the path as
     written.
-  - A failure has the kind and the message of the same failure in a run,
-    as in ``cannot read `a.txt`: it does not exist``.
+  - A failure has the kind of the same failure in a run. It has the same
+    message where the runtime words the failure itself, as in
+    ``cannot read `a.txt`: it does not exist``. Where a run passes on the
+    words of the operating system, as for a `read` of a directory, the
+    fake has words of its own.
   - A map that does not make a tree is a mistake of the test, and it stops
     the test as a bug does (SPEC.md section 9.2): a path that names no
     file, such as `""` or `.`; one file under two spellings, such as
@@ -194,7 +197,8 @@ capability type and one that reads a fake back.
 - A fake `Command` runs nothing. The key of an answer is the program and
   its arguments, joined by one space each, as in `git log --format=%an`. A
   command line without an answer is an `Err`, and its message lists the
-  command lines that have one.
+  command lines that have one. A program whose name holds a space has no
+  answer, so `run("git status", [])` fails in a test as it fails in a run.
 - A fake `Env` grants every variable. A variable that the map does not have
   is not set, so `get` gives `Ok(None)` for it.
 
@@ -264,7 +268,9 @@ compile error, and its fix shows the function of `fake` for that type.
 **Proposed:**
 
 - `test "name" { ... }` is a top-level item. The name is a string without
-  `${...}`. It is not empty, and a file has it once.
+  `${...}`, on the line of `test`. It is not empty, it holds no line break
+  and no tab, and a file has it once. So a name cannot start a line of the
+  report.
 - The body is a block that gives no value. It does not end with `Ok(unit)`.
 - `expr?` works in the body. A failure that `?` passes on ends the test,
   and the test has failed.
@@ -303,7 +309,9 @@ gets a compile error that says to return an `Err`. All are loud.
 - Neither takes a message. The report of a failure shows the line, and for
   `assert_eq` both values. A `String` is shown as a program writes it, with
   its quotes and with `\n` for a line break, so a space at the end or a
-  missing line break is visible.
+  missing line break is visible. A character that steers a terminal is
+  shown by its number, as in `\u{1b}`. Muga has no such escape: the form
+  is that of the report only.
 - A failed assertion ends its test. Nothing catches it.
 - `assert(a == b)` is a compile error whose fix is `assert_eq(a, b)`, so
   the check has one spelling (D-08). `assert(a != b)` stays: there is no
@@ -354,6 +362,14 @@ whose fix shows the length and one element. That is loud.
   assertion failed; a failure ended the test, which shows the message, the
   context, and the kind of the `Error`, and the `?` that passed it on; and
   the test stopped on a bug, which shows the call stack as a run does.
+- A program cannot write a line of the report. Under `FAILED`, only the
+  line `error:` and the line `call stack:` start at the left edge, where
+  the line of a test starts: a second line of a message is moved in by two
+  spaces. In a message of an `Error`, in a line of the source, and in the
+  name of a file, a character that steers a terminal is replaced by a
+  mark.
+- A file under a directory that cannot be read gives status 2, as with
+  `muga check`. The tests of the other files still run.
 - The exit statuses:
 
 | Status | Meaning |

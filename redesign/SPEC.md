@@ -694,7 +694,8 @@ test "fails for a file that does not exist" {
 A `test` block (O-66):
 
 - `test "name" { ... }` is a top-level item in any file (D-16). The name is
-  a string without `${...}`. It is not empty, and a file has it once.
+  a string without `${...}`, on the line of `test`. It is not empty, it
+  holds no line break and no tab, and a file has it once.
 - A test takes nothing. It calls the functions of the file, also `main`.
 - The body is a block that gives no value. It does not end with
   `Ok(unit)`, and a last expression that is not `Unit` is a value that is
@@ -761,14 +762,20 @@ reads back what was printed:
   - A file holds text. The tree has no links.
   - `only` limits a fake as it limits a capability of a run (section
     10.1), by the path as written.
-  - A failure has the kind and the message of the same failure in a run.
+  - A failure has the kind of the same failure in a run. It has the same
+    message where the runtime words the failure itself, as in
+    ``cannot read `a.txt`: it does not exist``. Where a run passes on the
+    words of the operating system, as for a `read` of a directory, the
+    fake has words of its own.
   - A map that does not make a tree stops the test as a bug does (section
     9.2): a path that names no file, one file under two spellings, and a
     path that is a file and also the directory of another file.
 - A fake `Command` runs nothing. The key of an answer is the program and
   its arguments, joined by one space each, as in `git log --format=%an`.
   A command line without an answer is an `Err` of kind `NotFound`, and its
-  message lists the command lines that have one.
+  message lists the command lines that have one. A program whose name
+  holds a space has no answer: `run("git status", [])` fails in a test, as
+  it finds no program in a run.
 - A fake `Env` grants every variable. A variable that the map does not
   have is not set, so `get` gives `Ok(None)` for it.
 
@@ -837,6 +844,10 @@ Given a directory, `muga check` checks every `.muga` file under it
 | 1 | A test failed, or a file has a compile error. |
 | 2 | The command did not start: a path that cannot be read, a directory with no `.muga` file, or a bad command line. |
 
+A file under a directory that cannot be read, such as one that is not
+UTF-8, gives status 2 as well, as with `muga check`. The tests of the
+other files still run.
+
 The layout of the report is Provisional:
 
 ```text
@@ -855,6 +866,14 @@ ok      count.muga: fails without an argument, and prints nothing
 
 - The two values of an `assert_eq` are shown as a program writes them: a
   `String` with its quotes and its escapes.
+- A program cannot write a line of the report. The name of a test is one
+  line. Under `FAILED`, only the line `error:` and the line `call stack:`
+  start at the left edge, where the line of a test starts: a second line
+  of a message is moved in by two spaces. A character that steers a
+  terminal is never written as it is: a value shows it by its number, as
+  in `\u{1b}`, and a message, a line of the source, or the name of a file
+  shows a mark in its place. Muga has no such escape: the form is that of
+  the report only.
 - A failure that `?` passed on shows what `muga run` shows for an `Err`
   from `main`, and the place of the `?`. A stop on a bug shows the report
   of section 9.2, with "the test stopped".
