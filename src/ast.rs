@@ -9,6 +9,7 @@ pub struct Module {
 pub enum Item {
     Fn(FnDecl),
     Record(RecordDecl),
+    Enum(EnumDecl),
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +34,12 @@ pub struct Param {
 pub struct RecordDecl {
     pub name: Ident,
     pub fields: Vec<Param>,
+}
+
+/// An enum whose variants carry no data.
+pub struct EnumDecl {
+    pub name: Ident,
+    pub variants: Vec<Ident>,
 }
 
 /// A type as written, such as `List[String]`.
@@ -140,6 +147,42 @@ pub enum ExprKind {
         params: Vec<Ident>,
         body: Block,
     },
+    /// `match subject { pattern => body, ... }`
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<Arm>,
+    },
+}
+
+/// One arm of a `match`.
+pub struct Arm {
+    pub pattern: Pattern,
+    pub body: ArmBody,
+}
+
+/// What an arm gives: an expression, or a block after `=>`.
+pub enum ArmBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+pub enum PatternKind {
+    /// `_`
+    Any,
+    /// `None`, `Some(value)`, `Some(_)`, and a variant of an enum.
+    Variant { name: Ident, value: Option<Binding> },
+}
+
+/// What a pattern does with the value that a variant holds.
+pub enum Binding {
+    /// `_`
+    Ignored,
+    Name(Ident),
 }
 
 pub enum Else {

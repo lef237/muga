@@ -6,27 +6,36 @@
 pub enum Cap {
     Args,
     Stdout,
+    Stderr,
+    Stdin,
     ReadFiles,
     WriteFiles,
     Command,
+    Env,
 }
 
 impl Cap {
-    pub const ALL: [Cap; 5] = [
+    pub const ALL: [Cap; 8] = [
         Cap::Args,
         Cap::Stdout,
+        Cap::Stderr,
+        Cap::Stdin,
         Cap::ReadFiles,
         Cap::WriteFiles,
         Cap::Command,
+        Cap::Env,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Cap::Args => "Args",
             Cap::Stdout => "Stdout",
+            Cap::Stderr => "Stderr",
+            Cap::Stdin => "Stdin",
             Cap::ReadFiles => "ReadFiles",
             Cap::WriteFiles => "WriteFiles",
             Cap::Command => "Command",
+            Cap::Env => "Env",
         }
     }
 
@@ -35,10 +44,11 @@ impl Cap {
     /// program has (section 10.3).
     pub fn flag(self) -> Option<&'static str> {
         match self {
-            Cap::Args | Cap::Stdout => None,
+            Cap::Args | Cap::Stdout | Cap::Stderr | Cap::Stdin => None,
             Cap::ReadFiles => Some("--read <path>"),
             Cap::WriteFiles => Some("--write <path>"),
             Cap::Command => Some("--exec <program>"),
+            Cap::Env => Some("--env <NAME>"),
         }
     }
 }
@@ -58,6 +68,8 @@ pub enum Type {
     Entry(Box<Type>, Box<Type>),
     /// A record, by its index in the program.
     Record(usize),
+    /// An enum that the program declares, by its index in the program.
+    Enum(usize),
     Fn(Vec<Type>, Box<Type>),
     Cap(Cap),
     /// A type that inference has not determined yet.

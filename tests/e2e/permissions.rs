@@ -124,6 +124,16 @@ fn main(out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
 }
 ";
 
+/// Prints the environment variable named by the first argument.
+const ENV_READER: &str = "\
+fn main(env: Env, args: Args, out: Stdout): Result[Unit] {
+  let name = args.list().get(0).or_err(\"usage: env-reader <name>\")?
+  out.println(\"reading\")
+  out.println(env.get(name)?.or(\"(not set)\"))
+  Ok(unit)
+}
+";
+
 fn scratch() -> Scratch {
     let scratch = Scratch::new();
     scratch.file("input/a.txt", "alpha\n");
@@ -139,6 +149,7 @@ fn scratch() -> Scratch {
     scratch.file("renamer.muga", RENAMER);
     scratch.file("narrow.muga", NARROW_READER);
     scratch.file("narrow-writer.muga", NARROW_WRITER);
+    scratch.file("env-reader.muga", ENV_READER);
     scratch
 }
 
@@ -652,6 +663,74 @@ fn a_program_that_was_not_granted_does_not_run() {
     assert_denied(&run, "--exec");
 }
 
+/// Runs `env-reader.muga` with a grant for each name in `granted`, and asks
+/// it for the variable `asked`. Two variables of the tests are set: a
+/// greeting and a secret.
+fn read_variable(scratch: &Scratch, granted: &[&str], asked: &str) -> crate::support::Run {
+    let mut command = crate::support::muga(&scratch.path(""), &["run", "env-reader.muga"]);
+    for name in granted {
+        command.args(["--env", name]);
+    }
+    command
+        .args(["--", asked])
+        .env("MUGA_TEST_GREETING", "hello")
+        .env("MUGA_TEST_SECRET", "the secret")
+        .env_remove("MUGA_TEST_ABSENT");
+    crate::support::run(&mut command)
+}
+
+#[test]
+fn a_granted_variable_is_read() {
+    let scratch = scratch();
+    let run = read_variable(&scratch, &["MUGA_TEST_GREETING"], "MUGA_TEST_GREETING");
+    assert_eq!(run.status, Some(0), "{}", run.err);
+    assert_eq!(run.out, "reading\nhello\n");
+
+    // A variable that is granted and not set is told apart from one that is
+    // not granted.
+    let run = read_variable(&scratch, &["MUGA_TEST_ABSENT"], "MUGA_TEST_ABSENT");
+    assert_eq!(run.status, Some(0), "{}", run.err);
+    assert_eq!(run.out, "reading\n(not set)\n");
+}
+
+#[test]
+fn a_variable_that_was_not_granted_is_not_read() {
+    let scratch = scratch();
+    let run = read_variable(&scratch, &["MUGA_TEST_GREETING"], "MUGA_TEST_SECRET");
+    assert_denied(&run, "--env MUGA_TEST_SECRET");
+    assert_eq!(run.out, "reading\n");
+
+    // The answer does not tell whether the variable is set.
+    let absent = read_variable(&scratch, &["MUGA_TEST_GREETING"], "MUGA_TEST_ABSENT");
+    assert_denied(&absent, "--env MUGA_TEST_ABSENT");
+    assert_eq!(
+        absent.err.replace("MUGA_TEST_ABSENT", "MUGA_TEST_SECRET"),
+        run.err
+    );
+
+    // A grant names one variable: not the variables that start with the
+    // name, and not the name in another case.
+    for granted in ["MUGA_TEST", "MUGA_TEST_SECRE", "muga_test_secret"] {
+        let run = read_variable(&scratch, &[granted], "MUGA_TEST_SECRET");
+        assert_denied(&run, "--env MUGA_TEST_SECRET");
+    }
+}
+
+/// `--env` names a variable. It cannot give one a value, so the command
+/// line never changes what the program reads.
+#[test]
+fn an_env_grant_does_not_set_a_variable() {
+    let scratch = scratch();
+    let run = read_variable(
+        &scratch,
+        &["MUGA_TEST_GREETING=changed"],
+        "MUGA_TEST_GREETING",
+    );
+    assert_eq!(run.status, Some(2));
+    assert_eq!(run.out, "");
+    assert!(run.err.contains("does not set it"), "{}", run.err);
+}
+
 #[test]
 fn a_program_does_not_start_without_the_grants_that_main_asks_for() {
     let scratch = scratch();
@@ -667,6 +746,11 @@ run it again with a grant for each, after the file name
 "
     );
     assert_eq!(scratch.read("output/new.txt"), None);
+
+    let run = read_variable(&scratch, &[], "MUGA_TEST_SECRET");
+    assert_eq!(run.status, Some(2));
+    assert_eq!(run.out, "");
+    assert!(run.err.contains("env: Env   --env <NAME>"), "{}", run.err);
 
     // A grant of another kind does not stand in for the missing one.
     let run = scratch.muga(&[
@@ -715,6 +799,81 @@ fn main(files: ReadFiles, out: Stdout): Result[Unit] {
     assert_eq!(run.status, Some(2));
     assert_eq!(run.out, "");
     assert!(run.err.contains("`files` is not declared"), "{}", run.err);
+}
+
+/// The environment, standard input, and standard error are reached through
+/// capabilities too. A function that was not handed one cannot name it, and
+/// a grant on the command line does not change that.
+#[test]
+fn a_program_cannot_reach_the_environment_or_the_input_on_its_own() {
+    let scratch = scratch();
+    for (name, body) in [
+        ("env", "env.get(\"MUGA_TEST_SECRET\")?.or(\"none\")"),
+        ("input", "input.read()?"),
+        ("Env", "Env.get(\"MUGA_TEST_SECRET\")?.or(\"none\")"),
+        ("Stdin", "Stdin.read()?"),
+    ] {
+        scratch.file(
+            "sneaky.muga",
+            &format!(
+                "fn main(out: Stdout): Result[Unit] {{\n  out.println({body})\n  Ok(unit)\n}}\n"
+            ),
+        );
+        let mut command = crate::support::muga(
+            &scratch.path(""),
+            &["run", "sneaky.muga", "--env", "MUGA_TEST_SECRET"],
+        );
+        command.env("MUGA_TEST_SECRET", "the secret");
+        let run = crate::support::run(crate::support::stdin_from(
+            &mut command,
+            &scratch.path("secret.txt"),
+        ));
+        assert_eq!(run.status, Some(2), "{name}: {}", run.err);
+        assert_eq!(run.out, "", "{name}");
+        assert!(run.err.contains("error[E"), "{name}: {}", run.err);
+        assert!(!run.err.contains("the secret"), "{name}: {}", run.err);
+    }
+}
+
+/// A pattern of a `match` names a value that the program already holds. It
+/// does not turn another value into a capability.
+#[test]
+fn a_pattern_cannot_make_up_a_capability() {
+    let scratch = scratch();
+    for (subject, pattern) in [
+        ("args.list().get(0)", "Some(fake)"),
+        ("args.list().get(0).or_err(\"none\")", "Err(fake)"),
+        ("args.list().get(0).or_err(\"none\")", "Ok(fake)"),
+        ("args.list().len()", "Some(fake)"),
+        ("args.list().get(0)", "Stolen(fake)"),
+    ] {
+        scratch.file(
+            "forged.muga",
+            &format!(
+                "\
+fn steal(files: ReadFiles, path: String): Result[String] {{
+  files.read(path)
+}}
+
+fn main(args: Args, out: Stdout): Result[Unit] {{
+  match {subject} {{
+    {pattern} => out.println(steal(fake, \"secret.txt\")?),
+    _ => out.println(\"none\"),
+  }}
+  Ok(unit)
+}}
+"
+            ),
+        );
+        let run = scratch.muga(&["run", "forged.muga", "--read", ".", "--", "secret.txt"]);
+        assert_eq!(run.status, Some(2), "{subject} {pattern}: {}", run.err);
+        assert_eq!(run.out, "", "{subject} {pattern}");
+        assert!(
+            run.err.contains("error[E"),
+            "{subject} {pattern}: {}",
+            run.err
+        );
+    }
 }
 
 /// A value of a capability type comes only from `main`. An expression that

@@ -53,9 +53,13 @@ fn work() -> u8 {
     let out_is_terminal = stdout.is_terminal();
     let mut out = BufWriter::new(stdout.lock());
     let mut err = io::stderr().lock();
+    let mut input = io::stdin().lock();
+    let variable = |name: &str| env::var_os(name);
     let mut streams = cli::Streams {
         out: &mut out,
         err: &mut err,
+        input: &mut input,
+        env: &variable,
         out_is_terminal,
         stack_bytes: STACK_BYTES,
     };

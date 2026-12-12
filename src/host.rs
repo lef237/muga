@@ -1,15 +1,17 @@
 //! What the runtime gives a program (`redesign/SPEC.md`, section 10).
 //!
-//! A program reaches files, other programs, and its output only through
-//! this module, and every access to a file or a program is checked here
-//! against the grants of `muga run`. The evaluator has no other way out, so
-//! this is where promise 3 is kept.
+//! A program reaches files, other programs, the environment, its input,
+//! and its output only through this module, and every access to a file, a
+//! program, or an environment variable is checked here against the grants
+//! of `muga run`. The evaluator has no other way out, so this is where
+//! promise 3 is kept.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 use crate::types::Cap;
 use crate::value::{ErrorKind, ErrorValue};
@@ -21,16 +23,19 @@ pub struct Grants {
     pub read: Vec<String>,
     pub write: Vec<String>,
     pub exec: Vec<String>,
+    /// The names of the environment variables.
+    pub env: Vec<String>,
 }
 
 impl Grants {
     /// Whether the command line grants a capability.
     pub fn include(&self, cap: Cap) -> bool {
         match cap {
-            Cap::Args | Cap::Stdout => true,
+            Cap::Args | Cap::Stdout | Cap::Stderr | Cap::Stdin => true,
             Cap::ReadFiles => !self.read.is_empty(),
             Cap::WriteFiles => !self.write.is_empty(),
             Cap::Command => !self.exec.is_empty(),
+            Cap::Env => !self.env.is_empty(),
         }
     }
 }
@@ -44,10 +49,45 @@ pub struct Setup {
     pub cwd: PathBuf,
 }
 
-/// Why a write to standard output did not happen.
+/// What the process around a run gives it.
+pub struct Io<'a> {
+    pub out: &'a mut dyn Write,
+    /// Whether each line of standard output is written at once, which a
+    /// person at a terminal expects. Otherwise the output is written in
+    /// larger pieces.
+    pub flush_each_line: bool,
+    pub err: &'a mut dyn Write,
+    pub input: &'a mut dyn Read,
+    /// The value of an environment variable of the process, by its name.
+    pub env: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
+#[cfg(test)]
+impl<'a> Io<'a> {
+    /// Standard output alone, for a test: standard input is empty, no
+    /// environment variable is set, and standard error leads nowhere.
+    pub fn with_out(out: &'a mut dyn Write, flush_each_line: bool) -> Io<'a> {
+        Io {
+            out,
+            flush_each_line,
+            err: Box::leak(Box::new(io::sink())),
+            input: Box::leak(Box::new(io::empty())),
+            env: &no_variables,
+        }
+    }
+}
+
+/// An environment without variables, for a test.
+#[cfg(test)]
+pub fn no_variables(_: &str) -> Option<OsString> {
+    None
+}
+
+/// Why a write to standard output or standard error did not happen.
 pub enum OutputError {
     /// The reader closed the pipe, as in `tool | head`.
     Closed,
+    /// What could not be written, and why.
     Failed(String),
 }
 
@@ -109,18 +149,18 @@ enum Last {
 pub struct Host<'a> {
     /// The arguments after `--`.
     pub args: Vec<String>,
-    out: &'a mut dyn Write,
-    /// Whether each line is written at once, which a person at a terminal
-    /// expects. Otherwise the output is written in larger pieces.
-    flush_each_line: bool,
+    io: Io<'a>,
+    /// Standard input, once it is read.
+    input: Option<Result<Rc<String>, ErrorValue>>,
     cwd: PathBuf,
     read: Vec<Grant>,
     write: Vec<Grant>,
     exec: Vec<String>,
+    env: Vec<String>,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(setup: Setup, out: &'a mut dyn Write, flush_each_line: bool) -> Host<'a> {
+    pub fn new(setup: Setup, io: Io<'a>) -> Host<'a> {
         let grants = |paths: &[String]| -> Vec<Grant> {
             paths
                 .iter()
@@ -131,30 +171,102 @@ impl<'a> Host<'a> {
             read: grants(&setup.grants.read),
             write: grants(&setup.grants.write),
             exec: setup.grants.exec,
+            env: setup.grants.env,
             args: setup.args,
-            out,
-            flush_each_line,
+            io,
+            input: None,
             cwd: setup.cwd,
         }
     }
 
-    // ----- Stdout -----
+    // ----- Stdout and Stderr -----
 
     /// Writes a line to standard output.
     pub fn println(&mut self, text: &str) -> Result<(), OutputError> {
-        let mut written = self
-            .out
+        let out = &mut self.io.out;
+        let mut written = out
             .write_all(text.as_bytes())
-            .and_then(|()| self.out.write_all(b"\n"));
-        if self.flush_each_line {
-            written = written.and_then(|()| self.out.flush());
+            .and_then(|()| out.write_all(b"\n"));
+        if self.io.flush_each_line {
+            written = written.and_then(|()| out.flush());
         }
-        written.map_err(output_error)
+        written.map_err(|error| output_error("standard output", &error))
+    }
+
+    /// Writes a line to standard error, at once. What the program printed
+    /// before it is written out first, so that the two streams keep the
+    /// order of the program where they lead to one place.
+    pub fn eprintln(&mut self, text: &str) -> Result<(), OutputError> {
+        self.finish()?;
+        let mut line = String::with_capacity(text.len() + 1);
+        line.push_str(text);
+        line.push('\n');
+        let err = &mut self.io.err;
+        err.write_all(line.as_bytes())
+            .and_then(|()| err.flush())
+            .map_err(|error| output_error("standard error", &error))
     }
 
     /// Writes out what is still buffered.
     pub fn finish(&mut self) -> Result<(), OutputError> {
-        self.out.flush().map_err(output_error)
+        self.io
+            .out
+            .flush()
+            .map_err(|error| output_error("standard output", &error))
+    }
+
+    // ----- Stdin -----
+
+    /// All of standard input as text. It is read once, and every call gives
+    /// the same text.
+    pub fn read_input(&mut self) -> Result<Rc<String>, ErrorValue> {
+        let text = match self.input.take() {
+            Some(text) => text,
+            None => {
+                let mut bytes = Vec::new();
+                match self.io.input.read_to_end(&mut bytes) {
+                    Ok(_) => String::from_utf8(bytes).map(Rc::new).map_err(|_| {
+                        ErrorValue::of(
+                            ErrorKind::InvalidData,
+                            "cannot read standard input: it is not valid UTF-8",
+                        )
+                    }),
+                    Err(error) => Err(ErrorValue::of(
+                        ErrorKind::Other,
+                        format!("cannot read standard input: {error}"),
+                    )),
+                }
+            }
+        };
+        self.input = Some(text.clone());
+        text
+    }
+
+    // ----- Env -----
+
+    /// The value of an environment variable, or `None` when it is not set.
+    /// A variable that no `--env` grant names is refused, and its value is
+    /// not looked up (D-50).
+    pub fn env(&self, name: &str) -> Result<Option<String>, ErrorValue> {
+        if name.is_empty() {
+            return Err(ErrorValue::new(
+                "cannot read an environment variable whose name is empty",
+            ));
+        }
+        if !self.env.iter().any(|granted| granted == name) {
+            return Err(denied(format!(
+                "cannot read the environment variable `{name}`: no `--env` grant names it; `--env {name}` would allow it"
+            )));
+        }
+        match (self.io.env)(name) {
+            None => Ok(None),
+            Some(value) => value.into_string().map(Some).map_err(|_| {
+                ErrorValue::of(
+                    ErrorKind::InvalidData,
+                    format!("cannot read the environment variable `{name}`: its value is not valid UTF-8"),
+                )
+            }),
+        }
     }
 
     // ----- ReadFiles and WriteFiles -----
@@ -411,11 +523,11 @@ impl<'a> Host<'a> {
     }
 }
 
-fn output_error(error: io::Error) -> OutputError {
+fn output_error(stream: &str, error: &io::Error) -> OutputError {
     if error.kind() == io::ErrorKind::BrokenPipe {
         OutputError::Closed
     } else {
-        OutputError::Failed(error.to_string())
+        OutputError::Failed(format!("cannot write to {stream}: {error}"))
     }
 }
 
@@ -519,7 +631,10 @@ mod tests {
     #[test]
     fn a_line_ends_with_a_line_break() {
         let mut out = Vec::new();
-        let mut host = Host::new(setup(Path::new("/"), Grants::default()), &mut out, false);
+        let mut host = Host::new(
+            setup(Path::new("/"), Grants::default()),
+            Io::with_out(&mut out, false),
+        );
         assert!(host.println("a").is_ok());
         assert!(host.println("").is_ok());
         assert!(host.finish().is_ok());
@@ -529,7 +644,10 @@ mod tests {
     #[test]
     fn a_closed_pipe_is_told_apart_from_other_failures() {
         let mut out = ClosedPipe;
-        let mut host = Host::new(setup(Path::new("/"), Grants::default()), &mut out, true);
+        let mut host = Host::new(
+            setup(Path::new("/"), Grants::default()),
+            Io::with_out(&mut out, true),
+        );
         assert!(matches!(host.println("a"), Err(OutputError::Closed)));
     }
 
@@ -540,16 +658,92 @@ mod tests {
     }
 
     #[test]
-    fn only_file_and_command_capabilities_need_a_grant() {
+    fn files_commands_and_the_environment_need_a_grant() {
         let grants = Grants {
             read: vec!["input".to_string()],
             ..Grants::default()
         };
         assert!(grants.include(Cap::Args));
         assert!(grants.include(Cap::Stdout));
+        assert!(grants.include(Cap::Stderr));
+        assert!(grants.include(Cap::Stdin));
         assert!(grants.include(Cap::ReadFiles));
         assert!(!grants.include(Cap::WriteFiles));
         assert!(!grants.include(Cap::Command));
+        assert!(!grants.include(Cap::Env));
+        let grants = Grants {
+            env: vec!["HOME".to_string()],
+            ..Grants::default()
+        };
+        assert!(grants.include(Cap::Env));
+        assert!(!grants.include(Cap::ReadFiles));
+    }
+
+    fn env_grant(names: &[&str]) -> Grants {
+        Grants {
+            env: names.iter().map(ToString::to_string).collect(),
+            ..Grants::default()
+        }
+    }
+
+    #[test]
+    fn a_variable_is_looked_up_only_when_it_is_granted() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let variable = |name: &str| {
+            asked.borrow_mut().push(name.to_string());
+            (name != "UNSET").then(|| OsString::from(format!("value of {name}")))
+        };
+        let mut out = Vec::new();
+        let io = Io {
+            env: &variable,
+            ..Io::with_out(&mut out, false)
+        };
+        let host = Host::new(setup(Path::new("/"), env_grant(&["HOME", "UNSET"])), io);
+        assert_eq!(
+            host.env("HOME").ok(),
+            Some(Some("value of HOME".to_string()))
+        );
+        assert_eq!(host.env("UNSET").ok(), Some(None));
+        let refused = host.env("SECRET").expect_err("the variable is refused");
+        assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+        assert!(refused.message.contains("`--env SECRET` would allow it"));
+        // A grant names one variable: not a prefix, and not another case.
+        for name in ["HOM", "HOME2", "home", "", "HOME=x"] {
+            assert!(host.env(name).is_err(), "{name}");
+        }
+        assert_eq!(*asked.borrow(), ["HOME", "UNSET"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_not_text_is_a_failure() {
+        use std::os::unix::ffi::OsStringExt;
+        let variable = |_: &str| Some(OsString::from_vec(vec![b'a', 0xff]));
+        let mut out = Vec::new();
+        let io = Io {
+            env: &variable,
+            ..Io::with_out(&mut out, false)
+        };
+        let host = Host::new(setup(Path::new("/"), env_grant(&["HOME"])), io);
+        let failure = host.env("HOME").expect_err("the value is not text");
+        assert_eq!(failure.kind, ErrorKind::InvalidData);
+        assert!(failure.message.contains("`HOME`"));
+    }
+
+    #[test]
+    fn standard_input_is_read_once() {
+        let mut out = Vec::new();
+        let mut input: &[u8] = b"one\ntwo\n";
+        let io = Io {
+            input: &mut input,
+            ..Io::with_out(&mut out, false)
+        };
+        let mut host = Host::new(setup(Path::new("/"), Grants::default()), io);
+        let first = host.read_input().ok().expect("the input is text");
+        assert_eq!(*first, "one\ntwo\n");
+        // The stream is at its end now, and the text is still there.
+        let second = host.read_input().ok().expect("the input is text");
+        assert!(Rc::ptr_eq(&first, &second));
     }
 }
 
@@ -622,7 +816,7 @@ mod file_tests {
         }
 
         fn host<'a>(&self, out: &'a mut Vec<u8>, grants: Grants) -> Host<'a> {
-            Host::new(setup(&self.root, grants), out, false)
+            Host::new(setup(&self.root, grants), Io::with_out(out, false))
         }
 
         fn text(&self, path: &str) -> Option<String> {

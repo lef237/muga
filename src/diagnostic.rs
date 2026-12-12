@@ -71,6 +71,10 @@ pub enum Code {
     Internal = 53,
     /// `break` or `continue` where no loop is around it.
     OutsideLoop = 54,
+    /// A pattern that `match` does not have.
+    Pattern = 55,
+    /// The arms of a `match` do not name every variant once.
+    MatchArms = 56,
 }
 
 impl fmt::Display for Code {

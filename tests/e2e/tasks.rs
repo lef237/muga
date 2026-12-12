@@ -195,6 +195,163 @@ fn todo_fixtures() -> Scratch {
 }
 
 #[test]
+fn task_07_searches_files_and_standard_input() {
+    // The fixtures are only read, so the task directory itself is the
+    // working directory.
+    let dir = support::task("07-search-text");
+    let solution = support::solution("07-search-text");
+    let grants = ["run", support::arg(&solution), "--read", "notes/"];
+    let command = |args: &[&str]| {
+        let mut command = support::muga(&dir, &grants);
+        command.arg("--").args(args);
+        command
+    };
+    let expected = support::task_text("07-search-text/expected.txt");
+
+    let run = support::run(&mut command(&["TODO", "notes/a.txt", "notes/b.txt"]));
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.out, expected);
+
+    // Second run: standard input.
+    let run = support::run(support::stdin_from(
+        &mut command(&["TODO"]),
+        &dir.join("notes/a.txt"),
+    ));
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(
+        run.out,
+        support::task_text("07-search-text/expected-stdin.txt")
+    );
+
+    // Third run: a character that has a meaning in other tools.
+    let run = support::run(&mut command(&["a.c", "notes/b.txt"]));
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(
+        run.out,
+        support::task_text("07-search-text/expected-dot.txt")
+    );
+
+    // Fourth and fifth run: nothing matches, in files and in an empty
+    // standard input.
+    for args in [&["zebra", "notes/a.txt", "notes/sub/c.txt"][..], &["TODO"]] {
+        let run = support::run(&mut command(args));
+        assert_eq!(run.err, "", "{args:?}");
+        assert_eq!(run.status, Some(0), "{args:?}");
+        assert_eq!(run.out, "", "{args:?}");
+    }
+
+    // Sixth run: two files that cannot be read, among two that can.
+    let run = support::run(&mut command(&[
+        "TODO",
+        "notes/a.txt",
+        "notes/missing.txt",
+        "notes/data.bin",
+        "notes/b.txt",
+    ]));
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.out, expected);
+    for path in ["notes/missing.txt: ", "notes/data.bin: "] {
+        assert!(
+            run.err.lines().any(|line| line.starts_with(path)),
+            "{path}: {}",
+            run.err
+        );
+    }
+
+    // Seventh run: no argument. Eighth run: a standard input that is not
+    // text.
+    let no_argument = support::run(&mut command(&[]));
+    let not_text = support::run(support::stdin_from(
+        &mut command(&["TODO"]),
+        &dir.join("notes/data.bin"),
+    ));
+    for run in [no_argument, not_text] {
+        assert_eq!(run.status, Some(1));
+        assert_eq!(run.out, "");
+        assert!(!run.err.is_empty());
+    }
+}
+
+/// The variables that task 09 reads.
+const SETTINGS: [&str; 5] = [
+    "APP_NAME",
+    "APP_PORT",
+    "APP_MODE",
+    "APP_WORKERS",
+    "APP_DEBUG",
+];
+
+#[test]
+fn task_09_reads_settings_from_the_environment() {
+    let dir = support::task("09-env-settings");
+    let solution = support::solution("09-env-settings");
+    let run_with = |granted: &[&str], set: &[(&str, &str)]| {
+        let mut command = support::muga(&dir, &["run", support::arg(&solution)]);
+        for name in granted {
+            command.args(["--env", name]);
+        }
+        // A variable of the task that is set where the tests run must not
+        // reach the program.
+        for name in SETTINGS {
+            command.env_remove(name);
+        }
+        command.envs(set.iter().copied());
+        support::run(&mut command)
+    };
+    let expected = |file: &str| support::task_text(&format!("09-env-settings/{file}"));
+
+    let all: [(&str, &str); 5] = [
+        ("APP_NAME", "my shop"),
+        ("APP_PORT", "443"),
+        ("APP_MODE", "prod"),
+        ("APP_WORKERS", "8"),
+        ("APP_DEBUG", "true"),
+    ];
+    for (set, file) in [
+        (&[][..], "expected-defaults.txt"),
+        (&[("APP_MODE", "prod")], "expected-prod.txt"),
+        (&[("APP_MODE", "test")], "expected-test.txt"),
+        (&all, "expected-all.txt"),
+    ] {
+        let run = run_with(&SETTINGS, set);
+        assert_eq!(run.err, "", "{file}");
+        assert_eq!(run.status, Some(0), "{file}");
+        assert_eq!(run.out, expected(file), "{file}");
+    }
+
+    // One variable that is not valid.
+    for (name, value) in [
+        ("APP_NAME", ""),
+        ("APP_PORT", "0"),
+        ("APP_PORT", "65536"),
+        ("APP_PORT", "http"),
+        ("APP_PORT", " 80"),
+        ("APP_PORT", ""),
+        ("APP_MODE", "production"),
+        ("APP_MODE", "Prod"),
+        ("APP_WORKERS", "0"),
+        ("APP_WORKERS", "65"),
+        ("APP_WORKERS", "many"),
+        ("APP_DEBUG", "yes"),
+        ("APP_DEBUG", "TRUE"),
+    ] {
+        let run = run_with(&SETTINGS, &[(name, value)]);
+        assert_eq!(run.status, Some(1), "{name}={value:?}");
+        assert_eq!(run.out, "", "{name}={value:?}");
+        assert!(run.err.contains(name), "{name}={value:?}: {}", run.err);
+    }
+
+    // A variable that the run does not grant.
+    let run = run_with(&SETTINGS[..4], &[("APP_MODE", "prod")]);
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.out, "");
+    assert!(run.err.contains("APP_DEBUG"), "{}", run.err);
+}
+
+#[test]
 fn task_08_collects_todo_comments_into_a_report() {
     let solution = support::solution("08-todo-report");
     let grants = [
@@ -342,7 +499,9 @@ fn the_solutions_do_not_start_without_their_grants() {
         ("04-largest-files", "--read <path>"),
         ("05-git-log-authors", "--exec <program>"),
         ("06-rename-files", "--write <path>"),
+        ("07-search-text", "--read <path>"),
         ("08-todo-report", "--read <path>"),
+        ("09-env-settings", "--env <NAME>"),
     ] {
         let run = support::run(&mut support::muga(
             &support::task(task),
