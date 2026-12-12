@@ -10,7 +10,8 @@ follow. On the same day the maintainer chose the type of a JSON value
 a program of v1 is one file (D-61). On the same day the maintainer decided
 when each question that is left is answered, and what comes after v1
 (D-62). `muga test` was built after that. On the same day the maintainer
-accepted the five defaults that it follows (D-63 to D-66). The rows under
+accepted the five defaults that it follows (D-63 to D-66), and decided that
+`muga fmt` comes after v1 (D-67). The rows under
 [Still Proposed](#still-proposed) are not settled. One of them, O-69, is
 followed by the implementation already.
 
@@ -157,8 +158,12 @@ The options that were considered are recorded with the decisions.
 The layout of the report of `muga test` is in no decision. It stays
 Provisional in SPEC.md.
 
-`muga fmt` is not started, and O-12 stays under
-[Still Proposed](#still-proposed).
+The maintainer decided on the same day that `muga fmt` comes after v1.
+Its rules, O-12, wait with it under [Still Proposed](#still-proposed).
+
+| What was decided | Decision |
+|---|---|
+| `muga fmt` comes after v1, and the rules of the formatter (O-12) wait with it | D-67 |
 
 ## Still Proposed
 
@@ -166,14 +171,14 @@ No task needs these questions: the ten tasks are written. O-20 and O-37
 are no longer in this table: they are settled (D-63).
 
 The **When** column says when each is decided. The maintainer accepted it
-on 2026-12-12 (D-62). The reasons are in
+on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
+the same day (D-67). The reasons are in
 [tasks/after-v1.md](./tasks/after-v1.md). The defaults themselves are
 still proposals: each is reviewed when its time comes.
 
 - **after v1**: the question waits with the part that it is about, which
   is not part of v1. No reference solution uses that part, and neither
   step 7 nor step 8 needs it.
-- **step 7**: decided when `muga fmt` is built.
 - **the maintainer**: no program answers it. The row names the latest time
   for the decision.
 - **followed by default**: the implementation follows the default, and it
@@ -186,7 +191,7 @@ still proposals: each is reviewed when its time comes.
 | O-5 | `fn(Int): Bool`. | after v1 |
 | O-7 | `let _ = expr`. | after v1 |
 | O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. The part about calls across modules waits for modules, after v1 (D-61). The first part waits for `self` functions that a program declares. | after v1 |
-| O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. | step 7 |
+| O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. It waits for `muga fmt` (D-67). | after v1 |
 | O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. No task does. | after v1 |
 | O-18 | Literals only. It waits for top-level constants. | after v1 |
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |

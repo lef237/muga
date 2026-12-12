@@ -9,9 +9,9 @@ same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
 program of one file. Updated on the same day with D-62: what no task uses
 comes after v1. Updated on the same day with `muga test`, which is built,
 and with D-63 to D-66, which settle its fakes, its `test` blocks, its
-assertions, and the command. Section 12 also says what `muga` prints of a
-character that steers a terminal, which follows the proposed default of
-O-69.
+assertions, and the command. Updated on the same day with D-67: `muga fmt`
+comes after v1. Section 12 also says what `muga` prints of a character
+that steers a terminal, which follows the proposed default of O-69.
 
 How to read this draft:
 
@@ -803,10 +803,11 @@ Promise 3 holds for a test in two ways, and each is checked by
 | `muga run <file> [grants] [-- args]` | Check and run a program (D-04, D-15). |
 | `muga check <file or dir>` | Report diagnostics without running. |
 | `muga test [file or dir]` | Run `test` blocks (section 11; D-16, D-66). |
-| `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
+| `muga fmt [file or dir]` | Format source files. It comes after v1 (D-67). |
 
-`muga fmt` is not built. Whether v1 needs it is the maintainer's call, now
-that `muga test` is built (D-62).
+`muga fmt` comes after v1 (D-67). In v1 the command formats nothing: it
+says that it comes after v1, and it exits with status 2. The formatting
+rules wait with it (O-12).
 
 Exit statuses of `muga run` (D-37, D-42). A program cannot choose its
 status.
@@ -1129,9 +1130,8 @@ The questions below are still open.
 - The column **When** says when each is decided (D-62). The reasons are in
   [tasks/after-v1.md](./tasks/after-v1.md).
   - **after v1**: the question waits with the part that it is about. No
-    reference solution uses that part, and neither `muga test`, `muga fmt`,
-    nor the evaluation needs it.
-  - **step 7**: decided when `muga fmt` is built.
+    reference solution uses that part, and neither `muga test` nor the
+    evaluation needs it.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
   - **followed by default**: the implementation follows the proposed
@@ -1143,7 +1143,7 @@ The questions below are still open.
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. | after v1 |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. | after v1 |
 | O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). | after v1 |
-| O-12 | Formatter rules (indentation, line width, trailing commas). | step 7 |
+| O-12 | Formatter rules (indentation, line width, trailing commas). They wait for `muga fmt` (D-67). | after v1 |
 | O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
 | O-18 | Which expressions top-level constants may use. | after v1 |
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
@@ -1159,9 +1159,10 @@ The questions below are still open.
 ### After v1
 
 These parts are not in v1, because no task of the suite uses them (D-24).
-Each is a compile error in v1. The decision in the last column stays the
-design for the time when the part comes, and the section that is named
-keeps that design in a short note.
+Each part of the language is a compile error in v1, and the command
+`muga fmt` says that it comes after v1. The decision in the last column
+stays the design for the time when the part comes, and the section that is
+named keeps that design in a short note.
 
 | Part | Section | After v1 by | The design stays in |
 |---|---|---|---|
@@ -1179,12 +1180,12 @@ keeps that design in a short note.
 | `commands.only("git")` | 10.1 | D-62 | D-47 |
 | `map`, `filter`, `join`, `to_float`, `json.decode`, and every other operation that is not in section 14 | 14 | D-62 | none: O-1 |
 | Time and randomness | none | D-62 | none: O-36 |
+| `muga fmt`, and the rules of the formatter | 12 | D-67 | none: O-12 |
 
 Three notes:
 
 - `test` blocks, `assert`, `assert_eq`, and `muga test` are part of v1
-  (section 11). `muga fmt` is not built: whether v1 has it is the
-  maintainer's call, now that `muga test` is built (D-62).
+  (section 11). `muga fmt` is not: it comes after v1 (D-67).
 - An anonymous function as an argument of `sort_by` is part of v1.
 - What is implemented stays, also where no reference solution uses it
   (D-62). Examples are `*`, `/`, `%`, a map literal with entries, and

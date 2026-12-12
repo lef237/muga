@@ -60,7 +60,7 @@ commands:
   run <file> [grants] [-- args]   check and run a program
   check <file or dir>             report diagnostics without running
   test [file or dir]              run the test blocks
-  fmt [file or dir]               format source files (not implemented yet)
+  fmt [file or dir]               format source files (comes after v1)
 
 options:
   --help                          print this text
@@ -90,7 +90,11 @@ pub fn run(args: &[String], streams: &mut Streams<'_>) -> u8 {
             "run" => run_command(rest, streams),
             "check" => check_command(rest, streams),
             "test" => test_command(rest, streams),
-            "fmt" => not_started(streams, "`fmt` is not implemented yet"),
+            // The formatter comes after v1 (D-67).
+            "fmt" => not_started(
+                streams,
+                "`fmt` comes after v1: this version of muga does not format source files",
+            ),
             other => bad_command(streams, &format!("unknown command `{other}`")),
         },
     };
@@ -802,11 +806,19 @@ mod tests {
         }
     }
 
+    /// The formatter comes after v1 (D-67).
     #[test]
-    fn a_command_that_is_not_implemented_does_not_start() {
+    fn the_command_that_comes_after_v1_does_not_start() {
         let run = muga(&["fmt", "tool.muga"]);
         assert_eq!(run.status, STATUS_NOT_STARTED);
-        assert_eq!(run.err, "muga: `fmt` is not implemented yet\n");
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "muga: `fmt` comes after v1: this version of muga does not format source files\n"
+        );
+        assert!(USAGE.contains(
+            "\n  fmt [file or dir]               format source files (comes after v1)\n"
+        ));
     }
 
     /// Runs the tests of a file from its text, as `muga test tool.muga`
