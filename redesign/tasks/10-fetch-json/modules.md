@@ -1,7 +1,9 @@
 # Task 10 And `import`: One File, Or A Module That The Task Provides
 
-Status: written on 2026-12-12 for the maintainer, as the basis for O-65.
-Nothing here is decided, and nothing is implemented for task 10.
+Status: written on 2026-12-12 for the maintainer, who chose way 1 on the
+same day (D-61). This file is kept as the record of that decision, and the
+text below reads as it did before the choice. The sketch that it names is
+now `solution.muga`.
 
 ## The Question
 
@@ -22,8 +24,9 @@ creates. Whether to create it is the maintainer's call.
 ## Way 1: One File, And Modules After v1
 
 Task 10 stays as it is written:
-[../10-fetch-json.md](../10-fetch-json.md) and [sketch.muga](./sketch.muga).
-The sketch becomes `solution.muga` unchanged.
+[../10-fetch-json.md](../10-fetch-json.md) and its sketch, which is now
+[solution.muga](./solution.muga). The sketch becomes `solution.muga`
+unchanged.
 
 What is left to do for task 10: the checks in `tests/e2e/tasks.rs`, a part
 of the guide that shows `commands.run` together with `json.parse`, and the

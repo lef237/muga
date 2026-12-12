@@ -1,12 +1,9 @@
 # Muga v1 Task Suite
 
-Status: nine of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form
+Status: ten of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form
 the slice that the implementation ran first (D-28). Tasks 04, 06, and 08 are
-the first batch of the other seven, and tasks 07 and 09 the second
-([../PLAN.md](../PLAN.md), step 6). Task 03 is the first task of the third
-batch. Task 10 has its statement, its fixtures, its expected outputs, and a
-sketch of its reference solution. It waits for the decision about `import`
-(O-65).
+the first batch of the other seven, tasks 07 and 09 the second, and tasks 03
+and 10 the third ([../PLAN.md](../PLAN.md), step 6).
 
 The task suite is the definition of done for v1 (D-24). The evaluation
 protocol is in D-27.
@@ -39,14 +36,18 @@ NN-short-name/
   were written before the maintainer chose the type of a JSON value (D-56).
   Its directory keeps both, `sketch-a.muga` and `sketch-c.muga`, and their
   [comparison](./03-validate-config/comparison.md), as the record of that
-  decision. Its details follow proposed defaults that are not settled
-  (O-62 to O-64).
-- `tests/e2e/tasks.rs` runs every case of the nine task files with the
-  minimum grants. Task 08 has one more run with wider grants (D-49).
-- Task 10 has no `solution.muga`. Its directory holds `sketch.muga`, which
-  runs and gives the expected outputs, and
+  decision. Its details followed proposed defaults, which the maintainer
+  accepted afterwards (D-58 to D-60).
+- The reference solution of task 10 was written as a sketch of one file,
+  before the maintainer decided that a program of v1 is one file (D-61).
+  It is unchanged. Its directory keeps
   [modules.md](./10-fetch-json/modules.md), which compares the two ways to
-  finish the task. No test runs the task.
+  finish the task, as the record of that decision.
+- `tests/e2e/tasks.rs` runs every case of the ten task files with the
+  minimum grants. Task 08 has one more run with wider grants (D-49), and
+  task 10 one with a grant for another program. The checks of task 05 need
+  `git`, and those of task 10 need `curl`. No check uses the network:
+  `curl` reads the fixtures of task 10 through `file://` addresses.
 - The expected outputs were checked against independent programs: on
   2026-12-11 a Python script for tasks 01 and 02, and `git` itself for task
   05; on 2026-12-12 a Python script for tasks 04, 06, and 08, another one
@@ -70,28 +71,28 @@ The numbers follow the candidate list in [../PLAN.md](../PLAN.md).
 | [07 Search files for a text](./07-search-text.md) | `--read`, standard input | written, runs |
 | [08 Collect `TODO` comments into a report](./08-todo-report.md) | `--read`, `--write` | written, runs |
 | [09 Read settings from environment variables](./09-env-settings.md) | `--env` | written, runs |
-| [10 Fetch JSON with `curl`](./10-fetch-json.md) | `--exec` | statement written; the solution is a [sketch](./10-fetch-json/sketch.muga), and it waits for [O-65](./10-fetch-json/modules.md) |
+| [10 Fetch JSON with `curl`](./10-fetch-json.md) | `--exec` | written, runs |
 
 ## Standard Library Operations Used So Far
 
-The operations that the nine reference solutions use are listed in
+The operations that the ten reference solutions use are listed in
 [SPEC.md section 14](../SPEC.md#14-standard-library). The part that tasks
 01, 02, and 05 use is the standard library of the slice (D-39). Tasks 04,
 06, and 08 added nine operations (D-46). Tasks 07 and 09 added four:
 `input.read`, `err.println`, `env.get`, and `e.message` (D-50, D-51). Task
-03 added six: `json.parse`, and the five operations of a `Json` (D-56). The
-sketch of task 10 adds none. An operation that no task uses is not part of
-v1 (D-24).
+03 added six: `json.parse`, and the five operations of a `Json` (D-56).
+Task 10 added none. An operation that no task uses is not part of v1
+(D-24).
 
-## What The Nine Tasks Do Not Cover
+## What The Ten Tasks Do Not Cover
 
-The nine reference solutions use no `self` function, no generic function
+The ten reference solutions use no `self` function, no generic function
 declared by the user, no `import`, no `test` block, no `Float`, and no
-variant that holds a value in an enum of their own. Neither does the sketch
-of task 10. The implementation leaves these out.
+variant that holds a value in an enum of their own. The implementation
+leaves these out.
 
 - Variants that hold a value come after v1 (D-57).
-- `import` is the question O-65.
+- `import` comes after v1: a program of v1 is one file (D-61).
 - `test` blocks belong to `muga test`, which is step 7 of the plan.
 - For the others, D-24 says that what no task needs is not part of v1. The
   last item of step 6 records that.
@@ -237,3 +238,46 @@ settled the question afterwards.
     grant of a capability happens before the program starts, and the check
     for one variable happens at the access (D-35). Task 09 has a run for
     each.
+
+## Findings From The Third Batch
+
+Tasks 03 and 10 needed no change to a settled decision (D-01 to D-55). The
+maintainer chose the type of a JSON value before task 03 was implemented
+(D-56). Where a point belonged to an open question, it names the decision
+that settled the question afterwards.
+
+1. **A missing key and a value of the wrong kind are two answers.** Task 03
+   reports them with two different lines. `fields.get(key)` answers the
+   first, and `value.as_string()` the second, so the reference solution has
+   a `match` inside an arm of a `match` in each of its four checks. A
+   pattern still holds no other pattern (D-52).
+2. **`null` is one more wrong kind.** The five operations of a `Json` give
+   `None` for `null`, as for every other kind that was not asked for
+   (D-56). Task 03 states that a key whose value is `null` is not missing,
+   and task 10 reports an author of `null` as a value that is not an
+   object. Neither needs to know that the value was `null`.
+3. **A whole number is defined by how it is written.** Both statements say
+   so, and one fixture of task 03 has a port of `8e3`. `as_int` follows the
+   rule of `to_int` (D-60). Watch whether agents expect `8e3` or `80.0` to
+   count.
+4. **A list that grows through functions.** Each check of task 03 takes the
+   lines so far and gives them back with its own lines, because a function
+   cannot change a list of its caller (D-07). It reads well. Watch whether
+   agents try to push into a parameter.
+5. **Read everything, then print.** Task 10 prints nothing when one issue
+   is wrong. The reference solution fills a list of records first and
+   prints after that. Three of its fixtures have a correct issue before the
+   wrong one, so a program that prints as it reads fails them.
+6. **The checks cannot see what a program gives to `curl`.** Task 10 states
+   the arguments, with `--` before the address. A program that leaves the
+   `--` out passes every run. A person who reviews the program sees it in
+   one line, which is promise 2 at work, and not a check.
+7. **`--exec curl` reads files.** No run of task 10 has a `--read` grant,
+   and every run reads a fixture, because `curl` reads it. This is the wide
+   grant that D-26 describes, shown by a task.
+8. **Strings are joined in a loop, for the third time.** Task 10 joins the
+   labels with `, `, as task 06 joins the pieces of a path and task 08 the
+   pieces of a note. There is still no `join` (D-24). Watch whether agents
+   reach for it.
+9. **No task needed a second file.** The longest reference solution, task
+   03, has 127 lines of code. A program of v1 is one file (D-61).

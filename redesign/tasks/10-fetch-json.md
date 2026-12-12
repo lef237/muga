@@ -1,13 +1,5 @@
 # Task 10: Fetch JSON With `curl`
 
-Status: the statement, the fixtures, and the expected outputs are written.
-The reference solution is a sketch,
-[10-fetch-json/sketch.muga](./10-fetch-json/sketch.muga). It runs, and it
-gives the expected outputs. It is not `solution.muga` yet, and no test runs
-the task: the maintainer first decides whether the task gets a module
-(O-65). The two ways are compared in
-[10-fetch-json/modules.md](./10-fetch-json/modules.md).
-
 ## Statement
 
 Everything in this section is given to the agent.
@@ -122,11 +114,11 @@ one argument.
 - The expected outputs come from a Python program that was written from the
   statement. It reads the fixtures itself and does not run `curl`.
 
-Two points are for whoever writes the checks:
+Two points about the checks:
 
 - The checks copy `api/` into a scratch directory and build the address
-  from its path. The path goes into the address as it is, so it must not
-  hold a space or another character that a URL writes with `%`.
+  from its path. A character of the path that a URL does not take as it is,
+  such as a space, is written with `%`.
 - The checks cannot see the arguments that the program gave `curl`. A
   program that leaves out `--` passes them. A person who reviews the
   program sees it in one line.
@@ -142,8 +134,6 @@ host that `curl` reaches.
 
 ## Exercises
 
-This list is final when the reference solution is. The sketch uses these:
-
 - Language: a record that the program fills from JSON, `?` after `or_err`
   in the middle of an expression, a function that returns a `Result` of a
   list of records, a `return` with an `Err`, `&&` and `!=` on strings, and
@@ -153,3 +143,8 @@ This list is final when the reference solution is. The sketch uses these:
   `Option.or_err`, `Result.context`, `List.push`, `List.len`,
   `Stdout.println`, and `error`.
 - It adds no operation to the standard library.
+- Reference solution:
+  [10-fetch-json/solution.muga](./10-fetch-json/solution.muga). It is one
+  file, as every program of v1 is (D-61). The two ways that were compared
+  before that decision are in
+  [10-fetch-json/modules.md](./10-fetch-json/modules.md).

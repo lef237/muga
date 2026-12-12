@@ -115,9 +115,8 @@ key twice.
   with `80.5` and `null` among them. `edges.json` has a port of `0`, a port
   of `8e3`, a role that differs only in case, and a name with escapes in
   its string.
-- Two runs rest on proposed defaults that are not settled. Run 5 needs
-  `as_int` to give `None` for `8e3` (O-64). Run 8 needs `json.parse` to
-  fail on a text that ends too early, which every option of O-62 does.
+- Run 5 needs `as_int` to give `None` for `8e3` (D-60). Run 8 needs
+  `json.parse` to fail on a text that ends too early (D-58).
 
 ## Minimum Grants
 

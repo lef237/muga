@@ -1,7 +1,7 @@
 # Muga Guide
 
-Status: fourth draft (2026-12-12). It covers what `muga` runs today, which is
-nine of the ten tasks. The last task extends it.
+Status: fifth draft (2026-12-12). It covers what `muga` runs today, which is
+all ten tasks.
 
 This guide is all that an agent gets besides its task. It lists the whole
 language and the whole standard library of this version. **What is not
@@ -658,8 +658,60 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
   string between `'` are failures. So are an object that has the same key
   twice, and a text that nests deeper than 100 lists and objects.
 
+### JSON From A Command
+
+```muga
+// Prints the name and the version of each package of a project, from the
+// JSON that `cargo metadata` prints.
+// Run: muga run packages.muga --exec cargo
+
+fn text_of(fields: Map[String, Json], key: String, at: String): Result[String] {
+  let value = fields.get(key).or_err("${at}.${key} is missing")?
+  value.as_string().or_err("${at}.${key} is not a string")
+}
+
+fn main(commands: Command, out: Stdout): Result[Unit] {
+  let text = commands
+    .run("cargo", ["metadata", "--format-version", "1", "--no-deps"])
+    .context("cannot ask `cargo` for the packages")?
+  let root = json.parse(text).context("`cargo metadata` did not print JSON")?
+  let fields = root.as_object().or_err("the output is not an object")?
+  let found = fields.get("packages").or_err("packages is missing")?
+  let packages = found.as_list().or_err("packages is not a list")?
+
+  // Every line is built before the first one is printed. So a problem in
+  // a later package leaves standard output empty.
+  let mut lines = []
+  for i in 0..packages.len() {
+    let at = "packages[${i}]"
+    let package = packages[i].as_object().or_err("${at} is not an object")?
+    lines = lines.push("${text_of(package, "name", at)?} ${text_of(package, "version", at)?}")
+  }
+  for line in lines {
+    out.println(line)
+  }
+  Ok(unit)
+}
+```
+
+- `commands.run` gives what the program printed as a `String`, and
+  `json.parse` reads it. A command that fails and a text that is not JSON
+  are both an `Err`.
+- The arguments are a list with one `String` for each argument. No shell
+  reads them: a space, a `*`, or a quote inside an argument reaches the
+  program as it is.
+- Many programs take `--` as the end of their options. When an argument
+  comes from outside, such as a path or an address from `args.list()`, put
+  `"--"` before it, as in `["--fail", "--", address]`. Without it, an
+  argument that starts with `-` is read as an option.
+- `out.println` writes at once. A program that must print nothing when a
+  later value is wrong builds its lines first, as this one does.
+- The program that `--exec` names is trusted in full. It reads files and
+  reaches hosts that the Muga program has no grant for.
+
 ## Not In This Version
 
 `import`, `test`, `Float`, constants at the top level, functions with type
 parameters, a variant that holds a value, and a function stored in a
-variable or passed to your own function.
+variable or passed to your own function. A program is one file: what it
+needs is declared in that file.
