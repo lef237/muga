@@ -13,8 +13,8 @@ tasks need: counting lines and words, converting CSV to JSON, checking a
 JSON configuration file, listing the largest files, summarizing a git log,
 renaming files, searching files and standard input, collecting `TODO`
 comments, reading settings from the environment, and fetching JSON with
-`curl`. The rest of the language, `muga test`, and `muga fmt`
-are not built yet.
+`curl`. What no task uses comes after the first release of the new design.
+`muga test` and `muga fmt` are not built yet.
 
 - The design lives in [redesign/](./redesign/README.md). Start there.
 - [redesign/PLAN.md](./redesign/PLAN.md) names the current step.

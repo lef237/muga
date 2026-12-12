@@ -94,9 +94,9 @@ leaves these out.
 - Variants that hold a value come after v1 (D-57).
 - `import` comes after v1: a program of v1 is one file (D-61).
 - `test` blocks belong to `muga test`, which is step 7 of the plan.
-- For the others, [after-v1.md](./after-v1.md) proposes the time after v1.
-  It also lists what is implemented and used by no reference solution. The
-  maintainer has not accepted it.
+- The others come after v1 as well (D-62). [after-v1.md](./after-v1.md) is
+  the proposal that the maintainer accepted. It also lists what is
+  implemented and used by no reference solution, all of which stays.
 - For the others, D-24 says that what no task needs is not part of v1. The
   last item of step 6 records that.
 

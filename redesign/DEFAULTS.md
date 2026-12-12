@@ -7,10 +7,10 @@ On 2026-12-12 the six defaults that tasks 04, 06, and 08 follow were
 accepted and recorded as well, and so were the six that tasks 07 and 09
 follow. On the same day the maintainer chose the type of a JSON value
 (D-56), accepted the three defaults that task 03 follows, and decided that
-a program of v1 is one file (D-61). The rows under
-[Still Proposed](#still-proposed) are not settled. Their **When** column
-was revised on the same day, as a proposal for the last item of step 6 of
-PLAN.md.
+a program of v1 is one file (D-61). On the same day the maintainer decided
+when each question that is left is answered, and what comes after v1
+(D-62). The defaults under [Still Proposed](#still-proposed) are not
+settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -124,24 +124,32 @@ were compared are in
 |---|---|
 | O-65: whether v1 has modules | D-61 |
 
+The last item of step 6 asked which open questions no task needs. The
+maintainer accepted the proposal for it as it was written. The proposal is
+kept in [tasks/after-v1.md](./tasks/after-v1.md), with the options that
+were considered.
+
+| What was decided | Decision |
+|---|---|
+| The parts of SPEC.md that no task uses come after v1, and their questions wait with them | D-62 |
+| The standard library of v1 is what the ten tasks use (O-1, for v1) | D-62 |
+| When each open question is decided: the column **When** below | D-62 |
+
 ## Still Proposed
 
 No task needs these questions: the ten tasks are written.
 
-The **When** column says when each would be decided. It was revised on
-2026-12-12 for the last item of step 6 of PLAN.md. **The revision is a
-proposal, and the maintainer has not accepted it.** The reasons, the parts
-of SPEC.md that have no question number, and the items with a trade-off are
-in [tasks/after-v1.md](./tasks/after-v1.md).
+The **When** column says when each is decided. The maintainer accepted it
+on 2026-12-12 (D-62). The reasons are in
+[tasks/after-v1.md](./tasks/after-v1.md). The defaults themselves are
+still proposals: each is reviewed when its time comes.
 
-- **after v1**: not part of v1. No reference solution uses what the
-  question is about, and neither step 7 nor step 8 needs it. O-21, O-36,
-  and O-39 had this mark before.
+- **after v1**: the question waits with the part that it is about, which
+  is not part of v1. No reference solution uses that part, and neither
+  step 7 nor step 8 needs it.
 - **step 7**: decided when `muga test` or `muga fmt` is built.
 - **the maintainer**: no program answers it. The row names the latest time
   for the decision.
-
-Before the revision, every row but O-21, O-36, and O-39 said "later".
 
 | ID | Proposed default | When |
 |---|---|---|

@@ -1,6 +1,6 @@
 # Muga Guide
 
-Status: fifth draft (2026-12-12). It covers what `muga` runs today, which is
+Status: sixth draft (2026-12-12). It covers what `muga` runs today, which is
 all ten tasks.
 
 This guide is all that an agent gets besides its task. It lists the whole
@@ -145,7 +145,9 @@ Variables:
 - Every `let` variable and every parameter of a named function must be used.
   A `let mut` variable must be reassigned somewhere.
 - A value that is not `Unit` must be used: `xs.push(1)` alone on a line is an
-  error.
+  error. Nothing throws a value away: there is no `let _ = ...`. What
+  `commands.run` gives is used as well: bind it with `let output = ...`,
+  and print `output` when it is not `""`.
 
 Functions:
 
@@ -153,7 +155,9 @@ Functions:
 - The value of a block is its last expression. `return value` leaves the
   function early. In a function that returns `Unit`, it is `return unit`.
 - Your own functions are called as `f(x)`. The operations of the standard
-  library are called with a dot: `xs.len()`.
+  library are called with a dot: `xs.len()`. You cannot declare a function
+  that is called with a dot, and no parameter is named `self`:
+  `fn is_adult(user: User): Bool` is called as `is_adult(user)`.
 - An anonymous function is `fn(a, b) { ... }`. It can only be written
   directly as an argument of `sort_by`. `?` and `return` are errors inside
   it.
@@ -712,6 +716,7 @@ fn main(commands: Command, out: Stdout): Result[Unit] {
 ## Not In This Version
 
 `import`, `test`, `Float`, constants at the top level, functions with type
-parameters, a variant that holds a value, and a function stored in a
-variable or passed to your own function. A program is one file: what it
-needs is declared in that file.
+parameters, a parameter named `self`, a variant that holds a value, and a
+function stored in a variable or passed to your own function. A program is
+one file: what it needs is declared in that file. A value that several
+places need comes from a function, as in `fn limit(): Int { 80 }`.

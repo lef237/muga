@@ -1,9 +1,15 @@
 # What v1 Leaves Out: A Proposal
 
 Status: written on 2026-12-12 for the maintainer, as the basis for the last
-item of step 6 of [../PLAN.md](../PLAN.md). **Nothing here is decided.**
-SPEC.md and DEFAULTS.md carry the same marks as a proposal, and DECISIONS.md
-is unchanged. `src/` and the tests are unchanged.
+item of step 6 of [../PLAN.md](../PLAN.md). The maintainer accepted it on
+the same day as it was written, with the recommended option for each item
+that has a trade-off (D-62). This file is kept as the record of that
+decision, and the text below reads as it did before the choice. So where
+it says "proposed" or "today", it means the time before D-62.
+
+What changed after the choice: SPEC.md and DEFAULTS.md say what v1 has,
+and the three `fix:` lines at the [end of this file](#not-part-of-this-proposal)
+are in `muga`.
 
 The ten tasks are written, and their reference solutions run. D-24 says
 that a feature that no task needs is not part of v1. This file goes through

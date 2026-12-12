@@ -10,20 +10,26 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer reviews the proposal for the last item of
-  step 6: [tasks/after-v1.md](./tasks/after-v1.md). It says which open
-  questions and which parts of SPEC.md come after v1, which are decided in
-  step 7, and which stay with the maintainer. SPEC.md and DEFAULTS.md carry
-  the same marks as a proposal.
-- [ ] **NEXT:** Record what the maintainer accepts in DECISIONS.md, in the
-  form of D-57, and rewrite the sections of SPEC.md for it. Then step 7:
-  `muga test` and `muga fmt`.
+- [ ] **NOW:** Step 7: `muga test` and `muga fmt`. Before anything is
+  built, ask the maintainer whether v1 needs `muga fmt` (D-62). No task
+  needs either tool. `muga test` settles O-20 and O-37, and `muga fmt`
+  settles O-12.
+- [ ] **NEXT:** Step 8: the evaluation and the release. Two questions have
+  a deadline there, and both are the maintainer's (D-62):
+  - O-26, the rest of the evaluation protocol, before the first trial.
+  - O-27, a capability in a record field, before the release. The programs
+    of the evaluation show whether agents bundle capabilities.
 - Last updated: 2026-12-12.
-  - The last item of step 6 has its proposal. Of the seventeen open
-    questions, eleven are proposed for the time after v1, three for step 7,
-    and three stay with the maintainer (O-19, O-26, O-27). Ten parts of
-    SPEC.md that have no question number are proposed for the time after
-    v1 as well. Nothing in `src/` changed.
+  - Step 6 is complete. The maintainer accepted the proposal for its last
+    item as it was written, and it is recorded as D-62: what no task uses
+    comes after v1, and what is implemented stays. Of the seventeen open
+    questions, eleven wait for the time after v1, three are decided in
+    step 7, and three stay with the maintainer (O-19, O-26, O-27).
+  - SPEC.md says what v1 has in each section, and keeps the design for
+    later in a short note. Its part "After v1" lists every such part.
+  - Three diagnostics got a `fix:` line that shows the form of v1: a
+    discarded result of `commands.run`, a top-level constant, and a `self`
+    function. Nothing else in `src/` changed.
   - All ten tasks are written and run. The release gate passes.
   - The maintainer accepted the three defaults that task 03 followed, each
     as it was proposed (D-58 to D-60), and decided that a program of v1 is
@@ -299,9 +305,10 @@ For each batch:
   that task 03 followed (D-58 to D-60), and decided that a program of v1 is
   one file (D-61).
 - [x] Settle the open questions that the batches followed (D-28).
-- [ ] Mark the open questions that no task needs as "after v1". Proposed
-  on 2026-12-12 in [tasks/after-v1.md](./tasks/after-v1.md), with the parts
-  of SPEC.md that no task uses. It waits for the maintainer.
+- [x] Mark the open questions that no task needs as "after v1"
+  (2026-12-12). The maintainer accepted the proposal in
+  [tasks/after-v1.md](./tasks/after-v1.md), with the parts of SPEC.md that
+  no task uses (D-62).
 
 ### Planned For The Later Batches
 
@@ -514,9 +521,9 @@ This is the state after tasks 03 and 10.
 - **What no task uses.** The ten reference solutions use no `self`
   function, no generic function of their own, no `Float`, no function type,
   no discard form, no top-level constant, no `import`, and no
-  `commands.only`. `import` is after v1 by D-61. The last item of step 6
-  puts the others after v1, with the maintainer's word. The proposal for
-  it is [tasks/after-v1.md](./tasks/after-v1.md).
+  `commands.only`. `import` is after v1 by D-61, and the others by D-62.
+  The proposal that the maintainer accepted is
+  [tasks/after-v1.md](./tasks/after-v1.md).
 - **Chosen for now, and in no decision.** The wording of the failures of
   `json.parse`. A character that does not show is named by its number, as
   in `U+00A0`.
@@ -527,7 +534,9 @@ This is the state after tasks 03 and 10.
 
 ## Step 7: `muga test` And `muga fmt`
 
-- [ ] `muga test`, with the test fakes (O-20).
+- [ ] Ask the maintainer whether v1 needs `muga fmt` (D-62). No task needs
+  it, and it is the first thing to cut if the size or the time presses.
+- [ ] `muga test`, with the test fakes (O-20) and their spelling (O-37).
 - [ ] `muga fmt` (O-12). It comes last because no task needs it.
 
 Keep the size guardrail in VISION.md in view. When the implementation heads
@@ -537,9 +546,17 @@ past about 20,000 lines, cut scope.
 
 Follow D-27.
 
+- [ ] Before the first trial, the maintainer decides the rest of the
+  evaluation protocol (O-26): the model, how three trials count, held-out
+  tasks, and a test for promise 2. DEFAULTS.md has a proposal for each.
 - [ ] Give the agent only GUIDE.md and run it on the task suite. Record the
   results in `redesign/evaluations/`.
 - [ ] Fix the guide, the diagnostics, or the language where the agent fails.
-  Changing the language needs a new decision entry.
+  Changing the language needs a new decision entry. Watch what D-62 left
+  out: an operation that agents reach for (O-1), a value that is not
+  needed (O-7), and a constant at the top level (O-18).
+- [ ] Before the release, the maintainer decides whether a record field may
+  hold a capability (O-27). Count the programs of the evaluation that put
+  one in a record. Forbidding it after a release breaks programs.
 - [ ] Release when the definition of done in VISION.md is met. The version
   number is the maintainer's decision (O-19).
