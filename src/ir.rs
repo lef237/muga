@@ -149,6 +149,10 @@ pub enum ExprKind {
         otherwise: Option<Block>,
     },
     Return(Box<Expr>),
+    /// Leaves the innermost loop.
+    Break,
+    /// Goes on with the next round of the innermost loop.
+    Continue,
     Lambda(Rc<Lambda>),
 }
 
@@ -165,11 +169,22 @@ pub enum Method {
     StdoutPrintln,
     FilesRead,
     FilesWalk,
+    FilesSize,
+    /// `only` on a `ReadFiles`.
+    ReadFilesOnly,
     FilesWrite,
+    FilesRename,
+    /// `only` on a `WriteFiles`.
+    WriteFilesOnly,
     CommandRun,
     StringLines,
     StringWords,
     StringChars,
+    StringSplit,
+    StringTrim,
+    StringContains,
+    StringReplace,
+    StringToInt,
     ListLen,
     ListGet,
     ListPush,

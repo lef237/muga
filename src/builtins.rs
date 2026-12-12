@@ -21,9 +21,10 @@ pub struct MethodSig {
     pub ret: Type,
 }
 
-const METHOD_NAMES: [&str; 17] = [
-    "list", "println", "read", "walk", "write", "run", "lines", "words", "chars", "len", "get",
-    "push", "sort_by", "set", "or", "or_err", "context",
+const METHOD_NAMES: [&str; 25] = [
+    "list", "println", "read", "walk", "size", "write", "rename", "only", "run", "lines", "words",
+    "chars", "split", "trim", "contains", "replace", "to_int", "len", "get", "push", "sort_by",
+    "set", "or", "or_err", "context",
 ];
 
 /// The method `name` of a value of type `recv`.
@@ -51,11 +52,29 @@ pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
             vec![Type::String],
             Type::result(strings()),
         ),
+        (Type::Cap(Cap::ReadFiles), "size") => sig(
+            Method::FilesSize,
+            vec![Type::String],
+            Type::result(Type::Int),
+        ),
+        // Narrowing gives a capability of the same type, and nothing else
+        // gives one (section 10.1).
+        (Type::Cap(Cap::ReadFiles), "only") => {
+            sig(Method::ReadFilesOnly, vec![Type::String], recv.clone())
+        }
         (Type::Cap(Cap::WriteFiles), "write") => sig(
             Method::FilesWrite,
             vec![Type::String, Type::String],
             Type::result(Type::Unit),
         ),
+        (Type::Cap(Cap::WriteFiles), "rename") => sig(
+            Method::FilesRename,
+            vec![Type::String, Type::String],
+            Type::result(Type::Unit),
+        ),
+        (Type::Cap(Cap::WriteFiles), "only") => {
+            sig(Method::WriteFilesOnly, vec![Type::String], recv.clone())
+        }
         (Type::Cap(Cap::Command), "run") => sig(
             Method::CommandRun,
             vec![Type::String, strings()],
@@ -64,6 +83,15 @@ pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
         (Type::String, "lines") => sig(Method::StringLines, vec![], strings()),
         (Type::String, "words") => sig(Method::StringWords, vec![], strings()),
         (Type::String, "chars") => sig(Method::StringChars, vec![], strings()),
+        (Type::String, "split") => sig(Method::StringSplit, vec![Type::String], strings()),
+        (Type::String, "trim") => sig(Method::StringTrim, vec![], Type::String),
+        (Type::String, "contains") => sig(Method::StringContains, vec![Type::String], Type::Bool),
+        (Type::String, "replace") => sig(
+            Method::StringReplace,
+            vec![Type::String, Type::String],
+            Type::String,
+        ),
+        (Type::String, "to_int") => sig(Method::StringToInt, vec![], Type::option(Type::Int)),
         (Type::List(_), "len") => sig(Method::ListLen, vec![], Type::Int),
         (Type::List(element), "get") => sig(
             Method::ListGet,
@@ -131,16 +159,48 @@ pub fn similar_method(recv: &Type, name: &str) -> Option<&'static str> {
         "with_context" | "map_err" | "wrap" | "wrap_err" => "context",
         "print" | "print_line" | "write" | "writeln" | "write_line" => "println",
         "split_lines" | "splitlines" => "lines",
-        "split_whitespace" | "split" => "words",
+        "split_whitespace" => "words",
         "characters" => "chars",
+        "strip" => "trim",
+        "includes" | "has" | "include" => "contains",
+        "replace_all" | "gsub" => "replace",
+        "parse_int" | "to_i" | "to_integer" | "parse" => "to_int",
         "at" | "nth" => "get",
         "read_file" | "read_to_string" | "read_text" | "read_all" | "open" => "read",
         "list" | "list_dir" | "read_dir" | "ls" | "glob" | "files" => "walk",
         "write_file" | "write_text" | "write_all" | "save" => "write",
+        "file_size" | "stat" | "metadata" => "size",
+        "mv" | "move" | "move_to" | "rename_to" => "rename",
+        "restrict" | "narrow" | "limit" | "sub" | "scoped" | "within" => "only",
         "exec" | "execute" | "spawn" | "output" | "call" | "start" => "run",
         _ => return None,
     };
     method(recv, similar).map(|_| similar)
+}
+
+/// What to write in place of an operation from another language that has no
+/// single Muga method. `recv` is the source text of the receiver, when it
+/// is short enough to repeat.
+pub fn habit_fix(recv_type: &Type, name: &str, recv: Option<&str>) -> Option<String> {
+    match (recv_type, name) {
+        (Type::String, "len" | "length" | "size" | "count") => Some(format!(
+            "write `{}.chars().len()` for the number of characters",
+            recv.unwrap_or("text")
+        )),
+        (Type::Map(..), "entries" | "items" | "keys" | "values" | "iter" | "len") => Some(format!(
+            "go over the map with `for entry in {}`, and read `entry.key` and `entry.value`",
+            recv.unwrap_or("map")
+        )),
+        (
+            Type::List(_),
+            "map" | "filter" | "for_each" | "each" | "reduce" | "fold" | "join" | "find" | "any"
+            | "all" | "contains",
+        ) => Some(format!(
+            "use `for item in {}` and build the result in a `let mut` variable",
+            recv.unwrap_or("list")
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -186,5 +246,26 @@ mod tests {
         let list = Type::list(Type::Int);
         assert_eq!(similar_method(&list, "length"), Some("len"));
         assert_eq!(similar_method(&Type::String, "length"), None);
+        // A file capability has `size`, and a string has neither `size` nor
+        // `len`: the fix for a string is written out.
+        assert_eq!(
+            similar_method(&Type::Cap(Cap::ReadFiles), "stat"),
+            Some("size")
+        );
+        assert!(habit_fix(&Type::String, "length", Some("name")).is_some());
+        assert!(habit_fix(&list, "length", Some("items")).is_none());
+    }
+
+    /// `only` gives the type that it is called on, and only the two file
+    /// capabilities have it (section 10.1).
+    #[test]
+    fn only_keeps_the_type_of_the_capability() {
+        for cap in [Cap::ReadFiles, Cap::WriteFiles] {
+            let narrowed = method(&Type::Cap(cap), "only").expect("a file capability narrows");
+            assert_eq!(narrowed.ret, Type::Cap(cap));
+        }
+        for cap in [Cap::Args, Cap::Stdout, Cap::Command] {
+            assert!(method(&Type::Cap(cap), "only").is_none());
+        }
     }
 }

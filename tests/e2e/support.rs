@@ -56,9 +56,48 @@ impl Scratch {
         fs::write(path, content).expect("the copy is written");
     }
 
+    /// Copies a directory with everything under it into the directory.
+    pub fn copy_dir(&self, from: &Path, relative: &str) {
+        self.dir(relative);
+        for entry in fs::read_dir(from).expect("the directory to copy exists") {
+            let entry = entry.expect("the directory to copy is listed");
+            let name = entry.file_name();
+            let name = name.to_str().expect("the name is UTF-8");
+            let to = format!("{relative}/{name}");
+            if entry.path().is_dir() {
+                self.copy_dir(&entry.path(), &to);
+            } else {
+                self.copy(&entry.path(), &to);
+            }
+        }
+    }
+
     /// The text of a file, or `None` when it does not exist.
     pub fn read(&self, relative: &str) -> Option<String> {
         fs::read_to_string(self.path(relative)).ok()
+    }
+
+    /// The files under a directory at any depth, as sorted paths that start
+    /// with `relative`. A link is listed by its own name.
+    pub fn files(&self, relative: &str) -> Vec<String> {
+        let mut files = Vec::new();
+        let mut directories = vec![relative.to_string()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(self.path(&directory)).expect("the directory exists") {
+                let entry = entry.expect("the directory is listed");
+                let name = entry.file_name();
+                let name = name.to_str().expect("the name is UTF-8");
+                let path = format!("{directory}/{name}");
+                let is_dir = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
+                if is_dir {
+                    directories.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        files
     }
 
     /// Runs `muga` with this directory as the working directory.

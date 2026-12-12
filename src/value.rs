@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::host::Scope;
 use crate::ir;
 use crate::types::Cap;
 
@@ -27,9 +28,18 @@ pub enum Value {
     Err(Rc<ErrorValue>),
     Error(Rc<ErrorValue>),
     Closure(Rc<Closure>),
-    /// A capability. Only the runtime creates one, for a parameter of
-    /// `main`. What it allows is held by the host.
-    Cap(Cap),
+    /// A capability. Only the runtime creates one: for a parameter of
+    /// `main`, and for `only` from a capability that the program holds.
+    Cap(Rc<Capability>),
+}
+
+/// What a capability value holds. What the grants allow is held by the
+/// host.
+pub struct Capability {
+    pub cap: Cap,
+    /// The limits that `only` added, the first one first. An access must
+    /// pass every one of them.
+    pub limits: Vec<Scope>,
 }
 
 impl Value {

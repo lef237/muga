@@ -1034,6 +1034,152 @@ fn main(args: Args, out: Stdout): Result[Unit] {
     }
 
     #[test]
+    fn strings_split_on_a_separator_and_keep_empty_pieces() {
+        let body = "\
+  out.println(\"${\"a,b,,c\".split(\",\").len()} ${\"abc\".split(\",\").len()} ${\"\".split(\",\").len()} ${\",\".split(\",\").len()}\")
+  out.println(\"${\"a--b--c\".split(\"--\")[1]}|${\"é|ü\".split(\"|\")[1]}|${\"a,b,\".split(\",\")[2]}|\")";
+        assert_eq!(output_of(body), "4 1 1 2\nb|ü||\n");
+    }
+
+    #[test]
+    fn strings_are_trimmed_searched_and_replaced() {
+        let body = "\
+  out.println(\"[${\"  two words \\t\\n\".trim()}] [${\"\".trim()}] [${\"　x　\".trim()}] [${\"x\".trim()}]\")
+  out.println(\"${\"hello\".contains(\"ell\")} ${\"hello\".contains(\"\")} ${\"hello\".contains(\"lo!\")} ${\"\".contains(\"a\")}\")
+  out.println(\"${\"a.b.c\".replace(\".\", \"/\")} ${\"aaa\".replace(\"aa\", \"b\")} ${\"abc\".replace(\"x\", \"y\")} ${\"abc\".replace(\"b\", \"\")}\")";
+        assert_eq!(
+            output_of(body),
+            "[two words] [] [x] [x]\ntrue true false false\na/b/c ba abc ac\n"
+        );
+    }
+
+    #[test]
+    fn to_int_reads_a_whole_number_or_gives_none() {
+        let body = "\
+  let texts = [
+    \"42\", \"-7\", \"0\", \"007\", \"-0\", \"9223372036854775807\", \"-9223372036854775808\",
+    \"+5\", \" 5\", \"5 \", \"\", \"-\", \"--5\", \"1.5\", \"1e3\", \"0x10\", \"1_000\", \"٤٢\",
+    \"9223372036854775808\",
+  ]
+  for text in texts {
+    out.println(\"${text.to_int().or(-999)}\")
+  }";
+        assert_eq!(
+            output_of(body),
+            "42\n-7\n0\n7\n0\n9223372036854775807\n-9223372036854775808\n\
+             -999\n-999\n-999\n-999\n-999\n-999\n-999\n-999\n-999\n-999\n-999\n-999\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_separator_and_an_empty_search_stop_the_program() {
+        let split = program(
+            "fn main(args: Args, out: Stdout): Result[Unit] {\n  out.println(\"${\"abc\".split(\"\").len() + args.list().len()}\")\n  Ok(unit)\n}\n",
+            &[],
+        );
+        assert_eq!(split.status, STATUS_STOPPED);
+        assert!(
+            split.err.contains(
+                "`split` got an empty separator; `chars()` gives the characters of a string"
+            ),
+            "{}",
+            split.err
+        );
+
+        let replace = program(
+            "fn main(out: Stdout): Result[Unit] {\n  out.println(\"abc\".replace(\"\", \"-\"))\n  Ok(unit)\n}\n",
+            &[],
+        );
+        assert_eq!(replace.status, STATUS_STOPPED);
+        assert!(
+            replace
+                .err
+                .contains("`replace` got an empty string to look for"),
+            "{}",
+            replace.err
+        );
+    }
+
+    #[test]
+    fn break_and_continue_act_on_the_innermost_loop() {
+        let body = "\
+  for i in 0..10 {
+    if i == 1 {
+      continue
+    }
+    if i == 4 {
+      break
+    }
+    for j in [10, 20, 30] {
+      if j == 20 {
+        break
+      }
+      out.println(\"${i} ${j}\")
+    }
+  }
+  let mut n = 0
+  while true {
+    n = n + 1
+    if n < 3 {
+      continue
+    }
+    break
+  }
+  out.println(\"${n}\")
+  for entry in {\"a\": 1, \"b\": 2, \"c\": 3} {
+    if entry.key == \"b\" {
+      continue
+    }
+    out.println(entry.key)
+  }
+  for i in 0..5 {
+    let label = if i == 2 { break } else { \"item ${i}\" }
+    out.println(label)
+  }";
+        assert_eq!(
+            output_of(body),
+            "0 10\n2 10\n3 10\n3\na\nc\nitem 0\nitem 1\n"
+        );
+    }
+
+    /// A loop inside an anonymous function is a loop of that function, and
+    /// `break` there ends that loop only.
+    #[test]
+    fn break_in_a_called_function_leaves_the_loop_of_the_caller_alone() {
+        let source = "\
+fn first_even(items: List[Int]): Int {
+  let mut found = -1
+  for item in items {
+    if item % 2 == 0 {
+      found = item
+      break
+    }
+  }
+  found
+}
+
+fn main(out: Stdout): Result[Unit] {
+  for items in [[1, 2, 4], [3, 5], [6]] {
+    out.println(\"${first_even(items)}\")
+  }
+  let sorted = [3, 1, 2].sort_by(fn(a, b) {
+    let mut smaller = false
+    for step in 0..3 {
+      if step == 1 {
+        smaller = a < b
+        break
+      }
+    }
+    smaller
+  })
+  out.println(\"${sorted[0]}${sorted[1]}${sorted[2]}\")
+  Ok(unit)
+}
+";
+        assert_eq!(output(source), "2\n-1\n6\n123\n");
+    }
+
+    #[test]
     fn strings_compare_by_unicode_scalar_value() {
         let body = "\
   out.println(\"${\"Zoe\" < \"alice\"} ${\"a\" < \"ab\"} ${\"é\" < \"z\"} ${\"a\" == \"a\"} ${\"b\" >= \"a\"}\")";

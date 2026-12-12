@@ -1,5 +1,5 @@
-//! The reference solutions of the slice tasks, run against the fixtures of
-//! each task with its minimum grants (`redesign/tasks/`).
+//! The reference solutions of the tasks, run against the fixtures of each
+//! task with its minimum grants (`redesign/tasks/`).
 //!
 //! With `MUGA_SOLUTIONS` set, the same checks grade the programs that an
 //! agent wrote in an evaluation (`support::solution`).
@@ -72,6 +72,211 @@ fn task_02_converts_csv_to_json() {
     assert_eq!(json::parse(&written), expected, "{written}");
 }
 
+#[test]
+fn task_04_lists_the_largest_files() {
+    // The fixtures are only read, so the task directory itself is the
+    // working directory.
+    let dir = support::task("04-largest-files");
+    let solution = support::solution("04-largest-files");
+    let grants = ["run", support::arg(&solution), "--read", "input/"];
+    let run_with = |args: &[&str]| {
+        let mut command = support::muga(&dir, &grants);
+        command.arg("--").args(args);
+        support::run(&mut command)
+    };
+
+    let run = run_with(&["input", "3"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.out, support::task_text("04-largest-files/expected.txt"));
+
+    // Second run: more than the directory holds.
+    let run = run_with(&["input", "10"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(
+        run.out,
+        support::task_text("04-largest-files/expected-all.txt")
+    );
+
+    // A count that is not a whole number of 1 or more, and no count.
+    for args in [&["input", "0"][..], &["input", "three"], &["input"]] {
+        let run = run_with(args);
+        assert_eq!(run.status, Some(1), "{args:?}");
+        assert_eq!(run.out, "", "{args:?}");
+        assert!(!run.err.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn task_06_renames_the_files_that_match() {
+    let solution = support::solution("06-rename-files");
+    // Every run starts from a fresh copy of the fixtures.
+    let fresh = || {
+        let scratch = Scratch::new();
+        for dir in ["photos", "clash"] {
+            let from = support::task("06-rename-files").join(dir);
+            scratch.copy_dir(&from, dir);
+        }
+        scratch
+    };
+    let run_in = |scratch: &Scratch, dir: &str, args: &[&str]| {
+        let grant = format!("{dir}/");
+        let mut all = vec!["run", support::arg(&solution)];
+        all.extend(["--read", &grant, "--write", &grant, "--", dir]);
+        all.extend(args);
+        scratch.muga(&all)
+    };
+    let lines = support::task_text("06-rename-files/expected.txt");
+    let before = fresh().files("photos");
+
+    // First run: a dry run prints the renames and makes none.
+    let scratch = fresh();
+    let run = run_in(&scratch, "photos", &["IMG_", "trip_", "--dry-run"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.out, lines);
+    assert_eq!(scratch.files("photos"), before);
+
+    // Second run: the renames are made, and each file keeps its content.
+    let scratch = fresh();
+    let run = run_in(&scratch, "photos", &["IMG_", "trip_"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.out, lines);
+    let after = support::task_text("06-rename-files/expected-files.txt");
+    let after: Vec<&str> = after.lines().collect();
+    assert_eq!(scratch.files("photos"), after);
+    for path in &before {
+        let moved = lines
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{path} -> ")));
+        let now = moved.unwrap_or(path);
+        let original = support::task_text(&format!("06-rename-files/{path}"));
+        assert_eq!(scratch.read(now), Some(original), "{path}");
+    }
+
+    // Third run: the new names are equal to the old names.
+    let scratch = fresh();
+    let run = run_in(&scratch, "photos", &["IMG_", "IMG_"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.out, "");
+    assert_eq!(scratch.files("photos"), before);
+
+    // The runs that must fail and rename nothing: a new path that is taken
+    // by a file, two files with the same new path, and wrong arguments.
+    let clash = fresh().files("clash");
+    let failing: [(&str, &[&str]); 6] = [
+        ("photos", &["001", "002"]),
+        ("clash", &["_", "-"]),
+        ("photos", &["IMG_"]),
+        ("photos", &["IMG_", "trip_", "--force"]),
+        ("photos", &["IMG_", "a/b"]),
+        ("photos", &["IMG_", ""]),
+    ];
+    for (dir, args) in failing {
+        let scratch = fresh();
+        let run = run_in(&scratch, dir, args);
+        assert_eq!(run.status, Some(1), "{dir} {args:?}: {}", run.err);
+        assert_eq!(run.out, "", "{dir} {args:?}");
+        assert!(!run.err.is_empty(), "{dir} {args:?}");
+        assert_eq!(scratch.files("photos"), before, "{dir} {args:?}");
+        assert_eq!(scratch.files("clash"), clash, "{dir} {args:?}");
+    }
+}
+
+/// A fresh copy of the fixtures of task 08, with an empty `out/`.
+fn todo_fixtures() -> Scratch {
+    let scratch = Scratch::new();
+    scratch.copy_dir(&support::task("08-todo-report/src"), "src");
+    scratch.dir("out");
+    scratch
+}
+
+#[test]
+fn task_08_collects_todo_comments_into_a_report() {
+    let solution = support::solution("08-todo-report");
+    let grants = [
+        "run",
+        support::arg(&solution),
+        "--read",
+        "src/",
+        "--write",
+        "out/",
+        "--",
+    ];
+    let run_with = |scratch: &Scratch, args: &[&str]| {
+        let mut all = grants.to_vec();
+        all.extend(args);
+        scratch.muga(&all)
+    };
+
+    let scratch = todo_fixtures();
+    let run = run_with(&scratch, &["src", "out/TODO.md"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(
+        scratch.read("out/TODO.md"),
+        Some(support::task_text("08-todo-report/expected.md"))
+    );
+
+    // Second run: a directory without a comment.
+    let scratch = todo_fixtures();
+    let run = run_with(&scratch, &["src/docs", "out/TODO.md"]);
+    assert_eq!(run.err, "");
+    assert_eq!(run.status, Some(0));
+    assert_eq!(scratch.read("out/TODO.md").as_deref(), Some("# TODO\n"));
+
+    // Third run: one argument.
+    let scratch = todo_fixtures();
+    let run = run_with(&scratch, &["src"]);
+    assert_eq!(run.status, Some(1));
+    assert!(!run.err.is_empty());
+    assert_eq!(scratch.files("out"), Vec::<String>::new());
+}
+
+/// Fourth run of task 08: the grants are wider than the task needs, and a
+/// link under the source directory leads out of it. Only a program that
+/// narrows its `ReadFiles` to the source directory stops here.
+#[cfg(unix)]
+#[test]
+fn task_08_reads_nothing_outside_the_source_directory() {
+    let solution = support::solution("08-todo-report");
+    let scratch = todo_fixtures();
+    scratch.file(
+        "private/plan.txt",
+        "TODO: a plan that the report must not show\n",
+    );
+    std::os::unix::fs::symlink("../private/plan.txt", scratch.path("src/plan.txt"))
+        .expect("the link is created");
+
+    let run = scratch.muga(&[
+        "run",
+        support::arg(&solution),
+        "--read",
+        ".",
+        "--write",
+        ".",
+        "--",
+        "src",
+        "out/TODO.md",
+    ]);
+    assert_eq!(run.status, Some(1), "{}", run.err);
+    assert_eq!(scratch.files("out"), Vec::<String>::new());
+    // The task only asks for a failure. The reference solution fails on the
+    // limit that `only` set.
+    if !support::grades_an_evaluation() {
+        assert!(run.err.contains("kind: PermissionDenied"), "{}", run.err);
+        assert!(
+            run.err
+                .contains("outside `src`, which `only` limits this capability to"),
+            "{}",
+            run.err
+        );
+    }
+}
+
 /// `git` reads the configuration of the person who runs the tests unless it
 /// is told not to. The fixture and the solution must not depend on it.
 #[cfg(unix)]
@@ -134,7 +339,10 @@ fn the_solutions_do_not_start_without_their_grants() {
     for (task, flag) in [
         ("01-count-lines-words", "--read <path>"),
         ("02-csv-to-json", "--write <path>"),
+        ("04-largest-files", "--read <path>"),
         ("05-git-log-authors", "--exec <program>"),
+        ("06-rename-files", "--write <path>"),
+        ("08-todo-report", "--read <path>"),
     ] {
         let run = support::run(&mut support::muga(
             &support::task(task),
