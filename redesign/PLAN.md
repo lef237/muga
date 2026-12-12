@@ -10,11 +10,20 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The last item of step 6: mark the open questions that no
-  task needs as "after v1", with the maintainer's word. It starts from the
-  newest `main`, after the third batch is merged.
-- [ ] **NEXT:** Step 7: `muga test` and `muga fmt`.
+- [ ] **NOW:** The maintainer reviews the proposal for the last item of
+  step 6: [tasks/after-v1.md](./tasks/after-v1.md). It says which open
+  questions and which parts of SPEC.md come after v1, which are decided in
+  step 7, and which stay with the maintainer. SPEC.md and DEFAULTS.md carry
+  the same marks as a proposal.
+- [ ] **NEXT:** Record what the maintainer accepts in DECISIONS.md, in the
+  form of D-57, and rewrite the sections of SPEC.md for it. Then step 7:
+  `muga test` and `muga fmt`.
 - Last updated: 2026-12-12.
+  - The last item of step 6 has its proposal. Of the seventeen open
+    questions, eleven are proposed for the time after v1, three for step 7,
+    and three stay with the maintainer (O-19, O-26, O-27). Ten parts of
+    SPEC.md that have no question number are proposed for the time after
+    v1 as well. Nothing in `src/` changed.
   - All ten tasks are written and run. The release gate passes.
   - The maintainer accepted the three defaults that task 03 followed, each
     as it was proposed (D-58 to D-60), and decided that a program of v1 is
@@ -290,7 +299,9 @@ For each batch:
   that task 03 followed (D-58 to D-60), and decided that a program of v1 is
   one file (D-61).
 - [x] Settle the open questions that the batches followed (D-28).
-- [ ] Mark the open questions that no task needs as "after v1".
+- [ ] Mark the open questions that no task needs as "after v1". Proposed
+  on 2026-12-12 in [tasks/after-v1.md](./tasks/after-v1.md), with the parts
+  of SPEC.md that no task uses. It waits for the maintainer.
 
 ### Planned For The Later Batches
 
@@ -504,7 +515,8 @@ This is the state after tasks 03 and 10.
   function, no generic function of their own, no `Float`, no function type,
   no discard form, no top-level constant, no `import`, and no
   `commands.only`. `import` is after v1 by D-61. The last item of step 6
-  puts the others after v1, with the maintainer's word.
+  puts the others after v1, with the maintainer's word. The proposal for
+  it is [tasks/after-v1.md](./tasks/after-v1.md).
 - **Chosen for now, and in no decision.** The wording of the failures of
   `json.parse`. A character that does not show is named by its number, as
   in `U+00A0`.

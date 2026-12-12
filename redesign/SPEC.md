@@ -6,7 +6,9 @@ that the implementation of the slice raised. Updated on 2026-12-12 with D-45
 to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
 on the same day with D-51 to D-55: what tasks 07 and 09 use. Updated on the
 same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
-program of one file.
+program of one file. On the same day the open questions got a proposal for
+when each is decided, and the parts that no task uses were listed. Both are
+proposals, and nothing in the sections changed for them.
 
 How to read this draft:
 
@@ -799,31 +801,69 @@ The questions below are still open.
 
 - No task needs them. The ten tasks are written, and every question that a
   task raised is settled.
-- Each is settled when `muga test` or `muga fmt` is built, or at the
-  evaluation. O-21, O-36, O-39, and a part of O-10 are proposed for the
-  time after v1.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
+- The column **Proposed for** says when each would be decided. It is a
+  proposal of 2026-12-12 for the last item of step 6 of PLAN.md, and the
+  maintainer has not accepted it. The reasons are in
+  [tasks/after-v1.md](./tasks/after-v1.md).
+  - **after v1**: no reference solution uses what the question is about,
+    and neither `muga test`, `muga fmt`, nor the evaluation needs it. O-21,
+    O-36, and O-39 had this mark before.
+  - **step 7**: decided when `muga test` or `muga fmt` is built.
+  - **the maintainer**: no program answers it. The mark names the latest
+    time for the decision.
 
-| ID | Question |
-|---|---|
-| O-1 | The standard library API beyond what the ten tasks use (D-39, D-46, D-51, D-56). Task 10 added no operation. |
-| O-5 | The syntax of function types, such as `fn(Int): Bool`. |
-| O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
-| O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). |
-| O-12 | Formatter rules (indentation, line width, trailing commas). |
-| O-14 | Whether an explicit `panic` or `unwrap` exists. |
-| O-18 | Which expressions top-level constants may use. |
-| O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. |
-| O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. |
-| O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). |
-| O-22 | Which operations are allowed on type parameters, such as `==`. |
-| O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. |
-| O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. |
-| O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. |
-| O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
-| O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
-| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). |
+| ID | Question | Proposed for |
+|---|---|---|
+| O-1 | The standard library API beyond what the ten tasks use (D-39, D-46, D-51, D-56). Task 10 added no operation. | after v1 |
+| O-5 | The syntax of function types, such as `fn(Int): Bool`. | after v1 |
+| O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. | after v1 |
+| O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). | after v1 |
+| O-12 | Formatter rules (indentation, line width, trailing commas). | step 7 |
+| O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
+| O-18 | Which expressions top-level constants may use. | after v1 |
+| O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
+| O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. | step 7 |
+| O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
+| O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
+| O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. | the maintainer, before the first trial of step 8 |
+| O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. | the maintainer, before the release |
+| O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
+| O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). | step 7 |
+| O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
+| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
+
+### Parts That No Task Uses
+
+The sections above describe the parts below, and no reference solution of
+the ten tasks uses them. None is implemented: `muga` reports each as a
+compile error.
+
+**Proposed on 2026-12-12, and not accepted:** each comes after v1, and the
+decision that it rests on stays the design for that time, as D-21 does in
+D-57. The sections change when the maintainer accepts this. The reasons are
+in [tasks/after-v1.md](./tasks/after-v1.md).
+
+| Part | Section | The design stays in |
+|---|---|---|
+| `Float`: the type, numbers such as `1.5`, `to_float()`, and the rules for dividing and printing one | 2, 3, 8 | D-13, D-37 |
+| A function with a type parameter | 5.3 | D-06 |
+| A type argument at a call, as in `json.decode[Config](text)` | 5.3 | D-06, D-33 |
+| A function type, and an anonymous function in a variable or as an argument of a program's own function | 3, 5.4 | D-19 |
+| A type on a parameter of an anonymous function | 5.4 | Provisional |
+| A `self` function that a program declares | 5.2 | D-09 |
+| The record update form `u.with(age: 31)` | 6 | D-07 |
+| A top-level constant | 1 | D-25 |
+| `commands.only("git")` | 10.1 | D-47 |
+| `map`, `filter`, `join`, `to_float`, and `json.decode`, which appear in examples only | 2, 5.3, 5.4 | none |
+
+Three parts are not in the table:
+
+- Variants that hold data, and modules, come after v1 already (D-57, D-61).
+- `test` blocks, `assert`, `assert_eq`, `muga test`, and `muga fmt` belong
+  to step 7 of PLAN.md.
+- An anonymous function as an argument of `sort_by` is part of v1.
 
 ### Settled Questions
 
