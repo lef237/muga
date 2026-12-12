@@ -1,8 +1,6 @@
-// Sketch of the reference solution of task 10: fetch a list of issues with
-// `curl`, and print one line for each issue.
-// Run: muga run sketch.muga --exec curl -- file:///path/to/api/issues.json
-//
-// The program is one file. Whether task 10 gets a module is O-65.
+// Task 10: fetch a list of issues with `curl`, and print one line for each
+// issue.
+// Run: muga run solution.muga --exec curl -- https://example.test/issues.json
 
 record Issue {
   number: Int,

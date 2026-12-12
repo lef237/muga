@@ -2138,6 +2138,7 @@ mod tests {
             include_str!("../redesign/tasks/07-search-text/solution.muga"),
             include_str!("../redesign/tasks/08-todo-report/solution.muga"),
             include_str!("../redesign/tasks/09-env-settings/solution.muga"),
+            include_str!("../redesign/tasks/10-fetch-json/solution.muga"),
         ] {
             let (module, diagnostics) = parse_text(text);
             assert_eq!(diagnostics, Vec::new());

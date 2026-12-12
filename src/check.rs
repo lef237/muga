@@ -4380,6 +4380,7 @@ fn main(env: Env, input: Stdin, err: Stderr, out: Stdout): Result[Unit] {
             include_str!("../redesign/tasks/07-search-text/solution.muga"),
             include_str!("../redesign/tasks/08-todo-report/solution.muga"),
             include_str!("../redesign/tasks/09-env-settings/solution.muga"),
+            include_str!("../redesign/tasks/10-fetch-json/solution.muga"),
         ] {
             assert_eq!(diagnose(text), Vec::new());
         }

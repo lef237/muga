@@ -538,6 +538,106 @@ fn task_05_summarizes_the_git_log_by_author() {
     }
 }
 
+/// The address that `curl` reads a file through. A byte that a URL does not
+/// take as it is, such as a space, is written with `%`.
+fn file_address(path: &std::path::Path) -> String {
+    let mut address = String::from("file://");
+    for byte in support::arg(path).bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            address.push(char::from(byte));
+        } else {
+            address.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    address
+}
+
+#[cfg(unix)]
+#[test]
+fn task_10_fetches_issues_with_curl() {
+    // `curl` reads the fixtures through `file://` addresses, so no run uses
+    // the network. Such an address holds an absolute path.
+    let scratch = Scratch::new();
+    scratch.copy_dir(&support::task("10-fetch-json/api"), "api");
+    let solution = support::solution("10-fetch-json");
+    let grants = ["run", support::arg(&solution), "--exec", "curl"];
+    let address = |name: &str| file_address(&scratch.path(&format!("api/{name}")));
+    let fetch = |args: &[&str]| {
+        let mut command = support::muga(&scratch.path(""), &grants);
+        command.arg("--").args(args);
+        support::run(&mut command)
+    };
+
+    // First and second run: every issue is as the statement says.
+    for (name, expected) in [
+        ("issues.json", "expected.txt"),
+        ("empty.json", "expected-empty.txt"),
+    ] {
+        let run = fetch(&[&address(name)]);
+        assert_eq!(run.err, "", "{name}");
+        assert_eq!(run.status, Some(0), "{name}");
+        assert_eq!(
+            run.out,
+            support::task_text(&format!("10-fetch-json/{expected}")),
+            "{name}"
+        );
+    }
+
+    // Third to seventh run: one value is not as the statement says. The
+    // message names its place, and no line is printed, also for the issues
+    // before it.
+    for (name, place) in [
+        ("wrong-number.json", "issues[1].number"),
+        ("wrong-label.json", "issues[0].labels[1]"),
+        ("no-author.json", "issues[2].author"),
+        ("no-title.json", "issues[0].title"),
+        ("wrong-state.json", "issues[1].state"),
+    ] {
+        let run = fetch(&[&address(name)]);
+        assert_eq!(run.status, Some(1), "{name}");
+        assert_eq!(run.out, "", "{name}");
+        assert!(run.err.contains(place), "{name}: {}", run.err);
+    }
+
+    // Eighth run: the value of the text is a list. Ninth run: the text is
+    // not JSON.
+    for name in ["list.json", "page.html"] {
+        let run = fetch(&[&address(name)]);
+        assert_eq!(run.status, Some(1), "{name}");
+        assert_eq!(run.out, "", "{name}");
+        assert!(!run.err.is_empty(), "{name}");
+    }
+
+    // Tenth run: `curl` fails, because the file does not exist.
+    let missing = address("none.json");
+    let run = fetch(&[&missing]);
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.out, "");
+    assert!(run.err.contains(&missing), "{}", run.err);
+
+    // Eleventh run: no argument.
+    let run = fetch(&[]);
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.out, "");
+    assert!(!run.err.is_empty());
+
+    // One more run, which the task does not list: a grant for another
+    // program. `curl` does not run, so nothing of the file is printed,
+    // whatever the program does with the failure (promise 3).
+    let mut command = support::muga(
+        &scratch.path(""),
+        &["run", support::arg(&solution), "--exec", "git", "--"],
+    );
+    let run = support::run(command.arg(address("issues.json")));
+    assert!(!run.out.contains("Crash on empty input"), "{}", run.out);
+    if !support::grades_an_evaluation() {
+        assert_eq!(run.status, Some(1));
+        assert_eq!(run.out, "");
+        assert!(run.err.contains("kind: PermissionDenied"), "{}", run.err);
+        assert!(run.err.contains("--exec curl"), "{}", run.err);
+    }
+}
+
 #[test]
 fn the_solutions_do_not_start_without_their_grants() {
     for (task, flag) in [
@@ -550,6 +650,7 @@ fn the_solutions_do_not_start_without_their_grants() {
         ("07-search-text", "--read <path>"),
         ("08-todo-report", "--read <path>"),
         ("09-env-settings", "--env <NAME>"),
+        ("10-fetch-json", "--exec <program>"),
     ] {
         let run = support::run(&mut support::muga(
             &support::task(task),
