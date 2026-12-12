@@ -1,5 +1,7 @@
 //! Source text and positions in it.
 
+use crate::diagnostic;
+
 /// A range of bytes in a source file, from `start` up to but not including
 /// `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +26,9 @@ impl Span {
 
 /// One source file.
 pub struct Source {
-    /// The path as the person running `muga` wrote it.
+    /// The path as the person running `muga` wrote it, for what `muga`
+    /// prints. It is one line: the name of a file can hold any character,
+    /// and a control character in it is replaced by a mark.
     pub name: String,
     pub text: String,
     line_starts: Vec<usize>,
@@ -39,7 +43,7 @@ impl Source {
             }
         }
         Source {
-            name,
+            name: diagnostic::one_line(&name),
             text,
             line_starts,
         }
@@ -93,6 +97,12 @@ mod tests {
         // `ç` takes two bytes and one column.
         assert_eq!(source.position(5), (2, 2));
         assert_eq!(source.position(7), (3, 1));
+    }
+
+    #[test]
+    fn the_name_of_a_file_is_one_line() {
+        let source = Source::new("a\u{1b}[2K\r\n\tb.muga".to_string(), String::new());
+        assert_eq!(source.name, "a\u{fffd}[2K\u{fffd}\u{fffd}\u{fffd}b.muga");
     }
 
     #[test]
