@@ -44,6 +44,7 @@ pub fn check(
         field_sites: Vec::new(),
         method_sites: Vec::new(),
         contexts: Vec::new(),
+        in_test: false,
         depth: 0,
         too_deep_reported: false,
     };
@@ -65,10 +66,38 @@ pub fn check(
     let mut functions = Vec::new();
     let declarations = module.items.iter().filter_map(|item| match item {
         ast::Item::Fn(function) => Some(function),
-        ast::Item::Record(_) | ast::Item::Enum(_) => None,
+        ast::Item::Record(_) | ast::Item::Enum(_) | ast::Item::Test(_) => None,
     });
     for (id, function) in declarations.enumerate() {
         functions.push(checker.function(function, id));
+    }
+    // The body of a test is a function after those of the file. Nothing
+    // names it, so no call reaches it.
+    let mut tests: Vec<ir::Test> = Vec::new();
+    for item in &module.items {
+        let ast::Item::Test(test) = item else {
+            continue;
+        };
+        if let Some(earlier) = tests.iter().find(|earlier| earlier.name == test.name.name) {
+            let line = checker.line_of(earlier.span);
+            checker.report(
+                Diagnostic::new(
+                    Code::Duplicate,
+                    test.name.span,
+                    format!(
+                        "the test \"{}\" is already declared on line {line}",
+                        test.name.name
+                    ),
+                )
+                .with_fix("give each test of a file its own name, which says what it checks"),
+            );
+        }
+        tests.push(ir::Test {
+            name: test.name.name.clone(),
+            span: test.name.span,
+            function: functions.len(),
+        });
+        functions.push(checker.test(test));
     }
 
     if checker.diagnostics.len() > reported_before {
@@ -97,6 +126,7 @@ pub fn check(
         field_sites,
         method_sites,
         main,
+        tests,
     })
 }
 
@@ -249,6 +279,11 @@ enum Pending {
         ty: Type,
         span: Span,
     },
+    AssertEq {
+        ty: Type,
+        span: Span,
+        actual: Span,
+    },
 }
 
 /// A fix for a discarded value that says more than the general one.
@@ -283,6 +318,10 @@ struct Checker<'a> {
     field_sites: Vec<Option<usize>>,
     method_sites: Vec<Option<Method>>,
     contexts: Vec<Context>,
+    /// Whether the code being checked stands inside a `test` block, also
+    /// inside an anonymous function of one. `assert`, `assert_eq`, and the
+    /// module `fake` are allowed only there (section 11).
+    in_test: bool,
     depth: usize,
     too_deep_reported: bool,
 }
@@ -367,7 +406,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|item| match item {
                 ast::Item::Enum(declaration) => Some(declaration),
-                ast::Item::Fn(_) | ast::Item::Record(_) => None,
+                ast::Item::Fn(_) | ast::Item::Record(_) | ast::Item::Test(_) => None,
             })
             .collect();
         for declaration in &declarations {
@@ -457,7 +496,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|item| match item {
                 ast::Item::Record(record) => Some(record),
-                ast::Item::Fn(_) | ast::Item::Enum(_) => None,
+                ast::Item::Fn(_) | ast::Item::Enum(_) | ast::Item::Test(_) => None,
             })
             .collect();
         for record in &declarations {
@@ -633,7 +672,7 @@ impl Checker<'_> {
         // Functions are numbered in the order of their declarations.
         let mut declarations = module.items.iter().filter_map(|item| match item {
             ast::Item::Fn(function) => Some(function),
-            ast::Item::Record(_) | ast::Item::Enum(_) => None,
+            ast::Item::Record(_) | ast::Item::Enum(_) | ast::Item::Test(_) => None,
         });
         let names: Vec<&str> = match declarations.nth(id) {
             Some(function) => function
@@ -824,6 +863,58 @@ impl Checker<'_> {
         self.report_unused(&context);
         ir::Function {
             name: function.name.name.clone(),
+            slots: context.locals.len(),
+            body,
+        }
+    }
+
+    /// Checks a `test` block (section 11). Its body becomes a function that
+    /// takes nothing and gives `Ok(unit)` when the body reaches its end, so
+    /// `?` passes a failure out of the test.
+    fn test(&mut self, test: &ast::TestDecl) -> ir::Function {
+        self.first_var = self.unifier.count();
+        self.pending.clear();
+        self.contexts.clear();
+        self.depth = 0;
+        self.in_test = true;
+        self.contexts
+            .push(Context::new(Some(Type::result(Type::Unit))));
+        let (mut body, ty) = self.block(&test.body, None);
+        if let Some(ast::Stmt::Expr(tail)) = test.body.stmts.last() {
+            let ok_unit = matches!(
+                &tail.kind,
+                ast::ExprKind::Variant { name, args: Some(args) }
+                    if name.name == "Ok" && matches!(args.as_slice(), [value] if matches!(value.kind, ast::ExprKind::Unit))
+            );
+            if ok_unit {
+                self.report(
+                    Diagnostic::new(Code::TestForm, tail.span, "a test gives no value").with_fix(
+                        "remove the `Ok(unit)`: a test passes when it reaches the end of its block",
+                    ),
+                );
+            } else {
+                self.discard(&ty, tail);
+            }
+        }
+        self.settle_pending();
+        self.report_undetermined();
+        let context = self.contexts.pop().unwrap_or_else(|| Context::new(None));
+        self.report_unused(&context);
+        self.in_test = false;
+        if let Some(tail) = body.tail.take() {
+            body.stmts.push(ir::Stmt::Expr(*tail));
+        }
+        let close = Span::new(test.body.span.end.saturating_sub(1), test.body.span.end);
+        let unit = ir::Expr {
+            kind: K::Unit,
+            span: close,
+        };
+        body.tail = Some(Box::new(ir::Expr {
+            kind: K::Ok(Box::new(unit)),
+            span: close,
+        }));
+        ir::Function {
+            name: format!("test \"{}\"", test.name.name),
             slots: context.locals.len(),
             body,
         }
@@ -1636,6 +1727,18 @@ impl Checker<'_> {
                     self.value(value, None);
                     return (K::Unit, Type::Unknown);
                 };
+                if self.in_test {
+                    self.report(
+                        Diagnostic::new(
+                            Code::TestForm,
+                            span,
+                            "`return` cannot be used in a `test` block",
+                        )
+                        .with_fix("a test ends where its block ends: put the code that follows inside an `if`"),
+                    );
+                    self.value(value, None);
+                    return (K::Unit, Type::Unknown);
+                }
                 let value = self.expect(value, &ret);
                 (K::Return(Box::new(value)), Type::Never)
             }
@@ -1769,7 +1872,8 @@ impl Checker<'_> {
                 format!("`{name}` is a standard module, and it is not a value"),
             )
             .with_fix(format!(
-                "call one of its functions, as in `{name}.encode(value)`"
+                "call one of its functions, as in `{}`",
+                module_example(name)
             )),
             None => Diagnostic::new(Code::UnknownName, span, format!("`{name}` is not declared")),
         };
@@ -2220,15 +2324,7 @@ impl Checker<'_> {
                     None => (K::Unit, Type::Error),
                 }
             }
-            Some(Global::Builtin(other)) => {
-                self.error(
-                    Code::NotSupportedYet,
-                    name.span,
-                    format!("this version of muga does not support `{other}` yet"),
-                );
-                self.check_all(args);
-                (K::Unit, Type::Unknown)
-            }
+            Some(Global::Builtin(_)) => self.assertion(name, args, span),
             Some(Global::Module(module)) => {
                 self.report(
                     Diagnostic::new(
@@ -2237,7 +2333,8 @@ impl Checker<'_> {
                         format!("`{module}` is a standard module, and it cannot be called"),
                     )
                     .with_fix(format!(
-                        "call one of its functions, as in `{module}.encode(value)`"
+                        "call one of its functions, as in `{}`",
+                        module_example(module)
                     )),
                 );
                 self.check_all(args);
@@ -2270,6 +2367,56 @@ impl Checker<'_> {
                 self.snippet(first.span),
                 rest.join(", ")
             ));
+        }
+        // The assertions of other languages. A name that a program may give
+        // a function of its own, such as `check`, is read as one only
+        // inside a test.
+        let key = text.to_ascii_lowercase().replace('_', "");
+        if key.starts_with("assert") || self.in_test {
+            let written: Vec<String> = args.iter().map(|arg| self.snippet(arg.span)).collect();
+            let fix = match (key.as_str(), written.as_slice()) {
+                (
+                    "assertequal" | "assertequals" | "asserteql" | "expecteq" | "expectequal"
+                    | "checkeq",
+                    values,
+                ) => Some(match values {
+                    [actual, expected, ..] => format!("write `assert_eq({actual}, {expected})`"),
+                    _ => "write `assert_eq(actual, expected)`".to_string(),
+                }),
+                (
+                    "assertne" | "assertneq" | "assertnotequal" | "assertnotequals",
+                    [actual, expected, ..],
+                ) => Some(format!("write `assert({actual} != {expected})`")),
+                (
+                    "asserttrue" | "assertthat" | "expect" | "expecttrue" | "check" | "ensure",
+                    [condition, ..],
+                ) => Some(format!(
+                    "write `assert({condition})`; to compare two values, write `assert_eq(actual, expected)`"
+                )),
+                ("assertfalse" | "expectfalse", [condition, ..]) => {
+                    let joined = matches!(
+                        args.first().map(|arg| &arg.kind),
+                        Some(ast::ExprKind::Binary(..))
+                    );
+                    Some(if joined {
+                        format!("write `assert(!({condition}))`")
+                    } else {
+                        format!("write `assert(!{condition})`")
+                    })
+                }
+                ("fail" | "panic" | "unreachable", _) => {
+                    Some("write `assert(false)` where the test must not come".to_string())
+                }
+                _ => None,
+            };
+            if let Some(fix) = fix {
+                return Diagnostic::new(
+                    Code::TestForm,
+                    name.span,
+                    format!("Muga has no `{text}`: a test checks with `assert` and `assert_eq`"),
+                )
+                .with_fix(fix);
+            }
         }
         match text {
             "print" | "println" | "puts" | "echo" | "printf" => Diagnostic::new(
@@ -2402,8 +2549,253 @@ impl Checker<'_> {
         }
     }
 
-    /// A call of a function of a standard module. `json` is the only
-    /// module, and its functions are `encode` and `parse` (section 14.5).
+    /// `assert(condition)` or `assert_eq(actual, expected)` (section 11).
+    fn assertion(&mut self, name: &ast::Ident, args: &[ast::Expr], span: Span) -> (K, Type) {
+        let function = name.name.as_str();
+        if !self.in_test {
+            self.report(
+                Diagnostic::new(
+                    Code::TestForm,
+                    name.span,
+                    format!("`{function}` is used only inside a `test` block"),
+                )
+                .with_fix("a function reports what is wrong with `return Err(error(\"message\"))`; a check of the code goes into a `test \"what it checks\" { ... }` block at the top level"),
+            );
+            self.check_all(args);
+            return (K::Unit, Type::Unknown);
+        }
+        let written: Vec<String> = args.iter().map(|arg| self.snippet(arg.span)).collect();
+        match (function, args) {
+            ("assert", [condition]) => {
+                if let ast::ExprKind::Binary(BinaryOp::Eq, left, right) = &condition.kind {
+                    self.report(
+                        Diagnostic::new(
+                            Code::Assertion,
+                            condition.span,
+                            "an `assert` of `==` reports only that the condition is false",
+                        )
+                        .with_fix(format!(
+                            "write `assert_eq({}, {})`, which reports both values",
+                            self.snippet(left.span),
+                            self.snippet(right.span)
+                        )),
+                    );
+                    self.value(condition, None);
+                    return (K::Unit, Type::Unit);
+                }
+                let condition = self.expect(condition, &Type::Bool);
+                (K::Assert(Box::new(condition)), Type::Unit)
+            }
+            ("assert_eq", [actual, expected]) => {
+                let (actual_ir, actual_ty) = self.value(actual, None);
+                let (expected_ir, expected_ty) = self.value(expected, Some(&actual_ty));
+                if !self.unifier.unify(&actual_ty, &expected_ty) {
+                    // `load()` where `load()?` is meant: the mistake is in
+                    // the first value.
+                    let holds_it = match self.resolve(&actual_ty) {
+                        Type::Result(inner) | Type::Option(inner) => {
+                            self.unifier.clone().unify(&inner, &expected_ty)
+                        }
+                        _ => false,
+                    };
+                    if holds_it {
+                        self.mismatch(actual.span, &expected_ty, &actual_ty);
+                    } else {
+                        self.mismatch(expected.span, &actual_ty, &expected_ty);
+                    }
+                } else if !self.check_assert_eq(&actual_ty, span, actual.span) {
+                    self.pending.push(Pending::AssertEq {
+                        ty: actual_ty,
+                        span,
+                        actual: actual.span,
+                    });
+                }
+                (
+                    K::AssertEq(Box::new(actual_ir), Box::new(expected_ir)),
+                    Type::Unit,
+                )
+            }
+            _ => {
+                let (takes, form) = if function == "assert" {
+                    ("one argument, the condition", "assert(condition)")
+                } else {
+                    (
+                        "two arguments, the actual value and the expected one",
+                        "assert_eq(actual, expected)",
+                    )
+                };
+                let diagnostic = Diagnostic::new(
+                    Code::ArgumentCount,
+                    span,
+                    format!("`{function}` takes {takes}, found {}", args.len()),
+                );
+                let message_last =
+                    matches!(args.last(), Some(last) if matches!(last.kind, ast::ExprKind::Str(_)));
+                self.report(match (function, written.as_slice()) {
+                    // A message, as other languages take one.
+                    ("assert", [condition, _]) if message_last => diagnostic.with_fix(format!(
+                        "write `assert({condition})`: the report of a failed test shows the line of the assertion"
+                    )),
+                    ("assert_eq", [actual, expected, _]) if message_last => diagnostic.with_fix(format!(
+                        "write `assert_eq({actual}, {expected})`: the report of a failed test shows the line and both values"
+                    )),
+                    ("assert", [actual, expected]) => diagnostic.with_fix(format!(
+                        "to compare two values, write `assert_eq({actual}, {expected})`"
+                    )),
+                    _ => diagnostic.with_fix(format!("write `{form}`")),
+                });
+                self.check_all(args);
+                (K::Unit, Type::Unit)
+            }
+        }
+    }
+
+    /// `assert_eq` compares what `==` compares (D-41). Returns `false` when
+    /// the type is not known yet.
+    fn check_assert_eq(&mut self, ty: &Type, span: Span, actual: Span) -> bool {
+        let other = match self.resolve(ty) {
+            Type::Var(_) => return false,
+            Type::Int | Type::Bool | Type::String | Type::Unknown => return true,
+            other => other,
+        };
+        let shown = self.show(&other);
+        let text = self.snippet(actual);
+        let diagnostic = Diagnostic::new(
+            Code::Assertion,
+            span,
+            format!(
+                "`assert_eq` compares values of the types `Int`, `Bool`, and `String`, and these are `{shown}`"
+            ),
+        );
+        let fix = match &other {
+            Type::List(_) => format!(
+                "compare the length and the elements, as in `assert_eq({text}.len(), 2)` and `assert_eq({text}[0], ...)`"
+            ),
+            Type::Map(..) => format!(
+                "compare the values that it holds, as in `assert_eq({text}.get(key).or(default), ...)`"
+            ),
+            Type::Option(_) => format!(
+                "give `None` a value first, as in `assert_eq({text}.or(default), ...)`, or tell the two apart with `match`"
+            ),
+            Type::Result(_) => format!(
+                "take the value out with `?`, as in `assert_eq({text}?, ...)`; for a failure that is expected, use `match` and compare `e.message()`"
+            ),
+            Type::Error => format!("compare its message, as in `assert_eq({text}.message(), ...)`"),
+            Type::Record(id) => match self.records[*id].fields.first() {
+                Some((field, _)) => format!(
+                    "compare its fields one by one, as in `assert_eq({text}.{field}, ...)`"
+                ),
+                None => "compare what the test can read from it".to_string(),
+            },
+            Type::Enum(_) => {
+                "use `match` to tell the variants apart, with `assert(false)` in the arms that must not run"
+                    .to_string()
+            }
+            Type::Json => builtins::JSON_OPERATIONS.to_string(),
+            _ => "compare an `Int`, a `Bool`, or a `String` that the test reads from it".to_string(),
+        };
+        self.report(diagnostic.with_fix(fix));
+        true
+    }
+
+    /// A call of a function of the module `fake` (section 11).
+    fn fake_call(&mut self, name: &ast::Ident, args: &[ast::Expr], span: Span) -> (K, Type) {
+        let function = name.name.as_str();
+        if !self.in_test {
+            self.report(
+                Diagnostic::new(
+                    Code::TestForm,
+                    span,
+                    "the module `fake` is used only inside a `test` block",
+                )
+                .with_fix("a function takes a capability as a parameter, and `main` gets it from the run; a `test` block makes a fake and passes it to the function"),
+            );
+            // The arguments are checked against the function all the same,
+            // so that an empty map in them needs no second report.
+            match builtins::fake_function(function) {
+                Some(signature) if signature.params.len() == args.len() => {
+                    for (arg, param) in args.iter().zip(&signature.params) {
+                        self.expect_argument(arg, param);
+                    }
+                }
+                _ => self.check_all(args),
+            }
+            return (K::Unit, Type::Unknown);
+        }
+        let written: Vec<String> = args.iter().map(|arg| self.snippet(arg.span)).collect();
+        let Some(signature) = builtins::fake_function(function) else {
+            let diagnostic = Diagnostic::new(
+                Code::UnknownMember,
+                name.span,
+                format!(
+                    "the module `fake` has no function `{function}`{}",
+                    listed(
+                        "; its functions are ",
+                        builtins::FAKE_FUNCTIONS.iter().copied()
+                    )
+                ),
+            );
+            let similar = builtins::similar_fake_function(function)
+                .and_then(|similar| Some((similar, builtins::fake_function(similar)?)));
+            self.report(match similar {
+                Some((similar, signature)) if signature.params.len() == args.len() => {
+                    diagnostic.with_fix(format!("write `fake.{similar}({})`", written.join(", ")))
+                }
+                Some((similar, _)) => {
+                    diagnostic.with_fix(format!("write `{}`", fake_example(similar)))
+                }
+                None => diagnostic,
+            });
+            self.check_all(args);
+            return (K::Unit, Type::Unknown);
+        };
+        if args.len() != signature.params.len() {
+            let expected = match signature.params.len() {
+                0 => "no arguments",
+                _ => "one argument",
+            };
+            self.report(
+                Diagnostic::new(
+                    Code::ArgumentCount,
+                    span,
+                    format!("`fake.{function}` takes {expected}, found {}", args.len()),
+                )
+                .with_fix(format!("write `{}`", fake_example(function))),
+            );
+            self.check_all(args);
+            return (K::Unit, signature.ret);
+        }
+        if signature.fake == ir::Fake::Printed
+            && let [stream] = args
+        {
+            let (value, ty) = self.value(stream, None);
+            match self.resolve(&ty) {
+                Type::Cap(Cap::Stdout | Cap::Stderr) | Type::Unknown => {}
+                Type::Var(_) => self.require(&ty, &Type::Cap(Cap::Stdout), stream.span),
+                other => {
+                    let shown = self.show(&other);
+                    self.report(
+                        Diagnostic::new(
+                            Code::TypeMismatch,
+                            stream.span,
+                            format!("`fake.printed` takes a fake `Stdout` or `Stderr`, found `{shown}`"),
+                        )
+                        .with_fix("make the fake first, as in `let out = fake.stdout()`, pass `out` to the code that prints, and then read `fake.printed(out)`"),
+                    );
+                }
+            }
+            return (K::Fake(signature.fake, vec![value]), signature.ret);
+        }
+        let values = args
+            .iter()
+            .zip(&signature.params)
+            .map(|(arg, param)| self.expect_argument(arg, param))
+            .collect();
+        (K::Fake(signature.fake, values), signature.ret)
+    }
+
+    /// A call of a function of a standard module. The functions of `json`
+    /// are `encode` and `parse` (section 14.5).
     fn module_call(
         &mut self,
         module: &str,
@@ -2411,6 +2803,9 @@ impl Checker<'_> {
         args: &[ast::Expr],
         span: Span,
     ) -> (K, Type) {
+        if module == "fake" {
+            return self.fake_call(name, args, span);
+        }
         let function = name.name.as_str();
         if !builtins::JSON_FUNCTIONS.contains(&function) {
             let diagnostic = Diagnostic::new(
@@ -3409,6 +3804,7 @@ impl Checker<'_> {
             Pending::Discard { ty, span, update } => self.check_discard(ty, *span, update),
             Pending::MapKey { ty, span } => self.check_map_key(ty, *span),
             Pending::Json { ty, span } => self.check_json(ty, *span),
+            Pending::AssertEq { ty, span, actual } => self.check_assert_eq(ty, *span, *actual),
         }
     }
 }
@@ -3441,6 +3837,34 @@ fn update_in_place(slot: usize, value: &mut ir::Expr) {
             }
         }
         _ => {}
+    }
+}
+
+/// A call of a function of a standard module, for a fix.
+fn module_example(module: &str) -> &'static str {
+    if module == "fake" {
+        "fake.stdout()"
+    } else {
+        "json.encode(value)"
+    }
+}
+
+/// A call of a function of `fake` as it is written, for a fix.
+fn fake_example(function: &str) -> &'static str {
+    match function {
+        "args" => "fake.args([\"first\", \"second\"])",
+        "stdin" => "fake.stdin(\"the text that the program reads\\n\")",
+        "stdout" => "fake.stdout()",
+        "stderr" => "fake.stderr()",
+        "read_files" => "fake.read_files({\"notes/a.txt\": \"the text of the file\\n\"})",
+        "write_files" => {
+            "fake.write_files(files)`, where `files` is a fake `ReadFiles`, as in `let files = fake.read_files({})"
+        }
+        "command" => "fake.command({\"git log --oneline\": \"what the command prints\\n\"})",
+        "env" => "fake.env({\"HOME\": \"/home/ada\"})",
+        _ => {
+            "fake.printed(out)`, where `out` is a fake `Stdout` or `Stderr`, as in `let out = fake.stdout()"
+        }
     }
 }
 
@@ -3520,6 +3944,390 @@ mod tests {
             .iter()
             .map(|diagnostic| diagnostic.code)
             .collect()
+    }
+
+    /// The diagnostics of statements inside a `test` block, in a file that
+    /// has `load`, `origin`, and `mode`.
+    fn diagnose_test(body: &str) -> Vec<Diagnostic> {
+        diagnose(&format!(
+            "record Point {{ x: Int, y: Int }}\n\nenum Mode {{\n  Dev,\n  Prod,\n}}\n\nfn load(files: ReadFiles, path: String): Result[String] {{\n  files.read(path)\n}}\n\nfn origin(): Point {{\n  Point {{ x: 0, y: 0 }}\n}}\n\nfn mode(): Mode {{\n  Dev\n}}\n\ntest \"it works\" {{\n{body}\n}}\n"
+        ))
+    }
+
+    #[test]
+    fn a_test_block_is_checked_as_a_body_that_gives_no_value() {
+        let loads = "  let files = fake.read_files({\"a.txt\": \"x\"})\n  assert_eq(load(files, \"a.txt\")?, \"x\")";
+        assert_eq!(diagnose_test(loads), Vec::new());
+        assert_eq!(
+            diagnose_test(
+                "  for n in [1, 2, 3] {\n    if n > 2 {\n      break\n    }\n    assert(n < 3)\n  }"
+            ),
+            Vec::new()
+        );
+        // An anonymous function of a test is part of the test.
+        assert_eq!(
+            diagnose_test(
+                "  let sorted = [2, 1].sort_by(fn(a, b) {\n    assert(a != b)\n    a < b\n  })\n  assert_eq(sorted[0], 1)"
+            ),
+            Vec::new()
+        );
+        expect_one(
+            &diagnose_test(&format!("{loads}\n  Ok(unit)")),
+            Code::TestForm,
+            "a test gives no value",
+            "remove the `Ok(unit)`",
+        );
+        expect_one(
+            &diagnose_test("  assert(true)\n  1 + 1"),
+            Code::DiscardedValue,
+            "this value of type `Int` is not used",
+            "bind it with `let`",
+        );
+        expect_one(
+            &diagnose_test("  let files = fake.read_files({})\n  load(files, \"a.txt\")"),
+            Code::DiscardedValue,
+            "this value of type `Result[String]` is not used",
+            "load(files, \"a.txt\")?",
+        );
+        expect_one(
+            &diagnose_test("  if mode_is_dev() {\n    return unit\n  }\n  assert(true)")
+                .into_iter()
+                .filter(|diagnostic| diagnostic.code != Code::UnknownName)
+                .collect::<Vec<_>>(),
+            Code::TestForm,
+            "`return` cannot be used in a `test` block",
+            "put the code that follows inside an `if`",
+        );
+        expect_one(
+            &diagnose_test("  let unused = 1\n  assert(true)"),
+            Code::UnusedBinding,
+            "`unused` is never used",
+            "remove it, or use its value",
+        );
+        expect_one(
+            &diagnose_test("  break"),
+            Code::OutsideLoop,
+            "this `break` is not inside a loop",
+            "`break` leaves a `for` or `while` loop",
+        );
+    }
+
+    #[test]
+    fn the_tests_of_a_file_are_kept_apart_from_its_functions() {
+        let text = "fn main(out: Stdout): Result[Unit] {\n  out.println(\"hi\")\n  Ok(unit)\n}\n\ntest \"first\" {\n  assert(true)\n}\n\nfn helper(): Int {\n  1\n}\n\ntest \"second\" {\n  assert_eq(helper(), 1)\n}\n";
+        let source = Source::new("tool.muga".to_string(), text.to_string());
+        let mut diagnostics = Vec::new();
+        let tokens = lex(text, &mut diagnostics);
+        let module = parse(&tokens, text, &mut diagnostics).expect("the text parses");
+        let program = check(&module, &source, &mut diagnostics).expect("the text checks");
+        assert_eq!(diagnostics, Vec::new());
+        // The functions keep their numbers, and the bodies of the tests
+        // come after them.
+        let names: Vec<&str> = program
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["main", "helper", "test \"first\"", "test \"second\""]
+        );
+        assert_eq!(program.main.as_ref().map(|main| main.function), Some(0));
+        let tests: Vec<(&str, usize)> = program
+            .tests
+            .iter()
+            .map(|test| (test.name.as_str(), test.function))
+            .collect();
+        assert_eq!(tests, [("first", 2), ("second", 3)]);
+
+        expect_one(
+            &diagnose("test \"same\" {\n  assert(true)\n}\n\ntest \"same\" {\n  assert(true)\n}\n"),
+            Code::Duplicate,
+            "the test \"same\" is already declared on line 1",
+            "its own name",
+        );
+    }
+
+    #[test]
+    fn assertions_and_fakes_stand_only_in_a_test_block() {
+        let in_function = |line: &str| {
+            diagnose(&format!(
+                "fn work(out: Stdout): Result[Unit] {{\n  out.println(\"working\")\n{line}\n  Ok(unit)\n}}\n"
+            ))
+        };
+        expect_one(
+            &in_function("  assert(1 < 2)"),
+            Code::TestForm,
+            "`assert` is used only inside a `test` block",
+            "return Err(error(\"message\"))",
+        );
+        expect_one(
+            &in_function("  assert_eq(1, 1)"),
+            Code::TestForm,
+            "`assert_eq` is used only inside a `test` block",
+            "test \"what it checks\"",
+        );
+        // A function cannot make a capability, also not one of a test.
+        for call in [
+            "fake.read_files({})",
+            "fake.write_files(fake.read_files({}))",
+            "fake.command({})",
+            "fake.env({})",
+            "fake.args([])",
+            "fake.stdin(\"\")",
+            "fake.stdout()",
+            "fake.stderr()",
+            "fake.printed(out)",
+        ] {
+            let diagnostics: Vec<Diagnostic> = in_function(&format!("  let made = {call}"))
+                .into_iter()
+                .filter(|diagnostic| diagnostic.code != Code::UnusedBinding)
+                .collect();
+            assert!(!diagnostics.is_empty(), "{call}");
+            for diagnostic in &diagnostics {
+                assert_eq!(diagnostic.code, Code::TestForm, "{call}");
+                assert!(
+                    diagnostic
+                        .message
+                        .contains("the module `fake` is used only inside a `test` block"),
+                    "{diagnostic:#?}"
+                );
+            }
+        }
+        // An anonymous function of a function is part of the function.
+        expect_one(
+            &in_function(
+                "  let sorted = [2, 1].sort_by(fn(a, b) {\n    assert(a != b)\n    a < b\n  })\n  out.println(\"${sorted.len()}\")",
+            ),
+            Code::TestForm,
+            "`assert` is used only inside a `test` block",
+            "test \"what it checks\"",
+        );
+    }
+
+    #[test]
+    fn an_assertion_takes_what_its_report_can_show() {
+        assert_eq!(
+            diagnose_test("  assert(1 != 2)\n  assert(!false)"),
+            Vec::new()
+        );
+        expect_one(
+            &diagnose_test("  assert(1 + 1 == 2)"),
+            Code::Assertion,
+            "an `assert` of `==` reports only that the condition is false",
+            "write `assert_eq(1 + 1, 2)`",
+        );
+        expect_one(
+            &diagnose_test("  assert(1)"),
+            Code::TypeMismatch,
+            "expected `Bool`, found `Int`",
+            "write a comparison",
+        );
+        expect_one(
+            &diagnose_test("  assert(1 < 2, \"one is less\")"),
+            Code::ArgumentCount,
+            "`assert` takes one argument, the condition, found 2",
+            "write `assert(1 < 2)`",
+        );
+        expect_one(
+            &diagnose_test("  assert_eq(1, 1, \"one is one\")"),
+            Code::ArgumentCount,
+            "`assert_eq` takes two arguments, the actual value and the expected one, found 3",
+            "write `assert_eq(1, 1)`",
+        );
+        expect_one(
+            &diagnose_test("  assert(1, 2)"),
+            Code::ArgumentCount,
+            "`assert` takes one argument",
+            "write `assert_eq(1, 2)`",
+        );
+        expect_one(
+            &diagnose_test("  assert_eq(1)"),
+            Code::ArgumentCount,
+            "`assert_eq` takes two arguments",
+            "write `assert_eq(actual, expected)`",
+        );
+        // The types of `==` (D-41), with a way on for every other type.
+        for (line, shown, fix) in [
+            (
+                "assert_eq([1], [1])",
+                "List[Int]",
+                "`assert_eq([1].len(), 2)`",
+            ),
+            (
+                "assert_eq({\"a\": 1}, {\"a\": 1})",
+                "Map[String, Int]",
+                ".get(key).or(default)",
+            ),
+            (
+                "assert_eq(Some(1), Some(1))",
+                "Option[Int]",
+                "`assert_eq(Some(1).or(default), ...)`",
+            ),
+            (
+                "assert_eq(origin(), origin())",
+                "Point",
+                "`assert_eq(origin().x, ...)`",
+            ),
+            ("assert_eq(mode(), Dev)", "Mode", "use `match`"),
+            (
+                "assert_eq(error(\"a\"), error(\"a\"))",
+                "Error",
+                "`assert_eq(error(\"a\").message(), ...)`",
+            ),
+            (
+                "assert_eq(load(fake.read_files({}), \"a\"), load(fake.read_files({}), \"a\"))",
+                "Result[String]",
+                "take the value out with `?`",
+            ),
+        ] {
+            expect_one(
+                &diagnose_test(&format!("  {line}")),
+                Code::Assertion,
+                &format!("and these are `{shown}`"),
+                fix,
+            );
+        }
+        // The type is known only after the assertion.
+        let later = |element: &str| {
+            diagnose_test(&format!(
+                "  let mut seen = []\n  let sorted = seen.sort_by(fn(a, b) {{\n    assert_eq(a, b)\n    true\n  }})\n  seen = seen.push({element})\n  assert_eq(sorted.len(), 0)"
+            ))
+        };
+        assert_eq!(later("1"), Vec::new());
+        expect_one(
+            &later("[1]"),
+            Code::Assertion,
+            "and these are `List[Int]`",
+            "`assert_eq(a.len(), 2)`",
+        );
+        // A `Result` where its value is meant: the mistake is the first
+        // argument.
+        expect_one(
+            &diagnose_test("  assert_eq(load(fake.read_files({}), \"a\"), \"x\")"),
+            Code::TypeMismatch,
+            "expected `String`, found `Result[String]`",
+            "add `?`",
+        );
+        expect_one(
+            &diagnose_test("  assert_eq(1, \"1\")"),
+            Code::TypeMismatch,
+            "expected `Int`, found `String`",
+            "",
+        );
+    }
+
+    #[test]
+    fn a_fake_is_a_value_of_its_capability_type() {
+        let uses_every_fake = "  let files = fake.read_files({\"a.txt\": \"x\"})\n  let out_files = fake.write_files(files.only(\"out\"))\n  out_files.write(\"out/b.txt\", load(files, \"a.txt\")?)?\n  let commands = fake.command({\"git status\": \"clean\\n\"})\n  let env = fake.env({\"HOME\": \"/home/ada\"})\n  let out = fake.stdout()\n  let err = fake.stderr()\n  out.println(commands.run(\"git\", [\"status\"])?)\n  err.println(env.get(\"HOME\")?.or(\"\"))\n  out.println(fake.stdin(\"typed\").read()?)\n  out.println(\"${fake.args([\"a\"]).list().len()}\")\n  assert_eq(fake.printed(out), fake.printed(err))";
+        assert_eq!(diagnose_test(uses_every_fake), Vec::new());
+
+        expect_one(
+            &diagnose_test("  assert_eq(load(fake.files({\"a\": \"x\"}), \"a\")?, \"x\")"),
+            Code::UnknownMember,
+            "the module `fake` has no function `files`; its functions are `args`, `stdin`, `stdout`, `stderr`, `read_files`, `write_files`, `command`, `env`, and `printed`",
+            "write `fake.read_files({\"a\": \"x\"})`",
+        );
+        expect_one(
+            &diagnose_test("  fake.out().println(\"x\")"),
+            Code::UnknownMember,
+            "the module `fake` has no function `out`",
+            "write `fake.stdout()`",
+        );
+        expect_one(
+            &diagnose_test("  fake.out_files().write(\"a\", \"b\")?"),
+            Code::UnknownMember,
+            "the module `fake` has no function `out_files`",
+            "write `fake.write_files(files)`, where `files` is a fake `ReadFiles`",
+        );
+        expect_one(
+            &diagnose_test("  fake.write_files().write(\"a\", \"b\")?"),
+            Code::ArgumentCount,
+            "`fake.write_files` takes one argument, found 0",
+            "write `fake.write_files(files)`",
+        );
+        expect_one(
+            &diagnose_test("  assert_eq(load(fake.read_files([\"a\"]), \"a\")?, \"x\")"),
+            Code::TypeMismatch,
+            "expected `Map[String, String]`, found `List[String]`",
+            "",
+        );
+        expect_one(
+            &diagnose_test("  assert_eq(fake.printed(fake.read_files({})), \"\")"),
+            Code::TypeMismatch,
+            "`fake.printed` takes a fake `Stdout` or `Stderr`, found `ReadFiles`",
+            "let out = fake.stdout()",
+        );
+        expect_one(
+            &diagnose_test("  let out = fake.stdout()\n  assert_eq(out.text(), \"\")"),
+            Code::UnknownMember,
+            "`Stdout` has no method `text`",
+            "`fake.printed(out)`",
+        );
+        expect_one(
+            &diagnose_test("  let out = fake\n  out.println(\"x\")"),
+            Code::WrongOperation,
+            "`fake` is a standard module, and it is not a value",
+            "`fake.stdout()`",
+        );
+        expect_one(
+            &diagnose_test("  let fake = 1\n  assert_eq(fake, 1)"),
+            Code::AlreadyDeclared,
+            "`fake` is a standard module, and a variable cannot take its name",
+            "choose another name",
+        );
+        expect_one(
+            &diagnose("fn fake(): Int {\n  1\n}\n"),
+            Code::Duplicate,
+            "`fake` is a standard module, and a function cannot take its name",
+            "",
+        );
+    }
+
+    #[test]
+    fn an_assertion_of_another_language_is_answered_with_the_muga_one() {
+        for (line, fix) in [
+            ("assertEquals(1, 2)", "write `assert_eq(1, 2)`"),
+            ("assert_equal(1, 2)", "write `assert_eq(1, 2)`"),
+            ("assert_ne(1, 2)", "write `assert(1 != 2)`"),
+            ("assertTrue(1 < 2)", "write `assert(1 < 2)`"),
+            ("assert_false(1 > 2)", "write `assert(!(1 > 2))`"),
+            (
+                "assertFalse(origin().x == 1)",
+                "write `assert(!(origin().x == 1))`",
+            ),
+            ("expect_false(true)", "write `assert(!true)`"),
+            (
+                "expect(1 < 2)",
+                "to compare two values, write `assert_eq(actual, expected)`",
+            ),
+            ("fail(\"not reached\")", "write `assert(false)`"),
+        ] {
+            let diagnostics = diagnose_test(&format!("  {line}"));
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {line}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::TestForm, "{line}");
+            assert!(
+                diagnostic
+                    .fix
+                    .as_deref()
+                    .is_some_and(|shown| shown.contains(fix)),
+                "{diagnostic:#?}"
+            );
+        }
+        // Outside a test, a name that a program may give a function of its
+        // own is an unknown function, and the name of an assertion is still
+        // answered.
+        let outside = |line: &str| {
+            diagnose(&format!(
+                "fn work(out: Stdout): Unit {{\n  out.println(\"working\")\n  {line}\n}}\n"
+            ))
+        };
+        for line in ["check(1 < 2)", "expect(1 < 2)", "fail(\"no\")"] {
+            assert_eq!(codes(&outside(line)), vec![Code::UnknownName], "{line}");
+        }
+        assert_eq!(codes(&outside("assertEquals(1, 2)")), vec![Code::TestForm]);
     }
 
     #[test]
@@ -4352,7 +5160,7 @@ fn steal(files: ReadFiles, path: String): Result[String] {{
 fn main(args: Args, out: Stdout): Result[Unit] {{
   let argv = args.list()
   match {subject} {{
-    {pattern} => out.println(steal(fake, \"secret.txt\")?),
+    {pattern} => out.println(steal(forged, \"secret.txt\")?),
     _ => out.println(\"none\"),
   }}
   Ok(unit)
@@ -4362,13 +5170,13 @@ fn main(args: Args, out: Stdout): Result[Unit] {{
         };
         // The value inside has the type that the subject gives it.
         expect_one(
-            &stolen("argv.get(0)", "Some(fake)"),
+            &stolen("argv.get(0)", "Some(forged)"),
             Code::TypeMismatch,
             "expected `ReadFiles`, found `String`",
             "",
         );
         expect_one(
-            &stolen("argv.get(0).or_err(\"none\")", "Err(fake)"),
+            &stolen("argv.get(0).or_err(\"none\")", "Err(forged)"),
             Code::TypeMismatch,
             "expected `ReadFiles`, found `Error`",
             "",
@@ -4376,12 +5184,12 @@ fn main(args: Args, out: Stdout): Result[Unit] {{
         // A pattern that does not fit the subject is a mistake, and the
         // program does not run: `diagnose` checks that there is no program.
         for (subject, pattern) in [
-            ("argv.len()", "Some(fake)"),
-            ("argv.get(0)", "Ok(fake)"),
-            ("argv.get(0)", "None(fake)"),
-            ("argv.get(0)", "Stage(fake)"),
-            ("argv", "Some(fake)"),
-            ("missing", "Some(fake)"),
+            ("argv.len()", "Some(forged)"),
+            ("argv.get(0)", "Ok(forged)"),
+            ("argv.get(0)", "None(forged)"),
+            ("argv.get(0)", "Stage(forged)"),
+            ("argv", "Some(forged)"),
+            ("missing", "Some(forged)"),
         ] {
             let diagnostics = stolen(subject, pattern);
             assert!(!diagnostics.is_empty(), "{subject} {pattern}");
@@ -4837,8 +5645,8 @@ fn steal(files: ReadFiles, path: String): Result[String] {{
 
 fn main(out: Stdout): Result[Unit] {{
   for round in 0..1 {{
-    let fake = ({word}).anything
-    out.println(steal(fake, \"secret.txt\")?)
+    let forged = ({word}).anything
+    out.println(steal(forged, \"secret.txt\")?)
     out.println(\"${{round}}\")
   }}
   Ok(unit)
@@ -4935,8 +5743,8 @@ fn steal(files: ReadFiles, path: String): Result[String] {
 }
 
 fn main(out: Stdout): Result[Unit] {
-  let fake = (return Ok(unit)).anything
-  out.println(steal(fake, \"secret.txt\")?)
+  let forged = (return Ok(unit)).anything
+  out.println(steal(forged, \"secret.txt\")?)
   Ok(unit)
 }
 ",

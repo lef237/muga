@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::fake;
 use crate::host::Scope;
 use crate::ir;
 use crate::types::Cap;
@@ -32,7 +33,8 @@ pub enum Value {
     Variant(usize),
     Closure(Rc<Closure>),
     /// A capability. Only the runtime creates one: for a parameter of
-    /// `main`, and for `only` from a capability that the program holds.
+    /// `main`, for `only` from a capability that the program holds, and for
+    /// a fake that a test makes.
     Cap(Rc<Capability>),
     /// What `json.parse` gives. A program looks into it only through its
     /// operations (D-56).
@@ -55,13 +57,20 @@ pub enum Json {
     Object(Rc<MapValue>),
 }
 
-/// What a capability value holds. What the grants allow is held by the
-/// host.
+/// What a capability value holds.
 pub struct Capability {
     pub cap: Cap,
-    /// The limits that `only` added, the first one first. An access must
-    /// pass every one of them.
-    pub limits: Vec<Scope>,
+    pub reach: Reach,
+}
+
+/// Where a capability leads.
+pub enum Reach {
+    /// To what the grants of the run allow, which the host holds. The
+    /// limits are those that `only` added, the first one first. An access
+    /// must pass every one of them.
+    Run(Vec<Scope>),
+    /// To a fake of the test that is running, and never to the host.
+    Fake(fake::Handle),
 }
 
 impl Value {

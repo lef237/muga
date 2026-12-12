@@ -7,9 +7,10 @@
 
 use crate::ast::{
     Arm, ArmBody, BinaryOp, Binding, Block, Else, EnumDecl, Expr, ExprKind, FnDecl, ForIter, Ident,
-    Item, Module, Param, Pattern, PatternKind, RecordDecl, Stmt, StrPart, TypeExpr, UnaryOp,
+    Item, Module, Param, Pattern, PatternKind, RecordDecl, Stmt, StrPart, TestDecl, TypeExpr,
+    UnaryOp,
 };
-use crate::builtins::STANDARD_MODULES;
+use crate::builtins::{self, STANDARD_MODULES};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::lexer::{StrPiece, Token, TokenKind};
 use crate::source::Span;
@@ -262,9 +263,63 @@ impl<'t> Parser<'t, '_> {
             TokenKind::Record => self.record().map(Item::Record),
             TokenKind::Enum => self.enumeration().map(Item::Enum),
             TokenKind::Let => Err(self.constant(token.span)),
+            TokenKind::Lower(word)
+                if word == "test" && matches!(self.peek_at(1).kind, TokenKind::Str(_)) =>
+            {
+                self.test().map(Item::Test)
+            }
             TokenKind::Lower(word) => Err(self.top_level_word(word, token.span)),
-            _ => Err(self.unexpected("`fn`, `record`, or `enum` at the top level")),
+            _ => Err(self.unexpected("`fn`, `record`, `enum`, or `test` at the top level")),
         }
+    }
+
+    /// `test "name" { ... }`
+    fn test(&mut self) -> Parse<TestDecl> {
+        self.bump();
+        let token = self.bump();
+        let name = match &token.kind {
+            TokenKind::Str(pieces) => match pieces.as_slice() {
+                [] => String::new(),
+                [StrPiece::Text(text)] => text.clone(),
+                _ => {
+                    return Err(Diagnostic::new(
+                        Code::Syntax,
+                        token.span,
+                        "the name of a test is plain text, without `${...}`",
+                    )
+                    .with_fix("write the name out, as in `test \"what it checks\" { ... }`"));
+                }
+            },
+            _ => return Err(self.test_form(token.span)),
+        };
+        if name.trim().is_empty() {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                token.span,
+                "a test needs a name that says what it checks",
+            )
+            .with_fix("write `test \"what it checks\" { ... }`"));
+        }
+        let body = self.block()?;
+        Ok(TestDecl {
+            name: Ident {
+                name,
+                span: token.span,
+            },
+            body,
+        })
+    }
+
+    /// The answer to a test that is written as in another language.
+    fn test_form(&self, span: Span) -> Diagnostic {
+        Diagnostic::new(
+            Code::TestForm,
+            span,
+            "a test is a `test` block at the top level, with its name as a string",
+        )
+        .with_fix(
+            "write `test \"what it checks\" { ... }`, with `assert(condition)` or `assert_eq(actual, expected)` inside",
+        )
     }
 
     fn top_level_word(&self, word: &str, span: Span) -> Diagnostic {
@@ -284,7 +339,14 @@ impl<'t> Parser<'t, '_> {
             ("import", _) => self.not_yet(span, "`import`").with_fix(
                 "a program of this version is one file: write the functions that it needs in this file",
             ),
-            ("test", TokenKind::Str(_)) => self.not_yet(span, "`test` blocks"),
+            ("test" | "it" | "describe" | "suite" | "spec", _) => self.test_form(span),
+            // `def test_counts():` and `mod tests {`.
+            (
+                "def" | "func" | "function" | "fun" | "mod" | "module",
+                TokenKind::Lower(name) | TokenKind::Upper(name),
+            ) if name.to_ascii_lowercase().starts_with("test") => {
+                self.test_form(span.to(next.span))
+            }
             ("const", _) => self.constant(span),
             ("def" | "func" | "function" | "fun", _) => {
                 Diagnostic::new(Code::Syntax, span, "a function is declared with `fn`")
@@ -294,7 +356,7 @@ impl<'t> Parser<'t, '_> {
                 Diagnostic::new(Code::Syntax, span, "a record is declared with `record`")
                     .with_fix("write `record Name { field: Type }`")
             }
-            _ => self.unexpected("`fn` or `record` at the top level"),
+            _ => self.unexpected("`fn`, `record`, `enum`, or `test` at the top level"),
         }
     }
 
@@ -307,6 +369,10 @@ impl<'t> Parser<'t, '_> {
         self.expect(&TokenKind::LParen, "`(`")?;
         let params = self.wrapped(|p| p.list(&TokenKind::RParen, Self::param))?;
         self.expect(&TokenKind::RParen, "`,` or `)`")?;
+        // `fn test_counts() { ... }`: a test of another language.
+        if params.is_empty() && self.at(&TokenKind::LBrace) && name.name.starts_with("test") {
+            return Err(self.test_form(name.span));
+        }
         let ret = self.return_type()?;
         let body = self.block()?;
         Ok(FnDecl {
@@ -727,6 +793,18 @@ impl<'t> Parser<'t, '_> {
                     token.span,
                     "a named function is declared at the top level, not inside another function",
                 ))
+            }
+            TokenKind::Lower(word)
+                if word == "test"
+                    && matches!(self.peek_at(1).kind, TokenKind::Str(_))
+                    && !self.peek_at(1).nl_before =>
+            {
+                Err(Diagnostic::new(
+                    Code::TestForm,
+                    token.span,
+                    "a `test` block stands at the top level, not inside a function or another test",
+                )
+                .with_fix("move the block out, next to the function that it tests"))
             }
             TokenKind::Lower(word) if word == "const" || word == "var" => {
                 let next = self.peek_at(1);
@@ -1326,6 +1404,66 @@ impl<'t> Parser<'t, '_> {
                     span,
                 });
             }
+            // `assert!(...)` and `assert_eq!(...)`.
+            "assert" | "assert_eq" | "assert_ne"
+                if same_line
+                    && next.kind == TokenKind::Bang
+                    && self.peek_at(1).kind == TokenKind::LParen =>
+            {
+                self.bump();
+                self.report(
+                    Diagnostic::new(
+                        Code::TestForm,
+                        next.span,
+                        format!("Muga has no macros: `{name}` is called as a function"),
+                    )
+                    .with_fix(format!("write `{name}(...)`, without the `!`")),
+                );
+                let args = self.args()?;
+                return self.call(name, span, args);
+            }
+            // `assert x == y`.
+            "assert"
+                if same_line
+                    && matches!(
+                        next.kind,
+                        TokenKind::Lower(_)
+                            | TokenKind::Upper(_)
+                            | TokenKind::Int(_)
+                            | TokenKind::Str(_)
+                            | TokenKind::True
+                            | TokenKind::False
+                            | TokenKind::Bang
+                    ) =>
+            {
+                let condition = self.expr()?;
+                let whole = span.to(condition.span);
+                let diagnostic =
+                    Diagnostic::new(Code::TestForm, span, "`assert` is called with parentheses");
+                // The checker asks for `assert_eq` where two values are
+                // compared, so the fix names it right away.
+                let (name, args) =
+                    match condition.kind {
+                        ExprKind::Binary(BinaryOp::Eq, left, right) => {
+                            self.report(diagnostic.with_fix(format!(
+                                "write `assert_eq({}, {})`",
+                                self.text_of(left.span),
+                                self.text_of(right.span)
+                            )));
+                            ("assert_eq", vec![*left, *right])
+                        }
+                        _ => {
+                            self.report(diagnostic.with_fix(format!(
+                                "write `assert({})`",
+                                self.text_of(condition.span)
+                            )));
+                            ("assert", vec![condition])
+                        }
+                    };
+                let mut call = self.call(name, span, args)?;
+                call.span = whole;
+                return Ok(call);
+            }
             "none" if !same_line || next.kind != TokenKind::LParen => {
                 self.report(
                     Diagnostic::new(Code::VariantSpelling, span, "`none` is written `None`")
@@ -1437,9 +1575,9 @@ impl<'t> Parser<'t, '_> {
                     "an empty string is written `\"\"`",
                 )
                 .with_fix("write `\"\"`"),
-                _ => no_type_calls(separator),
+                _ => no_type_calls(name, separator),
             },
-            _ => no_type_calls(separator),
+            _ => no_type_calls(name, separator),
         }
     }
 
@@ -1964,8 +2102,11 @@ fn empty_collection(span: Span, what: &str, literal: &str) -> Diagnostic {
     .with_fix(format!("write `{literal}`"))
 }
 
-fn no_type_calls(separator: &Token) -> Diagnostic {
-    if separator.kind == TokenKind::ColonColon {
+/// `Name.member(...)` and `Name::member(...)`. Nothing is called through
+/// the name of a type. For a capability type, the fix names the fake that a
+/// test makes.
+fn no_type_calls(name: &str, separator: &Token) -> Diagnostic {
+    let diagnostic = if separator.kind == TokenKind::ColonColon {
         Diagnostic::new(Code::Syntax, separator.span, "Muga has no `::`")
     } else {
         Diagnostic::new(
@@ -1973,6 +2114,12 @@ fn no_type_calls(separator: &Token) -> Diagnostic {
             separator.span,
             "nothing can be called or read through the name of a type",
         )
+    };
+    match builtins::fake_for_type(name) {
+        Some(function) => diagnostic.with_fix(format!(
+            "a function takes a `{name}` as a parameter; inside a `test` block, `fake.{function}(...)` makes one"
+        )),
+        None => diagnostic,
     }
 }
 
@@ -2247,6 +2394,122 @@ fn f(a: Int) -> Int {
                 Code::VariantSpelling,
             ]
         );
+    }
+
+    #[test]
+    fn a_test_block_is_an_item_with_a_plain_name() {
+        let (module, diagnostics) = parse_text(
+            "fn test(n: Int): Int {\n  n\n}\n\ntest \"adds\" {\n  assert_eq(test(1) + 1, 2)\n}\n",
+        );
+        assert_eq!(diagnostics, Vec::new());
+        let module = module.expect("the text parses");
+        let [Item::Fn(function), Item::Test(test)] = module.items.as_slice() else {
+            panic!("expected a function and a test");
+        };
+        assert_eq!(function.name.name, "test");
+        assert_eq!(test.name.name, "adds");
+        assert_eq!(test.body.stmts.len(), 1);
+
+        for (text, message) in [
+            ("test \"\" {\n}\n", "a test needs a name"),
+            ("test \"  \" {\n}\n", "a test needs a name"),
+            ("test \"adds ${1}\" {\n}\n", "plain text"),
+        ] {
+            let (_, diagnostics) = parse_text(text);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::Syntax);
+            assert!(diagnostic.message.contains(message), "{diagnostic:#?}");
+            assert!(diagnostic.fix.is_some(), "{diagnostic:#?}");
+        }
+    }
+
+    #[test]
+    fn a_test_of_another_language_is_answered_with_the_test_block() {
+        for text in [
+            "def test_adds():\n    assert add(1, 1) == 2\n",
+            "func TestAdds(t) {\n}\n",
+            "fn test_adds() {\n  assert_eq(add(1, 1), 2)\n}\n",
+            "describe(\"add\", fn() {\n})\n",
+            "it \"adds\" {\n}\n",
+            "mod tests {\n}\n",
+            "test adds {\n}\n",
+            "test(\"adds\", fn() {\n})\n",
+            "fn f(): Unit {\n  test \"adds\" {\n  }\n}\n",
+        ] {
+            let (_, diagnostics) = parse_text(text);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::TestForm, "{text}");
+            assert!(diagnostic.fix.is_some(), "{diagnostic:#?}");
+        }
+        // A function whose name starts with `test` is still a function.
+        assert_eq!(codes("fn test_data(): Int {\n  1\n}\n"), Vec::new());
+        assert_eq!(codes("fn tests(n: Int): Int {\n  n\n}\n"), Vec::new());
+        // `mod` and `def` keep their own answers for what is not a test.
+        assert_eq!(codes("def add(a, b):\n"), vec![Code::Syntax]);
+    }
+
+    #[test]
+    fn an_assertion_of_another_language_is_answered_and_parsing_goes_on() {
+        let in_test = |line: &str| format!("test \"adds\" {{\n  {line}\n  assert(ready)\n}}\n");
+        for (line, fix) in [
+            ("assert add(1, 1) == 2", "write `assert_eq(add(1, 1), 2)`"),
+            ("assert total > 0", "write `assert(total > 0)`"),
+            ("assert !done", "write `assert(!done)`"),
+            ("assert!(total > 0)", "write `assert(...)`, without the `!`"),
+            (
+                "assert_eq!(total, 2)",
+                "write `assert_eq(...)`, without the `!`",
+            ),
+        ] {
+            let (module, diagnostics) = parse_text(&in_test(line));
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {line}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::TestForm, "{line}");
+            assert_eq!(diagnostic.fix.as_deref(), Some(fix), "{line}");
+            // The rest of the block is still read.
+            let module = module.expect("the text parses");
+            let [Item::Test(test)] = module.items.as_slice() else {
+                panic!("expected a test");
+            };
+            assert_eq!(test.body.stmts.len(), 2, "{line}");
+        }
+        // A variable that is named `assert` on a line of its own is not a
+        // call without parentheses.
+        assert_eq!(codes(&in_test("assert(total > 0)")), Vec::new());
+    }
+
+    #[test]
+    fn a_call_on_a_capability_type_is_answered_with_its_fake() {
+        for (call, fix) in [
+            ("ReadFiles.memory({})", Some("`fake.read_files(...)`")),
+            ("WriteFiles.memory()", Some("`fake.write_files(...)`")),
+            ("Stdout::capture()", Some("`fake.stdout(...)`")),
+            ("Command.fake({})", Some("`fake.command(...)`")),
+            ("Env.of({})", Some("`fake.env(...)`")),
+            ("Point.origin()", None),
+        ] {
+            let text = format!("test \"x\" {{\n  let made = {call}\n}}\n");
+            let (_, diagnostics) = parse_text(&text);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {call}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::Syntax, "{call}");
+            match fix {
+                Some(fix) => assert!(
+                    diagnostic
+                        .fix
+                        .as_deref()
+                        .is_some_and(|shown| shown.contains(fix)),
+                    "{diagnostic:#?}"
+                ),
+                None => assert_eq!(diagnostic.fix, None, "{call}"),
+            }
+        }
     }
 
     #[test]

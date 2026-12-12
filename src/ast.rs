@@ -10,6 +10,7 @@ pub enum Item {
     Fn(FnDecl),
     Record(RecordDecl),
     Enum(EnumDecl),
+    Test(TestDecl),
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +41,13 @@ pub struct RecordDecl {
 pub struct EnumDecl {
     pub name: Ident,
     pub variants: Vec<Ident>,
+}
+
+/// `test "name" { ... }`
+pub struct TestDecl {
+    /// The text of the name, and where the string is written.
+    pub name: Ident,
+    pub body: Block,
 }
 
 /// A type as written, such as `List[String]`.

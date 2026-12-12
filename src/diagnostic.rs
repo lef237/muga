@@ -75,6 +75,12 @@ pub enum Code {
     Pattern = 55,
     /// The arms of a `match` do not name every variant once.
     MatchArms = 56,
+    /// A test, an assertion, or a fake in a form or a place that Muga does
+    /// not have.
+    TestForm = 57,
+    /// An assertion whose report would not show what was compared: an
+    /// `assert` of `==`, or an `assert_eq` of a type that it does not take.
+    Assertion = 58,
 }
 
 impl fmt::Display for Code {

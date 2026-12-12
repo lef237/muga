@@ -20,6 +20,18 @@ pub struct Program {
     /// For each method call in the program, the operation it performs.
     pub method_sites: Vec<Method>,
     pub main: Option<Main>,
+    /// The `test` blocks, in the order of the file. `muga run` never runs
+    /// one.
+    pub tests: Vec<Test>,
+}
+
+/// A `test` block. Its body is a function that takes nothing and returns a
+/// `Result[Unit]`: `Ok` when the body reached its end.
+pub struct Test {
+    pub name: String,
+    /// Where the name is written.
+    pub span: Span,
+    pub function: usize,
 }
 
 /// The `main` function and the capabilities it asks for, in the order of
@@ -140,6 +152,13 @@ pub enum ExprKind {
     JsonEncode(Box<Expr>),
     /// `json.parse(text)`
     JsonParse(Box<Expr>),
+    /// `assert(condition)`. The checker allows it only in a `test` block.
+    Assert(Box<Expr>),
+    /// `assert_eq(actual, expected)`, under the same rule.
+    AssertEq(Box<Expr>, Box<Expr>),
+    /// A function of the module `fake` with its arguments, under the same
+    /// rule.
+    Fake(Fake, Vec<Expr>),
     Some(Box<Expr>),
     None,
     Ok(Box<Expr>),
@@ -187,6 +206,23 @@ pub enum Pattern {
 pub enum Part {
     Text(String),
     Expr(Expr),
+}
+
+/// A function of the standard module `fake` (`redesign/SPEC.md`, section
+/// 11). Each of the first eight makes a fake of the capability that it is
+/// named after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fake {
+    Args,
+    Stdin,
+    Stdout,
+    Stderr,
+    ReadFiles,
+    WriteFiles,
+    Command,
+    Env,
+    /// What was printed to a fake `Stdout` or `Stderr`.
+    Printed,
 }
 
 /// A built-in operation that is called with a dot (`redesign/SPEC.md`,
