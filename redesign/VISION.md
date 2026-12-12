@@ -76,6 +76,29 @@ Out of scope for v1:
 - JSON output, a language server, documentation generation, and build
   artifacts (D-15)
 
+Moved after v1 while the task suite was written, because no task uses them
+(D-24). Each is a compile error in v1, and the earlier decision stays the
+design for the time when the part comes. [SPEC.md](./SPEC.md) lists them
+under "After v1".
+
+- variants that hold data, and patterns with fields (D-57)
+- modules and `import`: a program of v1 is one file (D-61)
+- the rest of what no task uses (D-62):
+  - `Float`
+  - constants at the top level
+  - functions with type parameters
+  - `self` functions that a program declares
+  - function types, and a function in a variable or passed to a function
+    of the program
+  - a type on a parameter of an anonymous function
+  - the record update form
+  - a form that discards a value
+  - `panic` and `unwrap`
+  - `commands.only`
+  - time and randomness
+  - every operation of the standard library that no reference solution
+    uses
+
 ## Definition Of Done For v1
 
 v1 is done when an AI agent, given only the one-page guide, solves a suite of
