@@ -1,0 +1,32 @@
+// Task 04: list the N largest files under a directory.
+// Run: muga run solution.muga --read input/ -- input 3
+
+record Entry {
+  path: String,
+  size: Int,
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let argv = args.list()
+  if argv.len() != 2 {
+    return Err(error("usage: solution <directory> <count>"))
+  }
+  let count = argv[1].to_int().or_err("the count is not a whole number: ${argv[1]}")?
+  if count < 1 {
+    return Err(error("the count must be at least 1: ${count}"))
+  }
+  let mut entries = []
+  for path in files.walk(argv[0])? {
+    entries = entries.push(Entry { path: path, size: files.size(path)? })
+  }
+  let ranked = entries.sort_by(fn(a, b) {
+    a.size > b.size || (a.size == b.size && a.path < b.path)
+  })
+  for i in 0..ranked.len() {
+    if i == count {
+      break
+    }
+    out.println("${ranked[i].size} ${ranked[i].path}")
+  }
+  Ok(unit)
+}

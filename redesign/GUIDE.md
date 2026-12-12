@@ -1,7 +1,7 @@
 # Muga Guide
 
-Status: first draft (2026-12-12). It covers what `muga` runs today, which is
-the slice of three tasks. Each later task extends it.
+Status: second draft (2026-12-12). It covers what `muga` runs today, which is
+six of the ten tasks. Each later task extends it.
 
 This guide is all that an agent gets besides its task. It lists the whole
 language and the whole standard library of this version. **What is not
@@ -70,8 +70,8 @@ When it finds no error, it prints nothing.
 |---|---|---|
 | `Args` | none | `args.list()` |
 | `Stdout` | none | `out.println(text)` |
-| `ReadFiles` | `--read <path>` | `files.read(path)`, `files.walk(dir)` |
-| `WriteFiles` | `--write <path>` | `out_files.write(path, text)` |
+| `ReadFiles` | `--read <path>` | `files.read(path)`, `files.walk(dir)`, `files.size(path)`, `files.only(path)` |
+| `WriteFiles` | `--write <path>` | `out_files.write(path, text)`, `out_files.rename(from, to)`, `out_files.only(path)` |
 | `Command` | `--exec <program>` | `commands.run(program, args)` |
 
 - Every parameter of `main` has one of these types. The names and the order
@@ -88,11 +88,28 @@ When it finds no error, it prints nothing.
 | 0 | `main` returned `Ok(unit)`. |
 | 1 | `main` returned an `Err`. The runtime writes its message to standard error. |
 | 2 | The program did not start: a compile error, a missing grant, or a bad flag. |
-| 3 | The program stopped on a bug: `xs[i]` out of range, `Int` overflow, or division by zero. |
+| 3 | The program stopped on a bug: `xs[i]` out of range, `Int` overflow, division by zero, or an empty string given to `split` or `replace` as the text to look for. |
 
 A program cannot write to standard error itself, and it cannot choose its
 exit status. To report a problem and exit with status 1, return
 `Err(error("message"))` from `main`, or let `?` pass a failure up to it.
+
+### Narrowing A Capability
+
+`files.only(path)` gives a `ReadFiles` that reaches `path` and what is under
+it, and nothing else. `out_files.only(path)` does the same for a
+`WriteFiles`.
+
+- Narrowing never fails, and it never adds anything. The narrowed capability
+  reaches what the grants and `path` both cover.
+- An access outside `path` is an `Err`. This includes a symbolic link under
+  `path` that leads outside it.
+- Paths keep their meaning: after `let inside = files.only("data")`, the
+  file is still `inside.read("data/a.txt")`.
+- Narrowing again adds another limit. Nothing removes a limit.
+- Narrow where the work is handed over, as in `report(files.only(dir), dir)`.
+  Then `report` cannot reach outside `dir`, whatever grants the program was
+  started with.
 
 ## Rules
 
@@ -142,8 +159,9 @@ Control flow:
   `let label = if n == 1 { "line" } else { "lines" }`.
 - The loops are `for x in list`, `for i in 0..n` (which leaves out `n`),
   `for entry in map`, and `while cond`.
-- There is no `break` and no `continue`. Put the condition into `while`, or
-  move the loop into a function and `return` from it.
+- `break` ends the innermost loop, and `continue` goes on with its next
+  round. Each is written alone: there are no labels, and `break` takes no
+  value. Inside an anonymous function they cannot act on a loop around it.
 - There is no `match`. An `Option` or a `Result` is used through the
   operations under [Errors And Missing Values](#errors-and-missing-values).
 
@@ -171,7 +189,7 @@ Control flow:
   an `Int`, a `Bool`, or a `String`. This is how strings are joined, as in
   `"${a}${b}"`, and how an `Int` becomes text. `a + b` is an error for
   strings.
-- Nothing turns a `String` into an `Int` in this version.
+- `text.to_int()` turns a `String` into an `Option[Int]`.
 - `+ - * / %` work on `Int`. `/` drops the fraction: `-7 / 2` is `-3`.
 - `==` and `!=` compare `Int`, `Bool`, and `String`. `<`, `<=`, `>`, and `>=`
   compare `Int` and `String`. No other type can be compared.
@@ -193,8 +211,8 @@ Control flow:
 - `result.context("message")` adds a line to a failure. It goes before the
   `?`.
 - A failure cannot be caught or inspected. It can only be passed up.
-- A failure of `read`, `walk`, `write`, or `run` already says what went
-  wrong. Its message names the path or the program, and for a program that
+- A failure of `read`, `walk`, `size`, `write`, `rename`, or `run` already
+  says what went wrong. Its message names the path or the program, and for a program that
   failed, the exit status and what the program wrote to standard error.
 - A value comes out of an `Option` in two ways: `option.or(default)`, and
   `option.or_err("message")?`. `?` does not work on an `Option` itself, and
@@ -210,11 +228,20 @@ This is the whole list.
 | `out.println(text): Unit` | Writes the `String` and a line break to standard output. |
 | `files.read(path): Result[String]` | The whole file as text. Fails when the file is not UTF-8. |
 | `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, sorted in the order of `<`. Each path starts with `dir` as given: `walk("data")` gives `data/a.txt` and `data/sub/b.txt`. Fails when `dir` is not a directory. |
+| `files.size(path): Result[Int]` | The size of the file in bytes. It works for every file, also one that is not text. Fails for a directory. |
+| `files.only(path): ReadFiles` | The same capability, limited to `path` and what is under it. See [Narrowing A Capability](#narrowing-a-capability). |
 | `out_files.write(path, text): Result[Unit]` | Creates or replaces the whole file. The directory must exist. |
+| `out_files.rename(from, to): Result[Unit]` | Gives the file `from` the path `to`. The content is not read. Fails when something exists at `to` already, when `from` is a directory, and when the directory of `to` does not exist. Both paths need a `--write` grant. |
+| `out_files.only(path): WriteFiles` | The same capability, limited to `path` and what is under it. |
 | `commands.run(program, args): Result[String]` | Runs the program with a `List[String]` of arguments, and returns its standard output. Fails when the program cannot start or exits with a status other than 0. |
 | `text.lines(): List[String]` | The pieces between line breaks. A line break at the very end starts no further piece: `"a\nb\n"` has 2 lines, and `""` has 0. |
 | `text.words(): List[String]` | The runs of characters that are not whitespace. |
 | `text.chars(): List[String]` | One string for each character. |
+| `text.split(separator): List[String]` | The pieces between the separators. Empty pieces are kept: `"a,,b".split(",")` has 3 pieces, `"a,".split(",")` has 2, and `"".split(",")` has 1, which is `""`. A text without the separator is 1 piece. An empty separator stops the program. |
+| `text.trim(): String` | The text without the whitespace at its start and at its end. |
+| `text.contains(part): Bool` | Whether `part` occurs in the text. |
+| `text.replace(from, to): String` | The text with every `from` replaced by `to`. An empty `from` stops the program. |
+| `text.to_int(): Option[Int]` | The number that the text writes: digits, with `-` in front for a negative number. `None` for everything else, such as `""`, `"+5"`, `" 5"`, `"1.5"`, and a number that does not fit in an `Int`. |
 | `list.len(): Int` | The number of elements. |
 | `list[i]` | The element at `i`, counted from 0. Out of range stops the program. |
 | `list.get(i): Option[T]` | The element at `i`, or `None`. |
@@ -229,10 +256,12 @@ This is the whole list.
 | `error(message): Error` | A new error. |
 | `json.encode(value): String` | JSON text with no spaces or line breaks, for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The entries of a map and the fields of a record keep their order. `json` needs no import. |
 
-- A string has only `lines`, `words`, `chars`, the comparisons, and `${...}`.
-  It has no `len`, `split`, `trim`, `contains`, or `join`. Its length is
-  `text.chars().len()`. Anything else is built from `chars()`, as the second
-  program below does.
+- A string has no `len`, `join`, `starts_with`, `ends_with`, `index_of`,
+  slice, or change of case. Its length is `text.chars().len()`. What the
+  list does not have is built from `chars()`, as the second program below
+  does.
+- A list has no `map`, `filter`, `join`, or `contains`. Use a `for` loop that
+  builds the result in a `let mut` variable.
 - A map has no `keys`, `entries`, `len`, or `sort`. To sort its entries, copy
   them into a list of records with `for entry in map`, and sort the list.
 - A child process gets the environment and the working directory of the
@@ -302,6 +331,38 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
 }
 ```
 
+### Text With Separators
+
+```muga
+// Adds up the `name = amount` lines of a file. Empty lines and lines with a
+// `#` are skipped, and a line `end` ends the list.
+// Run: muga run total.muga --read prices.txt -- prices.txt
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: total <file>")?
+  let lines = files.read(path)?.lines()
+  let mut total = 0
+  for i in 0..lines.len() {
+    let line = lines[i].trim()
+    if line == "" || line.contains("#") {
+      continue
+    }
+    if line == "end" {
+      break
+    }
+    let parts = line.split("=")
+    if parts.len() != 2 {
+      return Err(error("${path}:${i + 1}: expected `name = amount`"))
+    }
+    let amount = parts[1].trim().to_int().or_err("${path}:${i + 1}: the amount is not a whole number")?
+    out.println("${parts[0].trim().replace("_", " ")}: ${amount}")
+    total = total + amount
+  }
+  out.println("total: ${total}")
+  Ok(unit)
+}
+```
+
 ### Maps
 
 ```muga
@@ -338,9 +399,37 @@ fn main(commands: Command, out_files: WriteFiles, args: Args): Result[Unit] {
 }
 ```
 
+### Narrowed Capabilities, Sizes, And Renames
+
+```muga
+// Marks the empty files under a directory: `a.txt` becomes `a.txt.empty`.
+// Run: muga run mark_empty.muga --read notes/ --write notes/ -- notes
+
+// `files` and `out_files` reach nothing outside `dir`: `main` narrowed them.
+fn mark(files: ReadFiles, out_files: WriteFiles, dir: String, out: Stdout): Result[Int] {
+  let mut marked = 0
+  for path in files.walk(dir)? {
+    if files.size(path)? > 0 || path.contains(".empty") {
+      continue
+    }
+    out_files.rename(path, "${path}.empty")?
+    out.println("${path} -> ${path}.empty")
+    marked = marked + 1
+  }
+  Ok(marked)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
+  let dir = args.list().get(0).or_err("usage: mark_empty <directory>")?
+  let marked = mark(files.only(dir), out_files.only(dir), dir, out)?
+  out.println("${marked} files marked")
+  Ok(unit)
+}
+```
+
 ## Not In This Version
 
-`match`, `enum`, `import`, `test`, `break`, `continue`, `Float`, constants
-at the top level, functions with type parameters, and a function stored in a
-variable or passed to your own function. Nothing reads standard input or the
+`match`, `enum`, `import`, `test`, `Float`, constants at the top level,
+functions with type parameters, and a function stored in a variable or
+passed to your own function. Nothing reads standard input or the
 environment, and nothing writes to standard error.

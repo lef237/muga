@@ -1,8 +1,9 @@
 //! The tree-walking evaluator (D-23).
 //!
-//! Everything that leaves a function early travels as a value: `return` and
-//! `?` as `Flow::Return`, and a stop as `Flow::Stop`. Nothing unwinds, so
-//! every scope on the way out is left in the ordinary way
+//! Everything that leaves a function or a loop early travels as a value:
+//! `return` and `?` as `Flow::Return`, `break` and `continue` as
+//! `Flow::Break` and `Flow::Continue`, and a stop as `Flow::Stop`. Nothing
+//! unwinds, so every scope on the way out is left in the ordinary way
 //! (`redesign/SPEC.md`, section 13).
 
 use std::cmp::Ordering;
@@ -13,7 +14,7 @@ use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
 use crate::json;
 use crate::source::Span;
 use crate::types::Cap;
-use crate::value::{Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned};
+use crate::value::{Capability, Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned};
 
 /// How deeply evaluation may nest, counting each expression and each loop
 /// that is running inside another. A function that calls itself without an
@@ -89,12 +90,17 @@ pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Ou
     let args = main
         .params
         .iter()
-        .map(|param| Value::Cap(param.cap))
+        .map(|param| {
+            Value::Cap(Rc::new(Capability {
+                cap: param.cap,
+                limits: Vec::new(),
+            }))
+        })
         .collect();
     match machine.call_function(main.function, args, nowhere) {
         Ok(Value::Ok(_)) => Outcome::Finished,
         Ok(Value::Err(error)) => Outcome::Failed(error),
-        Ok(_) | Err(Flow::Return(_)) => {
+        Ok(_) | Err(Flow::Return(_) | Flow::Break | Flow::Continue) => {
             Outcome::Stopped(machine.defect(nowhere, "`main` did not return a `Result`"))
         }
         Err(Flow::Stop(stop)) => Outcome::Stopped(*stop),
@@ -105,6 +111,10 @@ pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Ou
 enum Flow {
     /// `return`, and `?` on a failure: the value that the function returns.
     Return(Value),
+    /// `break`: the innermost loop ends.
+    Break,
+    /// `continue`: the innermost loop goes on with its next round.
+    Continue,
     Stop(Box<Stop>),
 }
 
@@ -305,7 +315,9 @@ impl Machine<'_, '_, '_> {
                 let limit = self.int(limit, end.span)?;
                 for number in first..limit {
                     self.store(frame, slot, Value::Int(number), start.span)?;
-                    self.block(frame, body)?;
+                    if self.round(frame, body)? == Round::Last {
+                        break;
+                    }
                 }
                 Ok(())
             }
@@ -317,7 +329,9 @@ impl Machine<'_, '_, '_> {
                     Value::List(items) => {
                         for item in items.iter() {
                             self.store(frame, slot, item.clone(), span)?;
-                            self.block(frame, body)?;
+                            if self.round(frame, body)? == Round::Last {
+                                break;
+                            }
                         }
                         Ok(())
                     }
@@ -328,7 +342,9 @@ impl Machine<'_, '_, '_> {
                             };
                             let entry = Value::Entry(Rc::new((key.value(), value.clone())));
                             self.store(frame, slot, entry, span)?;
-                            self.block(frame, body)?;
+                            if self.round(frame, body)? == Round::Last {
+                                break;
+                            }
                         }
                         Ok(())
                     }
@@ -340,9 +356,21 @@ impl Machine<'_, '_, '_> {
 
     fn while_loop(&mut self, frame: &mut Frame, cond: &ir::Expr, body: &ir::Block) -> Eval<()> {
         while self.condition(frame, cond)? {
-            self.block(frame, body)?;
+            if self.round(frame, body)? == Round::Last {
+                break;
+            }
         }
         Ok(())
+    }
+
+    /// One round of a loop. `break` and `continue` end here, so they act
+    /// on the innermost loop, and only when they come from its body.
+    fn round(&mut self, frame: &mut Frame, body: &ir::Block) -> Eval<Round> {
+        match self.block(frame, body) {
+            Ok(_) | Err(Flow::Continue) => Ok(Round::Next),
+            Err(Flow::Break) => Ok(Round::Last),
+            Err(flow) => Err(flow),
+        }
     }
 
     fn condition(&mut self, frame: &mut Frame, cond: &ir::Expr) -> Eval<bool> {
@@ -443,6 +471,8 @@ impl Machine<'_, '_, '_> {
                 let value = self.expr(frame, value)?;
                 Err(Flow::Return(value))
             }
+            K::Break => Err(Flow::Break),
+            K::Continue => Err(Flow::Continue),
             K::Lambda(lambda) => {
                 let mut captured = Vec::with_capacity(lambda.captures.len());
                 for capture in &lambda.captures {
@@ -695,6 +725,11 @@ impl Machine<'_, '_, '_> {
         self.calls.pop();
         match result {
             Err(Flow::Return(value)) => Ok(value),
+            // The type checker allows `break` and `continue` only inside a
+            // loop of the same function, where the loop takes them.
+            Err(Flow::Break | Flow::Continue) => {
+                Err(self.broken(site, "`break` or `continue` left a function"))
+            }
             other => other,
         }
     }
@@ -727,11 +762,23 @@ impl Machine<'_, '_, '_> {
     /// Requires the capability that an operation of the host acts through.
     /// The type checker has already required it. This check is here so that
     /// a defect of the checker cannot turn another value into authority.
-    fn capability(&self, recv: &Value, cap: Cap, span: Span) -> Eval<()> {
+    fn capability<'v>(&self, recv: &'v Value, cap: Cap, span: Span) -> Eval<&'v Capability> {
         match recv {
-            Value::Cap(held) if *held == cap => Ok(()),
+            Value::Cap(held) if held.cap == cap => Ok(held),
             _ => Err(self.broken(span, "an operation is used without its capability")),
         }
+    }
+
+    /// `only(path)`: the capability with one more limit. Nothing but this
+    /// and the start of `main` makes a capability, and this one can do no
+    /// more than the capability it comes from.
+    fn narrowed(&self, recv: &Value, cap: Cap, args: Vec<Value>, span: Span) -> Eval<Value> {
+        let held = self.capability(recv, cap, span)?;
+        let path = self.one(args, span)?;
+        let path = self.text(path, span)?;
+        let mut limits = held.limits.clone();
+        limits.push(self.host.scope(&path));
+        Ok(Value::Cap(Rc::new(Capability { cap, limits })))
     }
 
     fn apply(&mut self, method: Method, recv: Value, args: Vec<Value>, span: Span) -> Eval<Value> {
@@ -754,27 +801,52 @@ impl Machine<'_, '_, '_> {
                 }
             }
             Method::FilesRead => {
-                self.capability(&recv, Cap::ReadFiles, span)?;
+                let files = self.capability(&recv, Cap::ReadFiles, span)?;
                 let path = self.one(args, span)?;
                 let path = self.text(path, span)?;
-                Ok(result(self.host.read(&path).map(Value::string)))
+                let text = self.host.read(&files.limits, &path);
+                Ok(result(text.map(Value::string)))
             }
             Method::FilesWalk => {
-                self.capability(&recv, Cap::ReadFiles, span)?;
+                let files = self.capability(&recv, Cap::ReadFiles, span)?;
                 let dir = self.one(args, span)?;
                 let dir = self.text(dir, span)?;
-                let files = self.host.walk(&dir);
-                Ok(result(files.map(|files| {
-                    Value::list(files.into_iter().map(Value::string).collect())
+                let found = self.host.walk(&files.limits, &dir);
+                Ok(result(found.map(|found| {
+                    Value::list(found.into_iter().map(Value::string).collect())
                 })))
             }
+            Method::FilesSize => {
+                let files = self.capability(&recv, Cap::ReadFiles, span)?;
+                let path = self.one(args, span)?;
+                let path = self.text(path, span)?;
+                let size = self.host.size(&files.limits, &path).and_then(|bytes| {
+                    i64::try_from(bytes).map_err(|_| {
+                        ErrorValue::new(format!(
+                            "cannot read the size of `{path}`: it does not fit in an `Int`"
+                        ))
+                    })
+                });
+                Ok(result(size.map(Value::Int)))
+            }
+            Method::ReadFilesOnly => self.narrowed(&recv, Cap::ReadFiles, args, span),
             Method::FilesWrite => {
-                self.capability(&recv, Cap::WriteFiles, span)?;
+                let files = self.capability(&recv, Cap::WriteFiles, span)?;
                 let (path, text) = self.two(args, span)?;
                 let path = self.text(path, span)?;
                 let text = self.text(text, span)?;
-                Ok(result(self.host.write(&path, &text).map(|()| Value::Unit)))
+                let written = self.host.write(&files.limits, &path, &text);
+                Ok(result(written.map(|()| Value::Unit)))
             }
+            Method::FilesRename => {
+                let files = self.capability(&recv, Cap::WriteFiles, span)?;
+                let (from, to) = self.two(args, span)?;
+                let from = self.text(from, span)?;
+                let to = self.text(to, span)?;
+                let renamed = self.host.rename(&files.limits, &from, &to);
+                Ok(result(renamed.map(|()| Value::Unit)))
+            }
+            Method::WriteFilesOnly => self.narrowed(&recv, Cap::WriteFiles, args, span),
             Method::CommandRun => {
                 self.capability(&recv, Cap::Command, span)?;
                 let (program, program_args) = self.two(args, span)?;
@@ -798,6 +870,57 @@ impl Machine<'_, '_, '_> {
             Method::StringChars => {
                 let text = self.text(recv, span)?;
                 Ok(Value::list(text.chars().map(Value::string).collect()))
+            }
+            Method::StringSplit => {
+                let text = self.text(recv, span)?;
+                let separator = self.one(args, span)?;
+                let separator = self.text(separator, span)?;
+                if separator.is_empty() {
+                    return Err(self.bug(
+                        span,
+                        "`split` got an empty separator; `chars()` gives the characters of a string",
+                    ));
+                }
+                Ok(Value::list(
+                    text.split(separator.as_str()).map(Value::string).collect(),
+                ))
+            }
+            Method::StringTrim => {
+                let text = self.text(recv, span)?;
+                let trimmed = text.trim();
+                if trimmed.len() == text.len() {
+                    Ok(Value::Str(text))
+                } else {
+                    Ok(Value::string(trimmed))
+                }
+            }
+            Method::StringContains => {
+                let text = self.text(recv, span)?;
+                let part = self.one(args, span)?;
+                let part = self.text(part, span)?;
+                Ok(Value::Bool(text.contains(part.as_str())))
+            }
+            Method::StringReplace => {
+                let text = self.text(recv, span)?;
+                let (from, to) = self.two(args, span)?;
+                let from = self.text(from, span)?;
+                let to = self.text(to, span)?;
+                if from.is_empty() {
+                    return Err(self.bug(span, "`replace` got an empty string to look for"));
+                }
+                Ok(Value::string(text.replace(from.as_str(), &to)))
+            }
+            Method::StringToInt => {
+                let text = self.text(recv, span)?;
+                // An optional `-` and then digits. The parser of the host
+                // language also takes a `+`, which is not a part of a
+                // number in Muga.
+                let number = if text.starts_with('+') {
+                    None
+                } else {
+                    text.parse::<i64>().ok()
+                };
+                Ok(number.map_or(Value::None, |number| Value::some(Value::Int(number))))
             }
             Method::ListLen => {
                 let items = self.items(recv, span)?;
@@ -914,6 +1037,13 @@ impl Machine<'_, '_, '_> {
     }
 }
 
+/// What a loop does after one round.
+#[derive(PartialEq, Eq)]
+enum Round {
+    Next,
+    Last,
+}
+
 /// The `Result` value for what the host returned.
 fn result(outcome: Result<Value, ErrorValue>) -> Value {
     match outcome {
@@ -1011,5 +1141,25 @@ mod tests {
             "{}",
             stop_message(&another)
         );
+        // The same holds for every operation of the host, and for `only`,
+        // which would otherwise make a capability out of another value.
+        for method in [
+            Method::FilesWalk,
+            Method::FilesSize,
+            Method::ReadFilesOnly,
+            Method::FilesWrite,
+            Method::FilesRename,
+            Method::WriteFilesOnly,
+            Method::CommandRun,
+        ] {
+            for recv in [K::Unit, K::Local(0)] {
+                let program = calls_the_host_on(recv, method);
+                assert!(
+                    stop_message(&program).contains("an operation is used without its capability"),
+                    "{method:?}: {}",
+                    stop_message(&program)
+                );
+            }
+        }
     }
 }

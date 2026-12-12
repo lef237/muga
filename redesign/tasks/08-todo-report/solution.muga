@@ -1,0 +1,54 @@
+// Task 08: collect the TODO comments of a directory into a report.
+// Run: muga run solution.muga --read src/ --write out/ -- src out/TODO.md
+
+record Todo {
+  line: Int,
+  note: String,
+}
+
+// The TODO comments of one file, in the order of its lines.
+fn todos_of(text: String): List[Todo] {
+  let lines = text.lines()
+  let mut todos = []
+  for i in 0..lines.len() {
+    if !lines[i].contains("TODO:") {
+      continue
+    }
+    let pieces = lines[i].split("TODO:")
+    // A later `TODO:` on the same line belongs to the note.
+    let mut note = pieces[1]
+    for j in 2..pieces.len() {
+      note = "${note}TODO:${pieces[j]}"
+    }
+    todos = todos.push(Todo { line: i + 1, note: note.trim() })
+  }
+  todos
+}
+
+// The report for the files under `dir`.
+fn report(files: ReadFiles, dir: String): Result[String] {
+  let mut text = "# TODO\n"
+  for path in files.walk(dir)? {
+    let todos = todos_of(files.read(path)?)
+    if todos.len() == 0 {
+      continue
+    }
+    text = "${text}\n## ${path}\n\n"
+    for todo in todos {
+      text = "${text}- line ${todo.line}: ${todo.note}\n"
+    }
+  }
+  Ok(text)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let argv = args.list()
+  if argv.len() != 2 {
+    return Err(error("usage: solution <source directory> <report file>"))
+  }
+  // The report is built from a capability that reaches nothing outside the
+  // source directory, whatever the grants of the run allow.
+  let text = report(files.only(argv[0]), argv[0])?
+  out_files.write(argv[1], text)?
+  Ok(unit)
+}

@@ -1,0 +1,4 @@
+2026-12-01 09:00:00 start worker one
+2026-12-01 09:00:05 load 12 records
+2026-12-01 09:00:09 worker one finished ok
+end

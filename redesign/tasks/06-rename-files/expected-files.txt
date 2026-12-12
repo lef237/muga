@@ -1,0 +1,8 @@
+photos/2024/cover.png
+photos/2024/trip_003.jpg
+photos/2024/trip_trip_004.jpg
+photos/IMG_raw/keep.txt
+photos/IMG_raw/trip_005.jpg
+photos/notes.txt
+photos/trip_001.jpg
+photos/trip_002.jpg

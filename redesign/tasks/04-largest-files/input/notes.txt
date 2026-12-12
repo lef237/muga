@@ -1,0 +1,2 @@
+Größe zählt in Bytes, nicht in Zeichen.
+日本語のメモ。

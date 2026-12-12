@@ -3,7 +3,9 @@
 Status: proposed on 2026-12-11. Everything the three-task slice needs was
 accepted on the same day and is now recorded as decisions. So were the
 defaults for the eight questions that the implementation of the slice raised.
-The rows under [Still Proposed](#still-proposed) are not settled.
+On 2026-12-12 the six defaults that tasks 04, 06, and 08 follow were
+accepted and recorded as well. The rows under
+[Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -48,11 +50,30 @@ decisions.
 | O-49, O-50: which bindings must be used, and `return` without a value | D-43 |
 | O-52, O-53: the output of a child process, and links that lead out of the grants | D-44 |
 
+Tasks 04, 06, and 08 are the first batch of PLAN.md step 6. They needed six
+questions: O-1 and O-9, which had a default, and O-54 to O-57, which came up
+while the tasks were written. The implementation followed the default that
+was proposed for each, and the maintainer accepted all six as proposed on
+2026-12-12. Three of them had real trade-offs: O-54, O-56, and O-57. The
+options that were considered are recorded with the decisions.
+
+| Questions | Decision |
+|---|---|
+| O-9: `break` and `continue` | D-45 |
+| O-55, and O-1 for tasks 04, 06, and 08: nine more operations, and the edges of the string operations | D-46 |
+| O-54: what `only` does | D-47 |
+| O-56: what `rename` does | D-48 |
+| O-57: a check with wider grants than the minimum | D-49 |
+
+On the same day the maintainer decided the type of `env.get`, which the plan
+for task 09 had found unclear. It had no question number, and it is recorded
+as D-50.
+
 ## Still Proposed
 
-No slice task needs these. Each row is reviewed when the work that needs it
-is sketched (PLAN.md step 6 and step 7), so that the answer rests on a real
-program.
+No task that is written needs these. Each row is reviewed when the work that
+needs it is sketched (PLAN.md step 6 and step 7), so that the answer rests
+on a real program.
 
 The **When** column says what that work is:
 
@@ -61,10 +82,9 @@ The **When** column says what that work is:
 
 | ID | Proposed default | When |
 |---|---|---|
-| O-1 | What D-39 left: an operation is added only when the reference solution of a task uses it. This includes the file operations and file name patterns of task 06. | later |
+| O-1 | What D-39 and D-46 left: an operation is added only when the reference solution of a task uses it. The other four tasks add the rest. | later |
 | O-5 | `fn(Int): Bool`. | later |
 | O-7 | `let _ = expr`. | later |
-| O-9 | Both exist. They act on the innermost loop, and there are no labels. | later |
 | O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. | later |
 | O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. | later |
 | O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. | later |

@@ -1,0 +1,5 @@
+photos/2024/IMG_003.jpg -> photos/2024/trip_003.jpg
+photos/2024/IMG_IMG_004.jpg -> photos/2024/trip_trip_004.jpg
+photos/IMG_001.jpg -> photos/trip_001.jpg
+photos/IMG_002.jpg -> photos/trip_002.jpg
+photos/IMG_raw/IMG_005.jpg -> photos/IMG_raw/trip_005.jpg

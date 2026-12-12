@@ -147,6 +147,9 @@ struct Context {
     /// `return` are errors (D-34).
     ret: Option<Type>,
     captures: Vec<ir::Capture>,
+    /// How many loops of this body are around the code being checked.
+    /// `break` and `continue` act on the innermost one (D-45).
+    loops: usize,
 }
 
 /// Where a type variable came from, for the message when nothing determines
@@ -788,13 +791,13 @@ impl Checker<'_> {
                 }
                 Origin::Inferred => "the type of this expression is never determined".to_string(),
                 Origin::NoValue => {
-                    "this expression leaves the function, so it gives no value to use here"
+                    "this expression leaves the function or the loop, so it gives no value to use here"
                         .to_string()
                 }
             };
             let fix = match origin {
                 Origin::NoValue => {
-                    "write the `return` on a line of its own, or as the end of an `if` branch"
+                    "write the `return`, `break`, or `continue` on a line of its own, or as the end of an `if` branch"
                 }
                 _ => {
                     "the function must use the value in a way that fixes its type, such as adding an element or passing it on"
@@ -933,9 +936,12 @@ impl Checker<'_> {
         (ir::Block { stmts, tail }, ty)
     }
 
-    /// The body of a loop: a block whose value must be `Unit`.
+    /// The body of a loop: a block whose value must be `Unit`. `break` and
+    /// `continue` are allowed inside it, and not in the header of the loop.
     fn loop_body(&mut self, block: &ast::Block) -> ir::Block {
+        self.context().loops += 1;
         let (body, ty) = self.block(block, None);
+        self.context().loops -= 1;
         if let Some(ast::Stmt::Expr(tail)) = block.stmts.last() {
             self.discard(&ty, tail);
         }
@@ -1252,11 +1258,11 @@ impl Checker<'_> {
     /// Checks an expression whose value goes on into something else: a
     /// variable, a larger value, or an operation.
     ///
-    /// An expression that gives no value, such as `return`, then stands for
-    /// a value of one type, which the rest of the function determines like
-    /// every other inferred type. The type `Never` so never becomes part of
-    /// another type and is never the type of a variable. If it did, one
-    /// variable could be used as two types.
+    /// An expression that gives no value, such as `return` or `break`, then
+    /// stands for a value of one type, which the rest of the function
+    /// determines like every other inferred type. The type `Never` so never
+    /// becomes part of another type and is never the type of a variable. If
+    /// it did, one variable could be used as two types.
     fn value(&mut self, expr: &ast::Expr, hint: Option<&Type>) -> (ir::Expr, Type) {
         let (value, ty) = self.expr(expr, hint);
         if self.resolve(&ty) == Type::Never {
@@ -1396,6 +1402,8 @@ impl Checker<'_> {
                 let value = self.expect(value, &ret);
                 (K::Return(Box::new(value)), Type::Never)
             }
+            ast::ExprKind::Break => self.loop_exit("break", K::Break, span),
+            ast::ExprKind::Continue => self.loop_exit("continue", K::Continue, span),
             ast::ExprKind::Lambda { params, body } => {
                 self.error(
                     Code::NotSupportedYet,
@@ -1412,6 +1420,38 @@ impl Checker<'_> {
                 (K::Unit, Type::Unknown)
             }
         }
+    }
+
+    /// `break` or `continue`, which need a loop of the same function around
+    /// them (D-45).
+    fn loop_exit(&mut self, word: &str, kind: K, span: Span) -> (K, Type) {
+        if self.context().loops > 0 {
+            return (kind, Type::Never);
+        }
+        let diagnostic = if self.context().ret.is_none() {
+            Diagnostic::new(
+                Code::OutsideLoop,
+                span,
+                format!("`{word}` cannot leave an anonymous function"),
+            )
+            .with_fix(format!(
+                "use a `for` loop in the function itself, so that `{word}` acts on that loop"
+            ))
+        } else {
+            let fix = if word == "break" {
+                "`break` leaves a `for` or `while` loop; to leave the function, write `return value`"
+            } else {
+                "`continue` goes on with the next round of a `for` or `while` loop"
+            };
+            Diagnostic::new(
+                Code::OutsideLoop,
+                span,
+                format!("this `{word}` is not inside a loop"),
+            )
+            .with_fix(fix)
+        };
+        self.report(diagnostic);
+        (K::Unit, Type::Unknown)
     }
 
     fn string(&mut self, parts: &[ast::StrPart]) -> (K, Type) {
@@ -2229,7 +2269,13 @@ impl Checker<'_> {
             ),
         );
         let Some(similar) = builtins::similar_method(recv, text) else {
-            return diagnostic;
+            let written = call
+                .map(|(recv, _)| self.snippet(recv.span))
+                .filter(|written| written != "...");
+            return match builtins::habit_fix(recv, text, written.as_deref()) {
+                Some(fix) => diagnostic.with_fix(fix),
+                None => diagnostic,
+            };
         };
         let takes = builtins::method(recv, similar).map_or(0, |signature| signature.params.len());
         match call {
@@ -2705,6 +2751,7 @@ impl Context {
             scopes: vec![Vec::new()],
             ret,
             captures: Vec::new(),
+            loops: 0,
         }
     }
 }
@@ -2879,13 +2926,13 @@ fn work(): Result[Unit] {
             "as in `let updated = items.push(2)`",
         );
 
-        // `words` takes no argument, so the call cannot be rewritten as it is.
-        let split = diagnose_body("  out.println(\"${name.split(\",\").len()}\")");
+        // `trim` takes no argument, so the call cannot be rewritten as it is.
+        let strip = diagnose_body("  out.println(name.strip(\"-\"))");
         expect_one(
-            &split,
+            &strip,
             Code::UnknownMember,
-            "`String` has no method `split`",
-            "the closest method is `words`, which takes no arguments",
+            "`String` has no method `strip`",
+            "the closest method is `trim`, which takes no arguments",
         );
 
         // A literal that is too long to repeat keeps its place in the fix.
@@ -3226,7 +3273,10 @@ fn work(): Int {
         for text in [
             include_str!("../redesign/tasks/01-count-lines-words/solution.muga"),
             include_str!("../redesign/tasks/02-csv-to-json/solution.muga"),
+            include_str!("../redesign/tasks/04-largest-files/solution.muga"),
             include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
+            include_str!("../redesign/tasks/06-rename-files/solution.muga"),
+            include_str!("../redesign/tasks/08-todo-report/solution.muga"),
         ] {
             assert_eq!(diagnose(text), Vec::new());
         }
@@ -3295,6 +3345,147 @@ fn last(n: Int): Int {
         assert_eq!(diagnose(text), Vec::new());
     }
 
+    #[test]
+    fn break_and_continue_need_a_loop_of_the_same_function() {
+        let inside = diagnose_body(
+            "  for item in items {\n    if item == 0 {\n      continue\n    }\n    if item > 9 {\n      break\n    }\n    out.println(\"${item}\")\n  }\n  while true {\n    break\n  }",
+        );
+        assert_eq!(inside, Vec::new());
+
+        expect_one(
+            &diagnose_body("  break"),
+            Code::OutsideLoop,
+            "this `break` is not inside a loop",
+            "to leave the function, write `return value`",
+        );
+        expect_one(
+            &diagnose_body("  if items.len() == 0 {\n    continue\n  }"),
+            Code::OutsideLoop,
+            "this `continue` is not inside a loop",
+            "goes on with the next round",
+        );
+
+        // The loop is around the anonymous function, and not inside it.
+        let across = diagnose_body(
+            "  for item in items {\n    let sorted = items.sort_by(fn(a, b) {\n      if a == item {\n        break\n      }\n      a < b\n    })\n    out.println(\"${sorted.len()}\")\n  }",
+        );
+        expect_one(
+            &across,
+            Code::OutsideLoop,
+            "`break` cannot leave an anonymous function",
+            "use a `for` loop in the function itself",
+        );
+
+        // The head of a loop is not inside that loop.
+        expect_one(
+            &diagnose_body(
+                "  for item in items.push(continue) {\n    out.println(\"${item}\")\n  }",
+            ),
+            Code::OutsideLoop,
+            "this `continue` is not inside a loop",
+            "goes on with the next round",
+        );
+    }
+
+    /// Like `return`, `break` and `continue` give no value, so they cannot
+    /// stand in for a capability either.
+    #[test]
+    fn break_and_continue_give_no_value_to_build_on() {
+        for word in ["break", "continue"] {
+            let made_up = diagnose(&format!(
+                "\
+fn steal(files: ReadFiles, path: String): Result[String] {{
+  files.read(path)
+}}
+
+fn main(out: Stdout): Result[Unit] {{
+  for round in 0..1 {{
+    let fake = ({word}).anything
+    out.println(steal(fake, \"secret.txt\")?)
+    out.println(\"${{round}}\")
+  }}
+  Ok(unit)
+}}
+"
+            ));
+            expect_one(
+                &made_up,
+                Code::UndeterminedType,
+                "leaves the function or the loop, so it gives no value",
+                "on a line of its own",
+            );
+        }
+    }
+
+    /// `only` is the one operation that gives a capability, and it gives
+    /// the type that it was called on.
+    #[test]
+    fn only_gives_a_capability_of_the_same_type() {
+        let narrowed = "\
+fn load(files: ReadFiles, path: String): Result[String] {
+  files.read(path)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, out: Stdout): Result[Unit] {
+  let inside = files.only(\"data\")
+  out.println(load(inside, \"data/a.txt\")?)
+  out.println(load(files.only(\"data\").only(\"data/sub\"), \"data/sub/b.txt\")?)
+  out_files.only(\"out\").write(\"out/a.txt\", \"a\")?
+  Ok(unit)
+}
+";
+        assert_eq!(diagnose(narrowed), Vec::new());
+
+        // A narrowed `WriteFiles` does not read.
+        let reads = narrowed.replace(
+            "out_files.only(\"out\").write(\"out/a.txt\", \"a\")?",
+            "out.println(load(out_files.only(\"data\"), \"data/a.txt\")?)",
+        );
+        expect_one(&diagnose(&reads), Code::TypeMismatch, "`WriteFiles`", "");
+
+        // The other capabilities have no `only`.
+        let command = diagnose(
+            "fn main(commands: Command, out: Stdout): Result[Unit] {\n  out.println(commands.only(\"git\").run(\"git\", [\"status\"])?)\n  Ok(unit)\n}\n",
+        );
+        assert_eq!(codes(&command), vec![Code::UnknownMember]);
+    }
+
+    #[test]
+    fn the_string_operations_have_their_types() {
+        let fine = diagnose_body(
+            "  let parts = name.split(\",\")\n  let count = parts[0].trim().to_int().or(0)\n  if name.contains(\"x\") && count > 0 {\n    out.println(name.replace(\"x\", \"y\"))\n  }",
+        );
+        assert_eq!(fine, Vec::new());
+
+        // `to_int` gives an `Option`, which is not a number yet.
+        let option = diagnose_body("  out.println(\"${name.to_int() + 1}\")");
+        assert_eq!(codes(&option).len(), 1, "{option:#?}");
+    }
+
+    #[test]
+    fn a_habit_that_has_no_single_method_is_answered_with_the_muga_way() {
+        expect_one(
+            &diagnose_body("  out.println(\"${name.len()}\")"),
+            Code::UnknownMember,
+            "`String` has no method `len`",
+            "write `name.chars().len()` for the number of characters",
+        );
+        expect_one(
+            &diagnose_body(
+                "  let ages = {\"a\": 1}\n  for key in ages.keys() {\n    out.println(key)\n  }",
+            ),
+            Code::UnknownMember,
+            "has no method `keys`",
+            "go over the map with `for entry in ages`, and read `entry.key` and `entry.value`",
+        );
+        expect_one(
+            &diagnose_body("  out.println(items.join(\", \"))"),
+            Code::UnknownMember,
+            "has no method `join`",
+            "use `for item in items` and build the result in a `let mut` variable",
+        );
+    }
+
     /// A `return` gives no value, so nothing can be built on it. If it could
     /// stand for any type at every use, one variable could be used as two
     /// types, and a function could make up a capability.
@@ -3316,7 +3507,7 @@ fn main(out: Stdout): Result[Unit] {
         expect_one(
             &made_up,
             Code::UndeterminedType,
-            "leaves the function, so it gives no value",
+            "leaves the function or the loop, so it gives no value",
             "on a line of its own",
         );
 
@@ -3324,7 +3515,7 @@ fn main(out: Stdout): Result[Unit] {
         expect_one(
             &skipped,
             Code::UndeterminedType,
-            "leaves the function",
+            "leaves the function or the loop",
             "on a line of its own",
         );
 

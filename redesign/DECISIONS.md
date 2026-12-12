@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11.
+to D-44 on 2026-12-11, D-45 to D-50 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -13,6 +13,12 @@ D-36 to D-40 record defaults that the maintainer accepted as one batch
 D-41 to D-44 record the defaults for the eight questions that the
 implementation of the slice raised (O-46 to O-53). The maintainer accepted
 them as a second batch, each as it was proposed.
+
+D-45 to D-49 record the defaults for the six questions that the first batch
+of PLAN.md step 6 needed: O-1 in part, O-9, and O-54 to O-57. The
+implementation of tasks 04, 06, and 08 followed them, and the maintainer
+accepted them as a third batch, each as it was proposed. D-50 changes one
+line of D-38.
 
 ## D-01: Safety Is The Top Priority
 
@@ -919,3 +925,217 @@ Settles O-52 and O-53. Adds to D-38, which is unchanged.
   So `walk` tells the program whether a link that was already in the
   directory leads to a file, for a target outside the grants. It reads
   nothing from the target. A program cannot create links in the slice.
+
+## D-45: `break` And `continue` Act On The Innermost Loop
+
+Settles O-9. D-36 already says that each is an expression that fits any
+type.
+
+- **Decision:**
+  - `break` ends the innermost loop, and `continue` goes on with its next
+    round.
+  - Each is written alone. There are no labels, and `break` takes no value,
+    because a loop evaluates to `Unit`.
+  - Like `return`, each gives no value. So
+    `let label = if done { break } else { "more" }` is allowed, and nothing
+    can be built on one: `(break).x` is a compile error.
+  - Outside a loop each is a compile error. The condition of a `while` and
+    the collection of a `for` are outside that loop.
+  - Inside an anonymous function, neither can act on a loop around the
+    function, in line with D-34.
+- **Why:** Task 04 stops after N lines, and tasks 06 and 08 skip the files
+  and lines that do not count. Without `break` and `continue`, each of these
+  wraps the rest of the loop body in an `if`.
+- **Misreading:** `break outer` and `break value` exist in other languages.
+  Both are compile errors that say that `break` takes no label and no value.
+
+## D-46: Nine More Operations, And The Edges Of The String Operations
+
+Settles O-55, and O-1 for tasks 04, 06, and 08. Follows from D-24 and D-39.
+
+- **Decision:**
+  - The standard library gets the nine operations of the first table below.
+    The reference solution of a task uses each one (D-39).
+  - Where languages differ on a string operation, the second table gives
+    the answer.
+  - An empty separator and an empty text to replace are bugs in the
+    program, like an index out of range (D-33), so they stop it.
+  - `to_int` accepts ASCII digits, with `-` in front for a negative number.
+    Everything else is `None`.
+  - There is no pattern language for file names. Task 06 takes a plain text
+    to look for, so the `*` that D-39 held back for it is not added.
+  - No reference solution uses `starts_with`, `ends_with`, `join`,
+    `index_of`, or the length of a string, so none is added.
+- **Why:**
+  - Task 04 needs `size` because two of its files are not valid UTF-8, so
+    `read` fails on them, and because the size of a text is not its number
+    of characters.
+  - `split` gives one piece more than there are separators, and one rule
+    covers `"a,,b"` and `""`.
+  - `to_int` covers every text that interpolation writes for an `Int`. A
+    text from the outside is trimmed first, as in `text.trim().to_int()`.
+- **Misreading:** Two of the edges are quiet. Someone who expects
+  `"".split(",")` to be empty gets one empty piece, and someone who expects
+  `replace` to change only the first occurrence gets all of them. The guide
+  states both in its table of the standard library. The other edges are
+  loud: a stop, or a `None` that the program must handle.
+- **Consequence:** O-1 stays open for the operations that the other four
+  tasks need.
+
+| Operation | Used by | Meaning |
+|---|---|---|
+| `text.split(separator): List[String]` | 06, 08 | The pieces between the separators. |
+| `text.trim(): String` | 08 | Without the `White_Space` characters at both ends. |
+| `text.contains(part): Bool` | 06, 08 | Whether `part` occurs. The empty string occurs in every text. |
+| `text.replace(from, to): String` | 06 | Every occurrence, from left to right. |
+| `text.to_int(): Option[Int]` | 04 | The `Int` that the text writes, or `None`. |
+| `files.size(path): Result[Int]` | 04 | The size in bytes. It follows a link, and it needs the grant that `read` needs. |
+| `files.only(path): ReadFiles` | 08 | See D-47. |
+| `out_files.only(path): WriteFiles` | 06 | See D-47. |
+| `out_files.rename(from, to): Result[Unit]` | 06 | See D-48. |
+
+| Case | Result | What else exists |
+|---|---|---|
+| `"a,,b".split(",")` | `["a", "", "b"]`: empty pieces are kept | dropping empty pieces |
+| `"".split(",")` | `[""]`: one piece more than there are separators, with no exception | `[]` |
+| `"abc".split("")` | stops the program, and the message names `chars()` | the characters; an `Err` |
+| `"aaa".replace("aa", "b")` | `"ba"`: every occurrence, from left to right | only the first occurrence |
+| `"abc".replace("", "-")` | stops the program | `"-a-b-c-"` |
+| `" 5".to_int()`, `"5 ".to_int()` | `None` | `Some(5)` |
+| `"+5".to_int()`, `"1_000".to_int()`, `"0x10".to_int()` | `None` | `Some(...)` |
+| `"12abc".to_int()` | `None` | `Some(12)` |
+| a number that does not fit in an `Int` | `None` | stopping the program |
+
+## D-47: `only` Adds A Limit That Every Access Is Checked Against
+
+Settles O-54. Adds to D-03, which is unchanged.
+
+- **Decision:**
+  - `files.only(path)` and `out_files.only(path)` return a capability of the
+    same type that is limited to `path` and everything under it. `only`
+    never fails.
+  - An access through the narrowed capability must lie under the path of
+    every `only` and under a grant. Each is checked in the two forms of
+    D-38: on the path as written, and after symbolic links are resolved. So
+    a link under `data` that leads outside `data` is refused, also when a
+    grant covers where it leads.
+  - `only` on a narrowed capability adds a limit. Nothing removes one, so a
+    function that receives a narrowed capability cannot widen it.
+  - The path of `only` is resolved when `only` runs.
+  - Paths are still written from the working directory. After
+    `let inside = files.only("data")`, the file is
+    `inside.read("data/a.txt")`.
+  - An access outside a limit is an `Err` of kind `PermissionDenied`. Its
+    message names the path that was given to `only`, so the reader of the
+    message knows that a wider grant would not help.
+  - `commands.only("git")` stays provisional, and it is not implemented
+    until a task uses it (D-24).
+- **Alternatives:**
+  - A check when `only` runs: `only` returns a `Result[ReadFiles]`, and an
+    `Err` when its path lies outside the grants. A path can be partly
+    covered, as `only(".")` is with `--read src`. Then "outside the grants"
+    has no single answer at the time of `only`, and every narrowing would
+    need a `?`.
+  - A new root: after `files.only("data")`, the file is
+    `inside.read("a.txt")`. The paths that `walk` returns and the paths in
+    the arguments are written from the working directory, and they would
+    stop working on the narrowed capability.
+- **Why:** Task 08 calls `report(files.only(src), src)`, and task 06 calls
+  `out_files.only(dir)`. The function that gets the narrowed capability uses
+  the same paths as before. A limit can only refuse, so the grants of the
+  command line stay the outer boundary.
+- **Misreading:** Someone who expects the new root writes
+  `inside.read("a.txt")`. That is an `Err` whose message says that `a.txt`
+  is outside `data`. Someone who expects the check at `only` sees no failure
+  there, and the first access fails with the same kind of message. Both are
+  loud.
+- **Consequence:** With `--read src` only, `files.only("data")` is a
+  `ReadFiles` that reaches nothing: each access through it is an `Err`.
+
+## D-48: `rename` Never Replaces What Exists
+
+Settles O-56. Adds to D-38, which is unchanged.
+
+- **Decision:**
+  - `out_files.rename(from, to)` fails when something exists at `to`. Both
+    files are then unchanged.
+  - Both paths need a write grant. No read grant is needed, because the
+    content is not read.
+  - A directory is not renamed: that would move every file under it in one
+    step. A symbolic link is renamed itself, and what it leads to is not
+    touched.
+  - If a task ever needs to replace a file, a second operation does that,
+    and `rename` stays as it is (D-24).
+- **Alternatives:** `rename` replaces what is at `to`, as the operating
+  system does. Then a file is lost without a message.
+- **Why:** The program decides what happens when the new path is taken, and
+  no file disappears because of a name that the program did not expect.
+- **Misreading:** Someone who expects the replacement gets an `Err` that
+  says that the new path exists already. That is loud. Under the other rule,
+  someone who expects the failure would lose a file quietly.
+- **Consequence:**
+  - The check that `to` is free and the rename are two steps. Another
+    process can create `to` in between, and then it is replaced. That race
+    is outside the threat model, like the one in D-38.
+  - A program with a write grant and no read grant learns from the `Err`
+    whether a path under that grant exists. `write` already shows this for
+    a directory.
+  - D-38 left deleting, renaming, and creating directories for task 06. The
+    task needs only this operation, so nothing deletes a file or creates a
+    directory (D-24).
+
+## D-49: A Task May Check A Run With Wider Grants Than Its Minimum
+
+Settles O-57. Adds to D-24, which is unchanged.
+
+- **Decision:**
+  - A task may check a run under wider grants than its minimum grants, when
+    its statement names the boundary that the run tests.
+  - Task 08 has one such run. A symbolic link under the source directory
+    leads to a file outside it, and the run gets `--read . --write .`. The
+    statement says that the program must read nothing outside the source
+    directory, and that it must fail on such a link. Only a program that
+    calls `files.only(src)` passes.
+  - Every other check runs under the minimum grants of its task.
+- **Alternatives:**
+  - The reference solution narrows, and no run checks it: an agent that
+    never narrows passes every task, and `only` is in v1 only because a
+    reference solution chose to use it.
+  - A test of its own in the evaluation (PLAN.md step 8), outside the ten
+    tasks: the task suite stops being the whole definition of done.
+- **Why:** Under the minimum grants no check can tell whether a program
+  narrows a capability, because the grant already stops what `only` would
+  stop. The statement names the boundary, so the run tests the task and not
+  a hidden rule.
+- **Consequence:** One run of one task leaves the minimum grants. Taking it
+  out again is a change of one test and one paragraph.
+
+## D-50: `env.get` Returns `Result[Option[String]]`
+
+Supersedes the line of D-38 that gives `env.get(name)` the type
+`Option[String]`. D-38 is otherwise unchanged, and `--env NAME` still grants
+one variable. The question came up in the plan for task 09 and had no
+number.
+
+- **Decision:**
+  - `env.get(name)` has the type `Result[Option[String]]`.
+  - For a variable that was not granted, it is an `Err` of kind
+    `PermissionDenied`, as D-35 says for an access outside a grant. The
+    message names the flag that would allow the access, `--env NAME`.
+  - For a variable that was granted, it is `Ok(Some(value))` when the
+    variable is set, and `Ok(None)` when it is not.
+- **Alternatives:**
+  - `None` for a variable that was not granted, with the type of D-38: a
+    program that is run without the flag goes on with its default value, and
+    nothing says so.
+  - Stopping the program: every other access outside a grant is an `Err`.
+- **Why:**
+  - The person who left out `--env NAME` learns it from an error.
+  - Files work the same way: a path outside the grants is an `Err` whose
+    message names the flag (D-35).
+- **Misreading:** Someone who expects an `Option` writes
+  `env.get("PORT").or("8080")`. That is a compile error, because a `Result`
+  has no `or`.
+- **Consequence:**
+  - The price is a `?` at each call, as in `env.get("PORT")?.or("8080")`.
+  - The implementation comes with task 09 (PLAN.md step 6).

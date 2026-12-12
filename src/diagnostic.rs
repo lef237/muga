@@ -69,6 +69,8 @@ pub enum Code {
     JsonValue = 52,
     /// The compiler found itself in a state that it has no answer for.
     Internal = 53,
+    /// `break` or `continue` where no loop is around it.
+    OutsideLoop = 54,
 }
 
 impl fmt::Display for Code {

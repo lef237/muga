@@ -131,6 +131,10 @@ pub enum ExprKind {
         otherwise: Option<Else>,
     },
     Return(Box<Expr>),
+    /// `break`: leaves the innermost loop.
+    Break,
+    /// `continue`: goes on with the next round of the innermost loop.
+    Continue,
     /// `fn(a, b) { ... }`
     Lambda {
         params: Vec<Ident>,

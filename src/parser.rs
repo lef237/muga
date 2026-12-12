@@ -646,8 +646,6 @@ impl<'t> Parser<'t, '_> {
                     "a named function is declared at the top level, not inside another function",
                 ))
             }
-            TokenKind::Break => Err(self.not_yet(token.span, "`break`")),
-            TokenKind::Continue => Err(self.not_yet(token.span, "`continue`")),
             TokenKind::Lower(word) if word == "const" || word == "var" => {
                 let next = self.peek_at(1);
                 if matches!(next.kind, TokenKind::Lower(_)) && !next.nl_before {
@@ -1145,6 +1143,7 @@ impl<'t> Parser<'t, '_> {
             TokenKind::Fn => return self.lambda(),
             TokenKind::If => return self.if_expr(),
             TokenKind::Return => return self.return_expr(),
+            TokenKind::Break | TokenKind::Continue => return self.loop_exit(),
             TokenKind::Match => return Err(self.not_yet(span, "`match`")),
             TokenKind::Pipe | TokenKind::OrOr => return Err(self.arrow_function(span)),
             TokenKind::Else => {
@@ -1591,6 +1590,33 @@ impl<'t> Parser<'t, '_> {
         })
     }
 
+    /// `break` or `continue`. Neither takes a label or a value.
+    fn loop_exit(&mut self) -> Parse<Expr> {
+        let token = self.bump();
+        let (kind, word) = match token.kind {
+            TokenKind::Break => (ExprKind::Break, "break"),
+            _ => (ExprKind::Continue, "continue"),
+        };
+        let follows = matches!(
+            self.kind(),
+            TokenKind::Lower(_) | TokenKind::Upper(_) | TokenKind::Int(_) | TokenKind::Str(_)
+        );
+        if follows && !self.breaks_line() {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.peek().span,
+                format!("`{word}` takes no label and no value"),
+            )
+            .with_fix(format!(
+                "write `{word}` alone: it acts on the innermost loop"
+            )));
+        }
+        Ok(Expr {
+            kind,
+            span: token.span,
+        })
+    }
+
     fn return_expr(&mut self) -> Parse<Expr> {
         let start = self.bump().span;
         let ends_here = self.breaks_line()
@@ -1813,7 +1839,10 @@ mod tests {
         for text in [
             include_str!("../redesign/tasks/01-count-lines-words/solution.muga"),
             include_str!("../redesign/tasks/02-csv-to-json/solution.muga"),
+            include_str!("../redesign/tasks/04-largest-files/solution.muga"),
             include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
+            include_str!("../redesign/tasks/06-rename-files/solution.muga"),
+            include_str!("../redesign/tasks/08-todo-report/solution.muga"),
         ] {
             let (module, diagnostics) = parse_text(text);
             assert_eq!(diagnostics, Vec::new());
@@ -1832,6 +1861,26 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn break_and_continue_stand_alone() {
+        let alone = "fn f(items: List[Int]): Int {\n  for item in items {\n    if item > 1 { break }\n    continue\n  }\n  0\n}\n";
+        assert_eq!(codes(alone), Vec::new());
+        // A label or a value after the word is a habit from other
+        // languages.
+        for habit in ["break outer", "continue outer", "break 1", "break \"done\""] {
+            let text = format!("fn f(): Int {{\n  while true {{\n    {habit}\n  }}\n  0\n}}\n");
+            let (_, diagnostics) = parse_text(&text);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for `{habit}`, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::Syntax);
+            assert!(
+                diagnostic.message.contains("takes no label and no value"),
+                "{diagnostic:#?}"
+            );
+        }
     }
 
     #[test]

@@ -53,6 +53,7 @@ pub enum OutputError {
 
 /// A granted path, in the two forms that an access is checked against
 /// (D-38).
+#[derive(Clone)]
 struct Grant {
     /// With `.` and `..` resolved.
     lexical: PathBuf,
@@ -69,6 +70,40 @@ impl Grant {
         let resolved = resolve(&full).unwrap_or_else(|_| lexical.clone());
         Grant { lexical, resolved }
     }
+}
+
+impl Grant {
+    /// Whether the path as written, with `.` and `..` resolved, is under
+    /// this path.
+    fn covers_as_written(&self, lexical: &Path) -> bool {
+        lexical.starts_with(&self.lexical) || lexical.starts_with(&self.resolved)
+    }
+
+    /// Whether the path with its symbolic links resolved is under this
+    /// path.
+    fn covers_resolved(&self, resolved: &Path) -> bool {
+        resolved.starts_with(&self.resolved)
+    }
+}
+
+/// A limit that `only(path)` put on a file capability (section 10.1). An
+/// access through the capability must lie under the path, in the same two
+/// forms as it must lie under a grant.
+#[derive(Clone)]
+pub struct Scope {
+    /// `None` for the empty path, which names no file and covers nothing.
+    within: Option<Grant>,
+    /// The path as the program gave it.
+    shown: String,
+}
+
+/// Whether the last link of a path is followed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Last {
+    /// The path stands for the file that it leads to.
+    Followed,
+    /// The path stands for the entry itself, which may be a link.
+    Kept,
 }
 
 pub struct Host<'a> {
@@ -124,9 +159,18 @@ impl<'a> Host<'a> {
 
     // ----- ReadFiles and WriteFiles -----
 
+    /// The limit of one `only(path)`. The path is resolved now, so the
+    /// limit stays where it is when a link changes later.
+    pub fn scope(&self, path: &str) -> Scope {
+        Scope {
+            within: (!path.is_empty()).then(|| Grant::new(&self.cwd, path)),
+            shown: path.to_string(),
+        }
+    }
+
     /// The whole file as text.
-    pub fn read(&self, path: &str) -> Result<String, ErrorValue> {
-        let file = self.locate(&self.read, "--read", "read", path)?;
+    pub fn read(&self, limits: &[Scope], path: &str) -> Result<String, ErrorValue> {
+        let file = self.locate(&self.read, limits, "--read", "read", path, Last::Followed)?;
         let bytes = fs::read(&file).map_err(|error| io_error("read", path, &error))?;
         String::from_utf8(bytes).map_err(|_| {
             ErrorValue::of(
@@ -138,8 +182,8 @@ impl<'a> Host<'a> {
 
     /// Every regular file under a directory, in ascending path order. Each
     /// path starts with `dir` as it was given.
-    pub fn walk(&self, dir: &str) -> Result<Vec<String>, ErrorValue> {
-        let root = self.locate(&self.read, "--read", "list", dir)?;
+    pub fn walk(&self, limits: &[Scope], dir: &str) -> Result<Vec<String>, ErrorValue> {
+        let root = self.locate(&self.read, limits, "--read", "list", dir, Last::Followed)?;
         let metadata = fs::metadata(&root).map_err(|error| io_error("list", dir, &error))?;
         if !metadata.is_dir() {
             return Err(ErrorValue::of(
@@ -184,9 +228,30 @@ impl<'a> Host<'a> {
         Ok(files)
     }
 
+    /// The size of a file in bytes.
+    pub fn size(&self, limits: &[Scope], path: &str) -> Result<u64, ErrorValue> {
+        let action = "read the size of";
+        let file = self.locate(&self.read, limits, "--read", action, path, Last::Followed)?;
+        let metadata = fs::metadata(&file).map_err(|error| io_error(action, path, &error))?;
+        if metadata.is_dir() {
+            return Err(ErrorValue::of(
+                ErrorKind::Other,
+                format!("cannot {action} `{path}`: it is a directory"),
+            ));
+        }
+        Ok(metadata.len())
+    }
+
     /// Creates the file, or replaces all of it.
-    pub fn write(&self, path: &str, text: &str) -> Result<(), ErrorValue> {
-        let file = self.locate(&self.write, "--write", "write", path)?;
+    pub fn write(&self, limits: &[Scope], path: &str, text: &str) -> Result<(), ErrorValue> {
+        let file = self.locate(
+            &self.write,
+            limits,
+            "--write",
+            "write",
+            path,
+            Last::Followed,
+        )?;
         // `locate` resolves every link that leads to a file. A link that is
         // left leads to no file, and the write would create one at a place
         // that was never checked.
@@ -198,17 +263,63 @@ impl<'a> Host<'a> {
         fs::write(&file, text).map_err(|error| io_error("write", path, &error))
     }
 
-    /// Checks a path against the grants of one kind. Returns the path to
-    /// open, with its symbolic links resolved.
+    /// Gives a file another name. Neither path is read, and the file that
+    /// `to` names must not exist yet. A link is renamed itself, whatever it
+    /// leads to.
+    pub fn rename(&self, limits: &[Scope], from: &str, to: &str) -> Result<(), ErrorValue> {
+        let grants = &self.write;
+        let source = self.locate(grants, limits, "--write", "rename", from, Last::Kept)?;
+        let target = self.locate(grants, limits, "--write", "rename", to, Last::Kept)?;
+        let metadata =
+            fs::symlink_metadata(&source).map_err(|error| io_error("rename", from, &error))?;
+        if metadata.is_dir() {
+            return Err(ErrorValue::of(
+                ErrorKind::Other,
+                format!("cannot rename `{from}`: it is a directory"),
+            ));
+        }
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {
+                return Err(ErrorValue::of(
+                    ErrorKind::Other,
+                    format!("cannot rename `{from}` to `{to}`: `{to}` exists already"),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("rename", to, &error)),
+        }
+        fs::rename(&source, &target).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                // The file itself exists, so what is missing is the
+                // directory of the new name.
+                ErrorValue::of(
+                    ErrorKind::NotFound,
+                    format!(
+                        "cannot rename `{from}` to `{to}`: the directory of `{to}` does not exist"
+                    ),
+                )
+            } else {
+                io_error("rename", from, &error)
+            }
+        })
+    }
+
+    /// Checks a path against the limits of the capability and against the
+    /// grants of one kind. Returns the path to open, with its symbolic
+    /// links resolved.
     ///
     /// The check runs twice (D-38): on the path as written, with `.` and
     /// `..` resolved, and on the path after symbolic links are resolved.
+    /// Every limit must cover the path, and so must some grant: a limit
+    /// narrows what the grants allow, and never adds to it.
     fn locate(
         &self,
         grants: &[Grant],
+        limits: &[Scope],
         flag: &str,
         action: &str,
         path: &str,
+        last: Last,
     ) -> Result<PathBuf, ErrorValue> {
         if path.is_empty() {
             return Err(ErrorValue::new(format!(
@@ -217,21 +328,43 @@ impl<'a> Host<'a> {
         }
         let full = self.cwd.join(path);
         let lexical = normalize(&full);
-        let covered = grants.iter().any(|grant| {
-            lexical.starts_with(&grant.lexical) || lexical.starts_with(&grant.resolved)
-        });
-        if !covered {
+        for limit in limits {
+            let covered = limit
+                .within
+                .as_ref()
+                .is_some_and(|within| within.covers_as_written(&lexical));
+            if !covered {
+                return Err(denied(format!(
+                    "cannot {action} `{path}`: it is outside `{}`, which `only` limits this capability to",
+                    limit.shown
+                )));
+            }
+        }
+        if !grants.iter().any(|grant| grant.covers_as_written(&lexical)) {
             return Err(denied(format!(
                 "cannot {action} `{path}`: no `{flag}` grant covers it; `{flag} {path}` would allow it"
             )));
         }
-        let resolved = resolve(&full).map_err(|error| io_error(action, path, &error))?;
+        let resolved = match last {
+            Last::Followed => resolve(&full),
+            Last::Kept => resolve_entry(&full),
+        }
+        .map_err(|error| io_error(action, path, &error))?;
+        for limit in limits {
+            let covered = limit
+                .within
+                .as_ref()
+                .is_some_and(|within| within.covers_resolved(&resolved));
+            if !covered {
+                return Err(denied(format!(
+                    "cannot {action} `{path}`: it leads through a symbolic link to a place outside `{}`, which `only` limits this capability to",
+                    limit.shown
+                )));
+            }
+        }
         // Each of the two checks asks for a granted path, and it need not be
         // the same one: a link inside one grant may lead into another.
-        if grants
-            .iter()
-            .any(|grant| resolved.starts_with(&grant.resolved))
-        {
+        if grants.iter().any(|grant| grant.covers_resolved(&resolved)) {
             Ok(resolved)
         } else {
             Err(denied(format!(
@@ -343,6 +476,20 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The path of an entry of a directory: the links on the way to the
+/// directory are resolved, and the entry keeps its name, so a link is the
+/// link itself.
+fn resolve_entry(path: &Path) -> io::Result<PathBuf> {
+    // A path that ends in `..`, and the root, name no entry.
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it does not end in the name of a file",
+        ));
+    };
+    Ok(resolve(parent)?.join(name))
 }
 
 #[cfg(test)]
@@ -532,14 +679,17 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
-        assert_eq!(host.read("input/a.txt").ok().as_deref(), Some("alpha\n"));
         assert_eq!(
-            host.read("./input/sub/../a.txt").ok().as_deref(),
+            host.read(&[], "input/a.txt").ok().as_deref(),
+            Some("alpha\n")
+        );
+        assert_eq!(
+            host.read(&[], "./input/sub/../a.txt").ok().as_deref(),
             Some("alpha\n")
         );
         let absolute = tree.root.join("input/sub/b.txt");
         let absolute = absolute.to_str().expect("the test path is UTF-8");
-        assert_eq!(host.read(absolute).ok().as_deref(), Some("beta"));
+        assert_eq!(host.read(&[], absolute).ok().as_deref(), Some("beta"));
     }
 
     #[test]
@@ -547,8 +697,8 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input/"]));
-        assert!(host.read("input/a.txt").is_ok());
-        assert!(host.walk("input").is_ok());
+        assert!(host.read(&[], "input/a.txt").is_ok());
+        assert!(host.walk(&[], "input").is_ok());
     }
 
     #[test]
@@ -556,8 +706,8 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input/a.txt"]));
-        assert!(host.read("input/a.txt").is_ok());
-        assert_denied(host.read("input/sub/b.txt"), "--read");
+        assert!(host.read(&[], "input/a.txt").is_ok());
+        assert_denied(host.read(&[], "input/sub/b.txt"), "--read");
     }
 
     #[test]
@@ -565,12 +715,12 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
-        assert_denied(host.read("secret.txt"), "--read secret.txt");
-        assert_denied(host.read("/etc/hosts"), "--read");
+        assert_denied(host.read(&[], "secret.txt"), "--read secret.txt");
+        assert_denied(host.read(&[], "/etc/hosts"), "--read");
         // A name that only starts like the granted one is another path.
-        assert_denied(host.read("input2/c.txt"), "--read");
-        assert_denied(host.walk("."), "--read");
-        assert_denied(host.walk("outside"), "--read");
+        assert_denied(host.read(&[], "input2/c.txt"), "--read");
+        assert_denied(host.walk(&[], "."), "--read");
+        assert_denied(host.walk(&[], "outside"), "--read");
     }
 
     #[test]
@@ -578,9 +728,9 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
-        assert_denied(host.read("input/../secret.txt"), "--read");
-        assert_denied(host.read("input/sub/../../secret.txt"), "--read");
-        assert_denied(host.walk("input/.."), "--read");
+        assert_denied(host.read(&[], "input/../secret.txt"), "--read");
+        assert_denied(host.read(&[], "input/sub/../../secret.txt"), "--read");
+        assert_denied(host.walk(&[], "input/.."), "--read");
     }
 
     #[test]
@@ -588,9 +738,9 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
-        assert_denied(host.read("input/to-secret"), "--read");
-        assert_denied(host.read("input/to-outside/d.txt"), "--read");
-        assert_denied(host.walk("input/to-outside"), "--read");
+        assert_denied(host.read(&[], "input/to-secret"), "--read");
+        assert_denied(host.read(&[], "input/to-outside/d.txt"), "--read");
+        assert_denied(host.walk(&[], "input/to-outside"), "--read");
     }
 
     /// The path as written and the path it leads to must each lie under a
@@ -601,10 +751,10 @@ mod file_tests {
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input", "outside"]));
         assert_eq!(
-            host.read("input/to-outside/d.txt").ok().as_deref(),
+            host.read(&[], "input/to-outside/d.txt").ok().as_deref(),
             Some("delta\n")
         );
-        assert_denied(host.read("input/to-secret"), "--read");
+        assert_denied(host.read(&[], "input/to-secret"), "--read");
     }
 
     #[test]
@@ -612,7 +762,7 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["."]));
-        let error = host.read("").expect_err("an empty path is refused");
+        let error = host.read(&[], "").expect_err("an empty path is refused");
         assert_eq!(error.message, "cannot read a file whose path is empty");
     }
 
@@ -623,8 +773,8 @@ mod file_tests {
         // `input/to-outside` is not under `outside` as it is written, even
         // though it leads there.
         let host = tree.host(&mut out, read_grant(&["outside"]));
-        assert!(host.read("outside/d.txt").is_ok());
-        assert_denied(host.read("input/to-outside/d.txt"), "--read");
+        assert!(host.read(&[], "outside/d.txt").is_ok());
+        assert_denied(host.read(&[], "input/to-outside/d.txt"), "--read");
     }
 
     #[test]
@@ -633,18 +783,21 @@ mod file_tests {
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
         assert_eq!(
-            kind_of(host.read("input/none.txt")),
+            kind_of(host.read(&[], "input/none.txt")),
             Some(ErrorKind::NotFound)
         );
         assert_eq!(
-            kind_of(host.read("input/none/../a.txt")),
+            kind_of(host.read(&[], "input/none/../a.txt")),
             Some(ErrorKind::NotFound)
         );
         assert_eq!(
-            kind_of(host.read("input/nowhere")),
+            kind_of(host.read(&[], "input/nowhere")),
             Some(ErrorKind::NotFound)
         );
-        assert_eq!(kind_of(host.walk("input/none")), Some(ErrorKind::NotFound));
+        assert_eq!(
+            kind_of(host.walk(&[], "input/none")),
+            Some(ErrorKind::NotFound)
+        );
     }
 
     #[test]
@@ -654,7 +807,7 @@ mod file_tests {
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
         assert_eq!(
-            kind_of(host.read("input/bytes.bin")),
+            kind_of(host.read(&[], "input/bytes.bin")),
             Some(ErrorKind::InvalidData)
         );
     }
@@ -664,8 +817,8 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, write_grant(&["input"]));
-        assert_denied(host.read("input/a.txt"), "--read");
-        assert_denied(host.walk("input"), "--read");
+        assert_denied(host.read(&[], "input/a.txt"), "--read");
+        assert_denied(host.walk(&[], "input"), "--read");
     }
 
     #[test]
@@ -678,17 +831,17 @@ mod file_tests {
         // `nowhere` leads to no file.
         let expected = ["input/a.txt", "input/sub/b.txt", "input/to-secret"];
         assert_eq!(
-            host.walk("input").ok(),
+            host.walk(&[], "input").ok(),
             Some(expected.map(str::to_string).to_vec())
         );
         assert_eq!(
-            host.walk("input/").ok(),
+            host.walk(&[], "input/").ok(),
             Some(expected.map(str::to_string).to_vec())
         );
-        let sub = host.walk("./input/sub").ok();
+        let sub = host.walk(&[], "./input/sub").ok();
         assert_eq!(sub, Some(vec!["./input/sub/b.txt".to_string()]));
         // Reading what the walk listed is still checked.
-        assert_denied(host.read("input/to-secret"), "--read");
+        assert_denied(host.read(&[], "input/to-secret"), "--read");
     }
 
     #[test]
@@ -696,7 +849,10 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
-        assert_eq!(kind_of(host.walk("input/a.txt")), Some(ErrorKind::Other));
+        assert_eq!(
+            kind_of(host.walk(&[], "input/a.txt")),
+            Some(ErrorKind::Other)
+        );
     }
 
     #[test]
@@ -704,11 +860,11 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, write_grant(&["output"]));
-        assert!(host.write("output/new.txt", "one").is_ok());
+        assert!(host.write(&[], "output/new.txt", "one").is_ok());
         assert_eq!(tree.text("output/new.txt").as_deref(), Some("one"));
-        assert!(host.write("output/new.txt", "two").is_ok());
+        assert!(host.write(&[], "output/new.txt", "two").is_ok());
         assert_eq!(tree.text("output/new.txt").as_deref(), Some("two"));
-        let missing_parent = host.write("output/none/new.txt", "x");
+        let missing_parent = host.write(&[], "output/none/new.txt", "x");
         assert_eq!(kind_of(missing_parent), Some(ErrorKind::NotFound));
     }
 
@@ -717,11 +873,17 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, write_grant(&["output"]));
-        assert_denied(host.write("secret.txt", "changed"), "--write secret.txt");
-        assert_denied(host.write("output/../secret.txt", "changed"), "--write");
-        assert_denied(host.write("output/to-secret", "changed"), "--write");
+        assert_denied(
+            host.write(&[], "secret.txt", "changed"),
+            "--write secret.txt",
+        );
+        assert_denied(
+            host.write(&[], "output/../secret.txt", "changed"),
+            "--write",
+        );
+        assert_denied(host.write(&[], "output/to-secret", "changed"), "--write");
         assert_eq!(tree.text("secret.txt").as_deref(), Some("secret\n"));
-        assert_denied(host.write("new.txt", "x"), "--write");
+        assert_denied(host.write(&[], "new.txt", "x"), "--write");
         assert_eq!(tree.text("new.txt"), None);
     }
 
@@ -730,7 +892,7 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, write_grant(&["output"]));
-        assert_denied(host.write("output/nowhere", "x"), "--write");
+        assert_denied(host.write(&[], "output/nowhere", "x"), "--write");
         assert_eq!(tree.text("created.txt"), None);
     }
 
@@ -739,8 +901,341 @@ mod file_tests {
         let tree = Tree::new();
         let mut out = Vec::new();
         let host = tree.host(&mut out, read_grant(&["input"]));
-        assert_denied(host.write("input/a.txt", "changed"), "--write");
+        assert_denied(host.write(&[], "input/a.txt", "changed"), "--write");
         assert_eq!(tree.text("input/a.txt").as_deref(), Some("alpha\n"));
+    }
+
+    fn both_grants(paths: &[&str]) -> Grants {
+        Grants {
+            read: paths.iter().map(ToString::to_string).collect(),
+            write: paths.iter().map(ToString::to_string).collect(),
+            ..Grants::default()
+        }
+    }
+
+    /// Checks that a limit of `only` refused an access, and that the
+    /// message names the path of the limit.
+    fn assert_limited<T>(result: Result<T, ErrorValue>, shown: &str) {
+        match result {
+            Ok(_) => panic!("the access was allowed"),
+            Err(error) => {
+                assert_eq!(error.kind, ErrorKind::PermissionDenied, "{}", error.message);
+                let named = format!("outside `{shown}`, which `only` limits this capability to");
+                assert!(error.message.contains(&named), "{}", error.message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_narrows_what_the_grants_allow() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, both_grants(&["."]));
+        let limits = [host.scope("input/sub")];
+        assert_eq!(
+            host.read(&limits, "input/sub/b.txt").ok().as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            host.walk(&limits, "input/sub").ok(),
+            Some(vec!["input/sub/b.txt".to_string()])
+        );
+        assert_eq!(host.size(&limits, "input/sub/b.txt").ok(), Some(4));
+        // The grant covers all of these, and the limit does not.
+        assert_limited(host.read(&limits, "input/a.txt"), "input/sub");
+        assert_limited(host.read(&limits, "secret.txt"), "input/sub");
+        assert_limited(host.read(&limits, "input/sub/../a.txt"), "input/sub");
+        assert_limited(host.walk(&limits, "input"), "input/sub");
+        assert_limited(host.walk(&limits, "."), "input/sub");
+        assert_limited(host.size(&limits, "input/a.txt"), "input/sub");
+        assert_limited(host.write(&limits, "output/new.txt", "x"), "input/sub");
+        assert_limited(
+            host.rename(&limits, "input/sub/b.txt", "input/b.txt"),
+            "input/sub",
+        );
+        assert_limited(
+            host.rename(&limits, "input/a.txt", "input/sub/a.txt"),
+            "input/sub",
+        );
+        assert_eq!(tree.text("output/new.txt"), None);
+        assert_eq!(tree.text("input/sub/b.txt").as_deref(), Some("beta"));
+        assert_eq!(tree.text("input/a.txt").as_deref(), Some("alpha\n"));
+        // A name that only starts like the path of the limit is another
+        // path.
+        let limits = [host.scope("input")];
+        assert_limited(host.read(&limits, "input2/c.txt"), "input");
+    }
+
+    #[test]
+    fn a_limit_never_adds_to_the_grants() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["input"]));
+        // A limit that is wider than the grant, and one beside it.
+        for scope in [".", "/", "outside", ""] {
+            let limits = [host.scope(scope)];
+            let result = host.read(&limits, "outside/d.txt");
+            assert_eq!(
+                kind_of(result),
+                Some(ErrorKind::PermissionDenied),
+                "{scope}"
+            );
+            let result = host.read(&limits, "secret.txt");
+            assert_eq!(
+                kind_of(result),
+                Some(ErrorKind::PermissionDenied),
+                "{scope}"
+            );
+        }
+        let wide = [host.scope(".")];
+        assert_denied(host.read(&wide, "secret.txt"), "--read secret.txt");
+        assert!(host.read(&wide, "input/a.txt").is_ok());
+    }
+
+    #[test]
+    fn every_limit_must_cover_the_path() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["."]));
+        // The order of the limits does not matter.
+        for limits in [
+            [host.scope("input"), host.scope("input/sub")],
+            [host.scope("input/sub"), host.scope("input")],
+        ] {
+            assert!(host.read(&limits, "input/sub/b.txt").is_ok());
+            assert_limited(host.read(&limits, "input/a.txt"), "input/sub");
+        }
+        // Two limits that share nothing leave nothing.
+        let apart = [host.scope("input"), host.scope("outside")];
+        assert_limited(host.read(&apart, "input/a.txt"), "outside");
+        assert_limited(host.read(&apart, "outside/d.txt"), "input");
+    }
+
+    #[test]
+    fn a_limit_on_the_empty_path_covers_nothing() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["."]));
+        let limits = [host.scope("")];
+        assert_limited(host.read(&limits, "input/a.txt"), "");
+        assert_limited(host.walk(&limits, "."), "");
+    }
+
+    #[test]
+    fn a_symbolic_link_does_not_leave_a_limit() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        // The grant covers where the links lead. The limit does not.
+        let host = tree.host(&mut out, both_grants(&["."]));
+        let limits = [host.scope("input")];
+        for path in ["input/to-secret", "input/to-outside/d.txt"] {
+            let error = host
+                .read(&limits, path)
+                .expect_err("the link leads out of the limit");
+            assert_eq!(error.kind, ErrorKind::PermissionDenied);
+            assert!(
+                error.message.contains(
+                    "it leads through a symbolic link to a place outside `input`, which `only` limits this capability to"
+                ),
+                "{}",
+                error.message
+            );
+        }
+        assert!(host.walk(&limits, "input/to-outside").is_err());
+        assert!(host.size(&limits, "input/to-secret").is_err());
+        let limits = [host.scope("output")];
+        assert!(host.write(&limits, "output/to-secret", "changed").is_err());
+        assert!(host.write(&limits, "output/nowhere", "x").is_err());
+        assert_eq!(tree.text("secret.txt").as_deref(), Some("secret\n"));
+        assert_eq!(tree.text("created.txt"), None);
+        // Without the limit the same accesses are allowed.
+        assert!(host.read(&[], "input/to-secret").is_ok());
+    }
+
+    /// A limit is the place that the path named when `only` ran.
+    #[test]
+    fn a_limit_on_a_link_covers_what_the_link_led_to() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["."]));
+        let limits = [host.scope("input/to-outside")];
+        assert_eq!(
+            host.read(&limits, "input/to-outside/d.txt").ok().as_deref(),
+            Some("delta\n")
+        );
+        assert_limited(host.read(&limits, "input/a.txt"), "input/to-outside");
+    }
+
+    #[test]
+    fn the_size_of_a_file_is_counted_in_bytes() {
+        let tree = Tree::new();
+        assert!(fs::write(tree.root.join("input/bytes.bin"), [0xff, 0xfe, 0x00]).is_ok());
+        assert!(fs::write(tree.root.join("input/wide.txt"), "é日").is_ok());
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["input"]));
+        assert_eq!(host.size(&[], "input/a.txt").ok(), Some(6));
+        assert_eq!(host.size(&[], "input/bytes.bin").ok(), Some(3));
+        assert_eq!(host.size(&[], "input/wide.txt").ok(), Some(5));
+        assert_eq!(
+            kind_of(host.size(&[], "input/none.txt")),
+            Some(ErrorKind::NotFound)
+        );
+        let directory = host
+            .size(&[], "input/sub")
+            .expect_err("a directory has no size");
+        assert_eq!(directory.kind, ErrorKind::Other);
+        assert_eq!(
+            directory.message,
+            "cannot read the size of `input/sub`: it is a directory"
+        );
+    }
+
+    #[test]
+    fn the_size_of_a_file_outside_every_grant_is_not_told() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, read_grant(&["input"]));
+        assert_denied(host.size(&[], "secret.txt"), "--read secret.txt");
+        assert_denied(host.size(&[], "input/../secret.txt"), "--read");
+        // The size is the size of the file that a link leads to.
+        assert_denied(host.size(&[], "input/to-secret"), "--read");
+        let write_only = tree.host(&mut out, write_grant(&["input"]));
+        assert_denied(write_only.size(&[], "input/a.txt"), "--read");
+    }
+
+    #[test]
+    fn a_file_is_renamed_under_a_write_grant() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        // A rename needs no read grant.
+        let host = tree.host(&mut out, write_grant(&["input", "output"]));
+        assert!(host.rename(&[], "input/a.txt", "input/sub/c.txt").is_ok());
+        assert_eq!(tree.text("input/a.txt"), None);
+        assert_eq!(tree.text("input/sub/c.txt").as_deref(), Some("alpha\n"));
+        // From one granted directory to another.
+        assert!(host.rename(&[], "input/sub/c.txt", "output/c.txt").is_ok());
+        assert_eq!(tree.text("output/c.txt").as_deref(), Some("alpha\n"));
+    }
+
+    #[test]
+    fn a_rename_outside_every_write_grant_is_refused() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, write_grant(&["output"]));
+        assert!(host.write(&[], "output/mine.txt", "mine").is_ok());
+        // Each of the two paths needs the grant.
+        assert_denied(
+            host.rename(&[], "secret.txt", "output/taken.txt"),
+            "--write secret.txt",
+        );
+        assert_denied(
+            host.rename(&[], "output/mine.txt", "moved.txt"),
+            "--write moved.txt",
+        );
+        assert_denied(
+            host.rename(&[], "output/mine.txt", "output/../moved.txt"),
+            "--write",
+        );
+        assert_denied(
+            host.rename(&[], "output/mine.txt", "input/a.txt"),
+            "--write",
+        );
+        assert_eq!(tree.text("secret.txt").as_deref(), Some("secret\n"));
+        assert_eq!(tree.text("output/taken.txt"), None);
+        assert_eq!(tree.text("moved.txt"), None);
+        assert_eq!(tree.text("output/mine.txt").as_deref(), Some("mine"));
+        assert_eq!(tree.text("input/a.txt").as_deref(), Some("alpha\n"));
+        // A read grant does not allow a rename.
+        let reader = tree.host(&mut out, read_grant(&["input"]));
+        assert_denied(reader.rename(&[], "input/a.txt", "input/b.txt"), "--write");
+        assert_eq!(tree.text("input/a.txt").as_deref(), Some("alpha\n"));
+    }
+
+    #[test]
+    fn a_rename_does_not_replace_what_exists() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, write_grant(&["input"]));
+        let taken = host
+            .rename(&[], "input/a.txt", "input/sub/b.txt")
+            .expect_err("the new name is taken");
+        assert_eq!(taken.kind, ErrorKind::Other);
+        assert_eq!(
+            taken.message,
+            "cannot rename `input/a.txt` to `input/sub/b.txt`: `input/sub/b.txt` exists already"
+        );
+        // A directory and a link that leads nowhere also take a name.
+        for to in ["input/sub", "input/nowhere", "input/a.txt"] {
+            let result = host.rename(&[], "input/a.txt", to);
+            assert_eq!(kind_of(result), Some(ErrorKind::Other), "{to}");
+        }
+        assert_eq!(tree.text("input/a.txt").as_deref(), Some("alpha\n"));
+        assert_eq!(tree.text("input/sub/b.txt").as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn a_rename_needs_a_file_and_a_directory_for_the_new_name() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, write_grant(&["input"]));
+        assert_eq!(
+            kind_of(host.rename(&[], "input/none.txt", "input/new.txt")),
+            Some(ErrorKind::NotFound)
+        );
+        let directory = host
+            .rename(&[], "input/sub", "input/sub2")
+            .expect_err("a directory is not renamed");
+        assert_eq!(
+            directory.message,
+            "cannot rename `input/sub`: it is a directory"
+        );
+        let missing = host
+            .rename(&[], "input/a.txt", "input/none/a.txt")
+            .expect_err("the directory of the new name does not exist");
+        assert_eq!(missing.kind, ErrorKind::NotFound);
+        assert_eq!(
+            missing.message,
+            "cannot rename `input/a.txt` to `input/none/a.txt`: the directory of `input/none/a.txt` does not exist"
+        );
+        assert!(host.rename(&[], "input/..", "input/x").is_err());
+        assert!(host.rename(&[], "", "input/x").is_err());
+        assert_eq!(tree.text("input/a.txt").as_deref(), Some("alpha\n"));
+        assert!(tree.root.join("input/sub/b.txt").is_file());
+    }
+
+    /// A rename acts on the entry of the directory. A link is moved itself,
+    /// and the file that it leads to is not touched.
+    #[test]
+    fn a_rename_moves_a_link_and_not_what_it_leads_to() {
+        let tree = Tree::new();
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, write_grant(&["output"]));
+        assert!(host.rename(&[], "output/to-secret", "output/moved").is_ok());
+        assert_eq!(tree.text("secret.txt").as_deref(), Some("secret\n"));
+        let moved = fs::symlink_metadata(tree.root.join("output/moved"));
+        assert!(moved.is_ok_and(|metadata| metadata.file_type().is_symlink()));
+        assert!(fs::symlink_metadata(tree.root.join("output/to-secret")).is_err());
+    }
+
+    #[test]
+    fn a_rename_does_not_go_through_a_linked_directory() {
+        let tree = Tree::new();
+        assert!(symlink("../outside", tree.root.join("output/to-outside")).is_ok());
+        let mut out = Vec::new();
+        let host = tree.host(&mut out, write_grant(&["output"]));
+        assert!(host.write(&[], "output/mine.txt", "mine").is_ok());
+        // Into the directory that the link leads to, and out of it.
+        assert_denied(
+            host.rename(&[], "output/mine.txt", "output/to-outside/mine.txt"),
+            "--write",
+        );
+        assert_denied(
+            host.rename(&[], "output/to-outside/d.txt", "output/d.txt"),
+            "--write",
+        );
+        assert_eq!(tree.text("outside/mine.txt"), None);
+        assert_eq!(tree.text("outside/d.txt").as_deref(), Some("delta\n"));
+        assert_eq!(tree.text("output/mine.txt").as_deref(), Some("mine"));
     }
 
     #[test]
