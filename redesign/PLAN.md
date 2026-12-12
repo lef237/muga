@@ -10,23 +10,38 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** `muga test` is complete, and its five defaults are settled
-  (D-63 to D-66). Ask the maintainer two things. Neither is decided, and
-  nothing is built for either:
-  - Whether `muga check` and `muga run` replace a character that steers a
-    terminal in what they print, as the report of `muga test` does. They
-    show a line of the source and a message of an `Error` as they are. It
-    has no question number yet. What was seen is under
-    [Seen In Step 7](#seen-in-step-7), at "Left as it is".
-  - Whether v1 needs `muga fmt` (D-62), with the size under
-    [Seen In Step 7](#seen-in-step-7) in view. `muga fmt` is not started,
-    and its rules are O-12.
-- [ ] **NEXT:** Step 8: the evaluation and the release. Two questions have
-  a deadline there, and both are the maintainer's (D-62):
-  - O-26, the rest of the evaluation protocol, before the first trial.
+- [ ] **NOW:** Prepare step 8, the evaluation. Step 7 is complete:
+  `muga test` is built (D-63 to D-66), and `muga fmt` comes after v1
+  (D-67). Two answers are asked of the maintainer:
+  - O-26, the rest of the evaluation protocol: the model, how three trials
+    count, held-out tasks, and a test for promise 2. DEFAULTS.md has a
+    proposal for each. This is the first thing of step 8, and no trial
+    runs before it.
+  - O-69, what `muga` prints of a character that steers a terminal. The
+    implementation follows the proposed default: `muga check` and
+    `muga run` replace such a character, as the report of `muga test`
+    does. It is not recorded as a decision until the maintainer accepts
+    it. It does not hold step 8 back. The full text is in DEFAULTS.md.
+- [ ] **NEXT:** Step 8: the evaluation and the release. The trials start
+  when O-26 is answered: three for each of the ten tasks (D-27). Two more
+  questions have a deadline there, and both are the maintainer's (D-62):
   - O-27, a capability in a record field, before the release. The programs
     of the evaluation show whether agents bundle capabilities.
+  - O-19, the version number, at the release.
 - Last updated: 2026-12-12.
+  - Step 7 is complete. The maintainer decided that `muga fmt` comes after
+    v1 (D-67): no task needs it, and the programs of the evaluation are
+    the material for its rules. The command says so, with status 2. O-12
+    waits with it.
+  - `muga check` and `muga run` no longer print a character that steers a
+    terminal as it is. One rule holds for the three commands, in one place
+    of `src/diagnostic.rs`, and what a program prints itself is passed on
+    byte for byte. It follows the proposed default of the new question
+    O-69. The release gate passes.
+  - Sixteen questions are open. Twelve wait for the time after v1, and
+    O-12 is one of them now. Three stay with the maintainer (O-19, O-26,
+    O-27). One is followed by the implementation and waits for the
+    maintainer's answer (O-69).
   - `muga test` is built, which is the first part of step 7. A file may
     hold `test` blocks, and a test checks code that does I/O with fakes
     from the module `fake`. Six reference solutions carry tests, 16 in
@@ -36,9 +51,6 @@ Update this section at the end of every working session.
     was proposed: the fakes and how they are spelled (D-63), what a `test`
     block is (D-64), what the assertions take (D-65), and the command
     (D-66). No settled decision had to change.
-  - Fifteen questions are open. Eleven wait for the time after v1, O-12
-    waits for `muga fmt`, and three stay with the maintainer (O-19, O-26,
-    O-27).
   - Step 6 is complete. The maintainer accepted the proposal for its last
     item as it was written, and it is recorded as D-62: what no task uses
     comes after v1, and what is implemented stays. Of the seventeen open
@@ -102,8 +114,7 @@ Update this section at the end of every working session.
     end-to-end tests in `tests/e2e/`. The release gate passes.
   - What the slice leaves out, and what it only does for now, is listed
     under [Step 4](#step-4-implement-the-slice-done).
-  - `muga test` and `muga fmt` still answer "not implemented yet" with
-    status 2.
+  - `muga fmt` answers that it comes after v1, with status 2 (D-67).
   - `Cargo.toml` sets `publish = false` until the first release of the
     redesign (RELEASING.md).
   - The redesign documents stay in `redesign/` for now. Where they live in
@@ -553,24 +564,27 @@ This is the state after tasks 03 and 10.
   them read JSON, and about 200 are diagnostics for the habits above. Task
   10 added four.
 
-## Step 7: `muga test` And `muga fmt`
+## Step 7: `muga test` And `muga fmt` (done)
 
 - [x] `muga test`, with the test fakes and their spelling (2026-12-12).
   The maintainer accepted the defaults of its five questions on the same
   day: O-20 and O-37 (D-63), O-66 (D-64), O-67 (D-65), and O-68 (D-66).
-- [ ] The maintainer decides whether v1 needs `muga fmt` (D-62). No task
-  needs it, and it is the first thing to cut if the size or the time
-  presses. The size after `muga test` is under
-  [Seen In Step 7](#seen-in-step-7).
-- [ ] `muga fmt` (O-12), if v1 needs it. It comes last because no task
-  needs it.
+- [x] The maintainer decides whether v1 needs `muga fmt` (D-62). Decided
+  on 2026-12-12: it does not, and `muga fmt` comes after v1 (D-67).
+- [x] `muga fmt` (O-12): cut from v1 (D-67), and nothing of it is built.
+  The command says that it comes after v1, and O-12 waits with it.
+- [x] `muga check` and `muga run` replace a character that steers a
+  terminal in what they print (2026-12-12). This item came out of the
+  review of `muga test`. It follows the proposed default of O-69, which
+  waits for the maintainer.
 
 Keep the size guardrail in VISION.md in view. When the implementation heads
 past about 20,000 lines, cut scope.
 
 ### Seen In Step 7
 
-This is the state after `muga test`.
+This is the state after `muga test`, and after the change to what
+`muga check` and `muga run` print.
 
 - **No settled decision had to change.** D-16 gives the frame: tests are
   built in, a `test` block is a top-level item, and a fake is made only
@@ -646,12 +660,50 @@ This is the state after `muga test`.
   stopped the run. With the wall of the evaluator taken away as well, a
   third test failed, and the program still read the fake and not the file
   on disk.
-- **Left as it is, and wider than `muga test`.** `muga check` and
-  `muga run` show a line of the source and a message of an `Error` as they
-  are, also with a character that steers a terminal. The report of
-  `muga test` replaces such a character, and the other two commands do
-  not yet. That is a change to what they print, and it is not part of
-  this step.
+- **The three commands print by one rule.** The review of `muga test`
+  left a point open: `muga check` and `muga run` showed a line of the
+  source and a message of an `Error` as they were, also with a character
+  that steers a terminal. They replace it now, by the proposed default of
+  O-69. What was done:
+  - `src/diagnostic.rs` holds the rule, in three functions that the three
+    commands share: one for everything that `muga` prints, one for text
+    that stands in one line, and one that moves a further line of a
+    message in.
+  - Everything that `muga` itself says goes out through one function of
+    `src/cli.rs`, and that function applies the rule. So a new report
+    cannot leave it out. What a program prints goes out through the host,
+    which is another way, and it keeps its bytes.
+  - A name of a file is made one line where the file is loaded. A word of
+    the command line is made one line where an error of the command line
+    is reported.
+  - `muga run` moves a further line of a message in by two spaces, as the
+    report of `muga test` does.
+  - `tests/e2e/terminal.rs` checks each point through the binary: a line
+    of the source, a `fix:` line, a message with an argument and with the
+    text of a file, a stop, the name of a file, a word of the command
+    line, and the output of a program, which is not changed. Run on the
+    sources from before the change, ten of its eleven tests fail. The one
+    that passes is the one about the output of a program.
+- **The report of `muga test` changed in one corner.** A further line of a
+  message that starts with a space is now moved in by two spaces, as
+  every further line is. Before, such a line stayed where it was. The
+  function that placed the lines of a failed test after the fact is gone:
+  no text of a program starts a line any more when the report is put
+  together.
+- **Left as it is.** Three things that the rule does not reach:
+  - What a program prints is not changed, so a program that holds
+    `Stdout` or `Stderr` still steers the terminal of the one who runs
+    it. The rule covers what is read before a run, and what `muga` says
+    about a run.
+  - A character that turns the direction of a line, such as U+202E, and a
+    character that does not show, such as U+200B, are printed as they
+    are. They are not control characters. A source file with one of them
+    misleads in an editor as well, so this is a question about the
+    language and not about printing. Nobody has asked it yet.
+  - When `muga` itself fails in a way that it has no report for, the
+    runtime of the implementation language writes the message, and the
+    rule is not applied to it. That is a defect of `muga`, with status
+    101.
 - **A fake and a run differ in three ways that the documents name.** A
   fake resolves `..` in a path as text, so `nosuch/../a.txt` is `a.txt`.
   A directory need not exist before a `write`. Where a run passes on the
@@ -673,7 +725,9 @@ This is the state after `muga test`.
   About 430 are the fakes, about 540 are in the checker, about 350 in the
   evaluator, about 210 in the command line, and about 170 in the parser.
   Most of what the checker and the parser got is diagnostics for the
-  habits above.
+  habits above. The change to what `muga check` and `muga run` print
+  added about 60 lines that are not tests. After it, `src/` has about
+  19,500 lines, and about 12,500 of them are not tests.
 
 ## Step 8: Evaluation And Release
 
