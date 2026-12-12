@@ -10,20 +10,24 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Prepare step 8, the evaluation. Step 7 is complete:
-  `muga test` is built (D-63 to D-66), `muga fmt` comes after v1 (D-67),
-  and the three commands print by one rule (D-68). One answer is asked of
-  the maintainer: O-26, the rest of the evaluation protocol. That is the
-  model, how three trials count, held-out tasks, and a test for promise 2.
-  DEFAULTS.md has a proposal for each. This is the first thing of step 8,
-  and no trial runs before it.
-- [ ] **NEXT:** Step 8: the evaluation and the release. The trials start
-  when O-26 is answered: three for each of the ten tasks (D-27). Two more
-  questions have a deadline there, and both are the maintainer's (D-62):
+- [ ] **NOW:** Run the evaluation of step 8: thirty trials, three for
+  each of the ten tasks, with Claude Sonnet 5.5 (D-27, D-69). The
+  maintainer settled the rest of the protocol before the first trial
+  (D-69): a trial passes by the checks of its task, a task is solved by
+  two of its three trials, and v1 passes with nine of ten tasks. Nothing
+  of the guide, the tasks, or the tool changes during the run. How a trial
+  runs and how it is graded is in
+  [evaluations/README.md](./evaluations/README.md).
+- [ ] **NEXT:** The record of the run goes to the maintainer with a
+  proposal, before anything is fixed. Two more questions have a deadline
+  in step 8, and both are the maintainer's (D-62):
   - O-27, a capability in a record field, before the release. The programs
     of the evaluation show whether agents bundle capabilities.
   - O-19, the version number, at the release.
 - Last updated: 2026-12-12.
+  - Step 8 has started. The maintainer accepted the default of O-26 as it
+    was proposed, and chose Claude Sonnet 5.5 as the model of the
+    evaluation (D-69). No trial ran before that.
   - Step 7 is complete. The maintainer decided that `muga fmt` comes after
     v1 (D-67): no task needs it, and the programs of the evaluation are
     the material for its rules. The command says so, with status 2. O-12
@@ -34,8 +38,8 @@ Update this section at the end of every working session.
     byte for byte. It followed the default of a new question, O-69, and
     the maintainer accepted that default as it was proposed (D-68). The
     release gate passes.
-  - Fifteen questions are open. Twelve wait for the time after v1, and
-    O-12 is one of them now. Three stay with the maintainer (O-19, O-26,
+  - Fourteen questions are open. Twelve wait for the time after v1, and
+    O-12 is one of them now. Two stay with the maintainer (O-19 and
     O-27). The implementation follows no default that is not settled.
   - `muga test` is built, which is the first part of step 7. A file may
     hold `test` blocks, and a test checks code that does I/O with fakes
@@ -729,9 +733,10 @@ This is the state after `muga test`, and after the change to what
 
 Follow D-27.
 
-- [ ] Before the first trial, the maintainer decides the rest of the
+- [x] Before the first trial, the maintainer decides the rest of the
   evaluation protocol (O-26): the model, how three trials count, held-out
-  tasks, and a test for promise 2. DEFAULTS.md has a proposal for each.
+  tasks, and a test for promise 2. Decided on 2026-12-12, as DEFAULTS.md
+  proposed, with Claude Sonnet 5.5 as the model (D-69).
 - [ ] Give the agent only GUIDE.md and run it on the task suite. Record the
   results in `redesign/evaluations/`.
 - [ ] Fix the guide, the diagnostics, or the language where the agent fails.

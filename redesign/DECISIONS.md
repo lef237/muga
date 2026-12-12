@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-68 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -50,6 +50,10 @@ D-68 records the default for the question that the review of `muga test`
 left: what `muga check` and `muga run` print of a character that steers a
 terminal (O-69). The implementation followed it, and the maintainer
 accepted it as it was proposed.
+
+D-69 opens step 8 of PLAN.md. It settles what D-27 left of the evaluation
+protocol (O-26), before the first trial. The maintainer accepted the
+default as it was proposed, and chose the model.
 
 ## D-01: Safety Is The Top Priority
 
@@ -2065,3 +2069,58 @@ report of `muga test`. D-65 and D-66 are unchanged.
     was never part of the line that a diagnostic shows. A message of an
     `Error` that holds such line ends shows a mark at the end of each
     line.
+
+## D-69: A Task Is Solved By Two Of Three Trials, And Claude Sonnet 5.5 Runs The Evaluation
+
+Settles O-26, which is what D-27 left of the evaluation protocol. D-27 is
+unchanged. The maintainer decided it before the first trial of step 8 of
+PLAN.md, so that no result was seen first.
+
+- **Decision:**
+  - A trial passes when the final program meets the task's check under
+    the task's grants. The check and the grants are those of the task
+    file, as `tests/e2e/tasks.rs` runs them. Task 08 has its run with
+    wider grants among them (D-49).
+  - A task is solved when at least two of its three trials pass.
+  - The model is chosen at evaluation time and recorded with the results.
+  - The model of this evaluation is Claude Sonnet 5.5
+    (`claude-sonnet-5-5`).
+  - No tasks are held out.
+  - Promise 2 has no separate test.
+- **Alternatives:**
+  - For the model, the strongest model that is to be had. A pass would
+    say less about the guide: a stronger model fills more gaps by itself.
+    Each run would cost more.
+  - For the model, a second model next to the first. D-27 says that one
+    model runs the suite.
+  - For three trials, all three must pass. One trial that goes wrong by
+    chance would fail a task, and D-27 already allows only one task of
+    ten to fail.
+  - For three trials, one pass is enough. A task that fails two times of
+    three is not one that the guide teaches.
+  - Tasks that are held out from tuning. D-27 names it and sets it aside:
+    a suite of ten tasks is too small to split.
+  - A test of its own for promise 2. No program can check whether a
+    person sees what a function may do. The signatures of the programs of
+    the evaluation are there to be read.
+- **Why:**
+  - Claude Sonnet 5.5 is the model of the slice
+    ([evaluations/2026-12-12-slice.md](./evaluations/2026-12-12-slice.md)),
+    so the two runs can be compared.
+  - A pass of a middle model says more about the guide than a pass of the
+    strongest one.
+  - The run stays cheap enough to repeat after a fix, which is what D-27
+    asks of the protocol. A trial of the slice took about 56,000 tokens.
+  - Two of three is the smallest count that one trial cannot decide alone,
+    in either direction.
+  - What "solved" means is fixed before any result is seen.
+- **Consequence:**
+  - The evaluation gives no evidence from a stronger model, and none from
+    a second one. A pass says that the guide is enough for this model.
+  - A task counts as solved when one of its three trials fails. The record
+    of an evaluation names every trial that failed, also of a solved task.
+  - A later evaluation may run with another model. Its record names the
+    model, and its numbers are not compared with these as if nothing else
+    had changed.
+  - The language, the guide, and the diagnostics are tuned on the same ten
+    tasks that they are measured with.

@@ -1,8 +1,20 @@
 # Evaluations
 
 This directory records what happened when an agent wrote Muga programs from
-the guide alone. The protocol is D-27. PLAN.md says when an evaluation runs
-(steps 5 and 8).
+the guide alone. PLAN.md says when an evaluation runs (steps 5 and 8).
+
+The protocol is D-27, with the rest of it in D-69:
+
+- One model runs the task suite. The model is chosen at evaluation time
+  and recorded with the results. The evaluation of step 8 runs with Claude
+  Sonnet 5.5 (`claude-sonnet-5-5`), the model of the slice.
+- Each task gets three trials. In a trial the agent has the guide and the
+  task statement, and it may fix its program up to three times.
+- A trial passes when its last program meets the checks of the task under
+  the grants of the task ([Grading](#grading)).
+- A task is solved when at least two of its three trials pass. v1 passes
+  when at least nine of the ten tasks are solved.
+- No task is held out, and promise 2 has no test of its own.
 
 | Run | Tasks | Trials | Result |
 |---|---|---|---|

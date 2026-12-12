@@ -13,8 +13,10 @@ when each question that is left is answered, and what comes after v1
 accepted the five defaults that it follows (D-63 to D-66), and decided that
 `muga fmt` comes after v1 (D-67). On the same day the maintainer accepted
 the default for what `muga` prints of a character that steers a terminal
-(D-68), which `muga check` and `muga run` follow. The rows under
-[Still Proposed](#still-proposed) are not settled.
+(D-68), which `muga check` and `muga run` follow. On the same day, before
+the first trial of the evaluation, the maintainer accepted the default for
+the rest of the evaluation protocol and chose the model (D-69). The rows
+under [Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -179,10 +181,20 @@ decision.
 |---|---|
 | O-69: a character that steers a terminal, in what `muga` prints | D-68 |
 
+Step 8 of PLAN.md starts with one question: what D-27 left of the
+evaluation protocol, O-26. The maintainer accepted its default as it was
+proposed on 2026-12-12, before the first trial, and chose the model that
+the default leaves to that time: Claude Sonnet 5.5, the model of the
+slice. The options that were considered are recorded with the decision.
+
+| Question | Decision |
+|---|---|
+| O-26: how a trial and three trials count, the model, held-out tasks, and a test for promise 2 | D-69 |
+
 ## Still Proposed
 
 No task needs these questions: the ten tasks are written. O-20 and O-37
-are no longer in this table: they are settled (D-63).
+are no longer in this table: they are settled (D-63). So is O-26 (D-69).
 
 The **When** column says when each is decided. The maintainer accepted it
 on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
@@ -208,7 +220,6 @@ still proposals: each is reviewed when its time comes.
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
 | O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
-| O-26 | What D-27 left: a trial passes when the final program meets the task's check under the task's grants. A task is solved when at least two of its three trials pass. The model is chosen at evaluation time and recorded with the results. No tasks are held out, and promise 2 has no separate test. | the maintainer, before the first trial of step 8 |
 | O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. | the maintainer, before the release |
 | O-36 | Absent from v1. | after v1 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
