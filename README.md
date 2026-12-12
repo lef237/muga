@@ -15,7 +15,8 @@ renaming files, searching files and standard input, collecting `TODO`
 comments, reading settings from the environment, and fetching JSON with
 `curl`. What no task uses comes after the first release of the new design.
 `muga test` runs the `test` blocks of a file, with fakes in place of files,
-commands, and the environment. `muga fmt` is not built.
+commands, and the environment. `muga fmt` comes after the first release of
+the new design.
 
 - The design lives in [redesign/](./redesign/README.md). Start there.
 - [redesign/PLAN.md](./redesign/PLAN.md) names the current step.

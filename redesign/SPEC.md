@@ -9,7 +9,9 @@ same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
 program of one file. Updated on the same day with D-62: what no task uses
 comes after v1. Updated on the same day with `muga test`, which is built,
 and with D-63 to D-66, which settle its fakes, its `test` blocks, its
-assertions, and the command.
+assertions, and the command. Updated on the same day with D-67: `muga fmt`
+comes after v1. Section 12 also says what `muga` prints of a character
+that steers a terminal, which follows the proposed default of O-69.
 
 How to read this draft:
 
@@ -492,6 +494,9 @@ call stack:
   main at tool.muga:7:18
 ```
 
+A character that steers a terminal is shown as a mark in this report
+(section 12).
+
 ## 10. Capabilities
 
 ### 10.1 Capability Values
@@ -548,6 +553,10 @@ error: cannot load the settings
   caused by: cannot read `settings.json`: it does not exist
   kind: NotFound
 ```
+
+A message can have several lines. Each further line is moved in by two
+spaces, and a character that steers a terminal is shown as a mark
+(section 12).
 
 ### 10.3 Granting
 
@@ -794,10 +803,11 @@ Promise 3 holds for a test in two ways, and each is checked by
 | `muga run <file> [grants] [-- args]` | Check and run a program (D-04, D-15). |
 | `muga check <file or dir>` | Report diagnostics without running. |
 | `muga test [file or dir]` | Run `test` blocks (section 11; D-16, D-66). |
-| `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
+| `muga fmt [file or dir]` | Format source files. It comes after v1 (D-67). |
 
-`muga fmt` is not built. Whether v1 needs it is the maintainer's call, now
-that `muga test` is built (D-62).
+`muga fmt` comes after v1 (D-67). In v1 the command formats nothing: it
+says that it comes after v1, and it exits with status 2. The formatting
+rules wait with it (O-12).
 
 Exit statuses of `muga run` (D-37, D-42). A program cannot choose its
 status.
@@ -892,6 +902,27 @@ error[E012]: `total` is reassigned, but it was declared with `let`
    |   ^^^^^
   fix: declare it as `let mut total = 0` on line 3
 ```
+
+What `muga` itself prints holds no character that steers a terminal. This
+follows the proposed default of O-69, which is not settled.
+
+- It covers everything that `muga check`, `muga run`, and `muga test` say
+  themselves: a diagnostic, the report of an `Err` from `main` (section
+  10.2), the report of a stop (section 9.2), the report of a missing grant,
+  the report of `muga test`, and an error of the command line.
+- A control character in it, such as the escape character, a carriage
+  return, or a backspace, is shown as the mark `�`. One mark stands for one
+  character.
+- The name of a file, a word of the command line, and the message and the
+  `fix:` line of a diagnostic are one line each: a line break in one of
+  them is shown as the mark. A tab in a line of the source is shown as a
+  space.
+- A message of an `Error` and the message of a stop keep their line
+  breaks and their tabs. Each further line of one is moved in by two
+  spaces, so that only the lines of `muga` start at the left edge.
+- What a program prints through `Stdout` and `Stderr` is not changed.
+  `muga run` passes it on byte for byte. So a program that holds one of
+  the two writes to the terminal of the one who runs it.
 
 The compiler recognizes habits from other languages and suggests the Muga
 form (D-08, D-17). The cases include:
@@ -1091,16 +1122,20 @@ The questions below are still open.
   task raised is settled.
 - `muga test` needs none of them. Its five questions are settled (D-63 to
   D-66).
+- The implementation follows the proposed default of one of them, O-69,
+  and section 12 cites it. It is not settled until the maintainer accepts
+  it.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
   [tasks/after-v1.md](./tasks/after-v1.md).
   - **after v1**: the question waits with the part that it is about. No
-    reference solution uses that part, and neither `muga test`, `muga fmt`,
-    nor the evaluation needs it.
-  - **step 7**: decided when `muga fmt` is built.
+    reference solution uses that part, and neither `muga test` nor the
+    evaluation needs it.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
+  - **followed by default**: the implementation follows the proposed
+    default, which waits for the maintainer's answer.
 
 | ID | Question | When |
 |---|---|---|
@@ -1108,7 +1143,7 @@ The questions below are still open.
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. | after v1 |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. | after v1 |
 | O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). | after v1 |
-| O-12 | Formatter rules (indentation, line width, trailing commas). | step 7 |
+| O-12 | Formatter rules (indentation, line width, trailing commas). They wait for `muga fmt` (D-67). | after v1 |
 | O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
 | O-18 | Which expressions top-level constants may use. | after v1 |
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
@@ -1119,13 +1154,15 @@ The questions below are still open.
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
+| O-69 | What `muga check` and `muga run` do with a character that steers a terminal in what they print: a line of the source, a message of an `Error`, the name of a file. The report of `muga test` replaces such a character (D-66). | followed by default |
 
 ### After v1
 
 These parts are not in v1, because no task of the suite uses them (D-24).
-Each is a compile error in v1. The decision in the last column stays the
-design for the time when the part comes, and the section that is named
-keeps that design in a short note.
+Each part of the language is a compile error in v1, and the command
+`muga fmt` says that it comes after v1. The decision in the last column
+stays the design for the time when the part comes, and the section that is
+named keeps that design in a short note.
 
 | Part | Section | After v1 by | The design stays in |
 |---|---|---|---|
@@ -1143,12 +1180,12 @@ keeps that design in a short note.
 | `commands.only("git")` | 10.1 | D-62 | D-47 |
 | `map`, `filter`, `join`, `to_float`, `json.decode`, and every other operation that is not in section 14 | 14 | D-62 | none: O-1 |
 | Time and randomness | none | D-62 | none: O-36 |
+| `muga fmt`, and the rules of the formatter | 12 | D-67 | none: O-12 |
 
 Three notes:
 
 - `test` blocks, `assert`, `assert_eq`, and `muga test` are part of v1
-  (section 11). `muga fmt` is not built: whether v1 has it is the
-  maintainer's call, now that `muga test` is built (D-62).
+  (section 11). `muga fmt` is not: it comes after v1 (D-67).
 - An anonymous function as an argument of `sort_by` is part of v1.
 - What is implemented stays, also where no reference solution uses it
   (D-62). Examples are `*`, `/`, `%`, a map literal with entries, and

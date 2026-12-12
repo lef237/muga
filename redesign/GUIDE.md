@@ -67,6 +67,10 @@ muga test tool.muga
 error shows the line, and most have a `fix:` line that shows the Muga form.
 When it finds no error, it prints nothing.
 
+In what `muga` itself reports, a control character is shown as `�`: an
+escape character in a line of the source, or in the message of an `Err`.
+What a program prints with `out.println` is not changed.
+
 `muga test` runs the `test` blocks of the file. See [Tests](#tests).
 
 | Parameter type of `main` | Grant flag | Operations |

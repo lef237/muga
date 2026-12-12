@@ -10,8 +10,10 @@ follow. On the same day the maintainer chose the type of a JSON value
 a program of v1 is one file (D-61). On the same day the maintainer decided
 when each question that is left is answered, and what comes after v1
 (D-62). `muga test` was built after that. On the same day the maintainer
-accepted the five defaults that it follows (D-63 to D-66). The rows under
-[Still Proposed](#still-proposed) are not settled.
+accepted the five defaults that it follows (D-63 to D-66), and decided that
+`muga fmt` comes after v1 (D-67). The rows under
+[Still Proposed](#still-proposed) are not settled. One of them, O-69, is
+followed by the implementation already.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -156,8 +158,12 @@ The options that were considered are recorded with the decisions.
 The layout of the report of `muga test` is in no decision. It stays
 Provisional in SPEC.md.
 
-`muga fmt` is not started, and O-12 stays under
-[Still Proposed](#still-proposed).
+The maintainer decided on the same day that `muga fmt` comes after v1.
+Its rules, O-12, wait with it under [Still Proposed](#still-proposed).
+
+| What was decided | Decision |
+|---|---|
+| `muga fmt` comes after v1, and the rules of the formatter (O-12) wait with it | D-67 |
 
 ## Still Proposed
 
@@ -165,16 +171,19 @@ No task needs these questions: the ten tasks are written. O-20 and O-37
 are no longer in this table: they are settled (D-63).
 
 The **When** column says when each is decided. The maintainer accepted it
-on 2026-12-12 (D-62). The reasons are in
+on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
+the same day (D-67). The reasons are in
 [tasks/after-v1.md](./tasks/after-v1.md). The defaults themselves are
 still proposals: each is reviewed when its time comes.
 
 - **after v1**: the question waits with the part that it is about, which
   is not part of v1. No reference solution uses that part, and neither
   step 7 nor step 8 needs it.
-- **step 7**: decided when `muga fmt` is built.
 - **the maintainer**: no program answers it. The row names the latest time
   for the decision.
+- **followed by default**: the implementation follows the default, and it
+  waits for the maintainer's answer. It is not settled, and it is not
+  recorded in DECISIONS.md. The full text is under the table.
 
 | ID | Proposed default | When |
 |---|---|---|
@@ -182,7 +191,7 @@ still proposals: each is reviewed when its time comes.
 | O-5 | `fn(Int): Bool`. | after v1 |
 | O-7 | `let _ = expr`. | after v1 |
 | O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. The part about calls across modules waits for modules, after v1 (D-61). The first part waits for `self` functions that a program declares. | after v1 |
-| O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. | step 7 |
+| O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. It waits for `muga fmt` (D-67). | after v1 |
 | O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. No task does. | after v1 |
 | O-18 | Literals only. It waits for top-level constants. | after v1 |
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |
@@ -193,3 +202,124 @@ still proposals: each is reviewed when its time comes.
 | O-36 | Absent from v1. | after v1 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |
+| O-69 | In everything that `muga` itself prints, a control character is replaced by the mark `�`. What a program prints through `Stdout` and `Stderr` is passed on as it is. The details are under [O-69](#o-69-a-character-that-steers-a-terminal-in-what-muga-prints). | followed by default |
+
+### O-69: A Character That Steers A Terminal, In What `muga` Prints
+
+A person reviews what an agent wrote by reading what `muga check` prints.
+An escape character, a carriage return, or a backspace in that text can
+hide a line of it, or draw another line over it. The report of `muga test`
+replaces such a character already (D-66). `muga check` and `muga run`
+printed a line of the source and a message of an `Error` as they were.
+
+**Proposed:** one rule for everything that `muga` itself prints, under
+`muga check`, `muga run`, and `muga test`.
+
+- **Which characters.** The control characters of Unicode: U+0000 to
+  U+001F, and U+007F to U+009F. Among them are the escape character, the
+  carriage return, the backspace, and the bell.
+- **What stands in their place.** The mark `�` (U+FFFD), one mark for each
+  character. So the marker under a line of the source still stands under
+  the right column.
+- **Where.** In everything that `muga` itself writes, to standard output
+  and to standard error:
+  - a diagnostic: its message, its line of the source, and its `fix:` line
+  - the report of an `Err` from `main`: the message and each context
+  - the report of a stop on a bug: the message, the line of the source,
+    and the call stack
+  - the report of a missing grant, and of a file without `main`
+  - the report of `muga test`
+  - the name of a file, wherever one of these shows it
+  - an error of the command line, with the words of the command line that
+    it repeats: an unknown command, an unknown option, an argument, and a
+    path that cannot be read
+- **What is not replaced.** What the program writes through `Stdout` and
+  `Stderr`. That is the output of the program, and `muga run` passes it on
+  byte for byte. The same holds for what a program writes to a file and
+  what it gives to a command.
+- **A line break.** `muga` writes the line breaks of a report itself, and
+  text of the program does not start a line of the report.
+  - A message of an `Error`, a context, and the message of a stop may have
+    several lines. The line break stays, and each further line is moved in
+    by two spaces. That is what the report of `muga test` does (D-66), and
+    `muga run` now does the same.
+  - Everything else is one line: the name of a file, a word of the command
+    line, and the message and the `fix:` line of a diagnostic. A line
+    break there is replaced by the mark, as the other control characters
+    are.
+- **A tab.** It stays in a message of an `Error`, in a context, and in the
+  message of a stop. In a line of the source it is shown as one space, as
+  before. Anywhere else it is replaced by the mark.
+- The two values of a failed `assert_eq` stay as D-65 says: a control
+  character is shown by its number, as in `\u{1b}`.
+- The rule does not ask where the output goes. A report that is written
+  to a file or a pipe holds the same marks.
+- No exit status changes, and no layout of a report changes.
+
+Four parts have a trade-off.
+
+**What stands for the character.**
+
+| Option | `ESC [ 2 K` in a line of the source | Cost |
+|---|---|---|
+| A. A mark | `�[2K` | The reader does not see which character it was. |
+| B. Its number | `\u{1b}[2K` | The line gets longer, so the marker of a diagnostic no longer stands under what it marks. It reads like an escape of Muga, which has none. |
+| C. Nothing | `[2K` | Nothing shows that a character was there. |
+
+**Proposed: A.** It is what the report of `muga test` does, and one
+character for one character keeps the columns. The values of an
+`assert_eq` keep the number, because there the report shows a value as a
+program writes it.
+
+**A line break in a message of an `Error`, under `muga run`.**
+
+| Option | `Err(error("first\nsecond"))` from `main` | Cost |
+|---|---|---|
+| A. It stays, and the next line is moved in by two spaces | `error: first`, then `  second` | A second line that starts with `kind:` stands where the kind of an `Error` stands. |
+| B. It stays as it is, as before | `error: first`, then `second` | A message writes a line at the left edge, where the lines of `muga` start: a second `error:` line, or a line of another diagnostic. |
+| C. The mark | `error: first�second` | A message that passes on what a command printed becomes one long line. |
+
+**Proposed: A.** A message with several lines is common: when a command
+fails, its message holds what the command wrote to standard error. With A
+`muga run` and `muga test` have one rule. A program adds a `caused by:`
+line of its own with `context`, so the only line that A lets it imitate is
+`kind:`.
+
+**The words of the command line.**
+
+| Option | A path with an escape character that names no file | Cost |
+|---|---|---|
+| A. The same rule | ``muga: cannot read `a�[2K.muga`: ...`` | The one who typed the path sees a mark where their own character was. |
+| B. As they are | The terminal acts on the character. | A path is not always typed by the one who reads the answer: `muga check dir` finds the names itself, and an agent writes command lines. |
+
+**Proposed: A.** One rule without an exception. The person who runs `muga`
+is trusted (D-26), and the names under a directory are not theirs.
+
+**Which characters.**
+
+| Option | Replaced | Cost |
+|---|---|---|
+| A. The control characters | U+0000 to U+001F, and U+007F to U+009F | A character that turns the direction of a line, such as U+202E, is printed as it is. So is one that does not show, such as U+200B. |
+| B. Those, and the characters that turn the direction of a line or do not show | Also U+202A to U+202E, U+2066 to U+2069, U+200B to U+200F, and more | A list that someone keeps up to date. A line of the source with such a character misleads in an editor as well, and no rule about printing reaches that. |
+
+**Proposed: A.** It is the set that the report of `muga test` and the
+values of `assert_eq` have. A character of B changes how its own line
+reads, and it reaches no other line. Whether a source file may hold one at
+all is a question about the language, and this question does not ask it.
+
+Misreading: someone who expects `muga run` to clean what a program prints
+finds that it does not. That is quiet, and SPEC.md states it: a program
+that holds `Stdout` or `Stderr` writes to the terminal of the one who runs
+it. Someone who puts colours into a message of an `Error` sees a mark at
+each one. That is visible at once.
+
+What follows from it:
+
+- What a person reads before a run cannot be redrawn by the program: the
+  diagnostics, and the report of a missing grant.
+- When a command fails, the colours of what it wrote to standard error
+  show as marks in the message.
+- A file with line ends of two characters, a carriage return and a line
+  break, shows nothing new: the carriage return at the end of a line was
+  never part of the line that a diagnostic shows. A message of an `Error`
+  that holds such line ends shows a mark at the end of each line.

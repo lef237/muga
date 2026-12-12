@@ -34,12 +34,21 @@ fn help_lists_the_four_commands() {
     }
 }
 
+/// The formatter comes after v1 (D-67).
 #[test]
-fn a_command_that_is_not_implemented_exits_with_status_2() {
+fn the_command_that_comes_after_v1_exits_with_status_2() {
     let output = muga(&["fmt", "tool.muga"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
-    assert_eq!(text(&output.stderr), "muga: `fmt` is not implemented yet\n");
+    assert_eq!(
+        text(&output.stderr),
+        "muga: `fmt` comes after v1: this version of muga does not format source files\n"
+    );
+    let usage = text(&muga(&["--help"]).stdout);
+    assert!(
+        usage.contains("format source files (comes after v1)\n"),
+        "{usage}"
+    );
 }
 
 #[test]

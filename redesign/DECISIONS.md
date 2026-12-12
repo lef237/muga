@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-66 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-67 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -42,6 +42,9 @@ which is the first part of step 7 of PLAN.md: O-20 and O-37, which waited
 for it (D-62), and O-66 to O-68, which came up while it was built. The
 implementation followed them, and the maintainer accepted them as a sixth
 batch, each as it was proposed.
+
+D-67 closes step 7 of PLAN.md. It answers the question that D-62 left for
+that step: whether v1 needs `muga fmt`.
 
 ## D-01: Safety Is The Top Priority
 
@@ -1904,3 +1907,41 @@ Settles O-68.
   - A script that expects tests does not notice that a path has none.
   - A compile error is status 1 under `muga test` and status 2 under
     `muga run`.
+
+## D-67: `muga fmt` Comes After v1
+
+Follows from D-24 and D-27. Answers the question that D-62 left for step 7:
+whether v1 needs `muga fmt`. Changes one line of D-62: the rules of the
+formatter (O-12) are decided after v1, and not in step 7.
+
+- **Decision:**
+  - `muga fmt` is not part of v1. It is built after v1.
+  - The rules of the formatter (O-12) wait with it. The default that
+    DEFAULTS.md proposes for them stays a proposal.
+  - In v1 the command `muga fmt` formats nothing. It says that it comes
+    after v1, and it exits with status 2, as a command that did not start
+    does. The usage text says the same.
+  - Step 7 of PLAN.md is complete with `muga test`.
+- **Alternatives:**
+  - `muga fmt` in v1, as step 7 planned. No task asks for it, and its
+    rules would be written before any agent has laid out a Muga program of
+    its own.
+  - No command `muga fmt` in v1 at all. Then `muga fmt` is an unknown
+    command, and someone who looks for a formatter does not learn that one
+    is planned.
+- **Why:**
+  - No task needs it (D-24). In a trial of the evaluation the agent checks
+    and runs its program, and it has `muga check` and `muga run` for that
+    (D-27). So `muga fmt` changes no result of the evaluation.
+  - The evaluation writes thirty programs: three trials for each of the
+    ten tasks. They show how agents lay out Muga code, and that is the
+    material for the rules of O-12.
+  - Formatting does not change what a program means. So adding `muga fmt`
+    later breaks no program.
+- **Misreading:** Someone who runs `muga fmt` gets one line that says it
+  comes after v1, and status 2. That is loud.
+- **Consequence:**
+  - v1 has no mechanical way to make the layout of programs uniform. Two
+    agents lay out one program in two ways, and a reviewer reads both.
+  - A program that is written before `muga fmt` exists is laid out by
+    hand, and the first run of the formatter may change many of its lines.
