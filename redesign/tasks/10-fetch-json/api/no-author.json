@@ -1,0 +1,7 @@
+{
+  "issues": [
+    {"number": 1, "title": "First", "state": "open", "author": {"login": "ann"}, "labels": []},
+    {"number": 2, "title": "Second", "state": "closed", "author": {"login": "bo"}, "labels": ["bug"]},
+    {"number": 3, "title": "Third", "state": "open", "author": null, "labels": []}
+  ]
+}

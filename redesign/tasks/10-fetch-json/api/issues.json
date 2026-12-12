@@ -1,0 +1,40 @@
+{
+  "repository": "muga/demo",
+  "total_count": 4,
+  "issues": [
+    {
+      "id": 9001,
+      "number": 12,
+      "title": "Crash on empty input",
+      "state": "open",
+      "author": {"login": "ann", "id": 7},
+      "labels": ["bug", "cli"],
+      "milestone": null,
+      "comments": 3
+    },
+    {
+      "number": 15,
+      "title": "Add a quiet flag",
+      "state": "closed",
+      "author": {"login": "bo"},
+      "labels": [],
+      "score": 0.5
+    },
+    {
+      "labels": ["docs"],
+      "author": {"id": 8, "login": "ann"},
+      "state": "open",
+      "title": "Explain \"grants\" in the café example",
+      "number": 21,
+      "closed_at": null
+    },
+    {
+      "number": 30,
+      "title": "Keep order: a, b [c]",
+      "state": "open",
+      "author": {"login": "c-3po"},
+      "labels": ["good first issue", "help wanted", "bug"],
+      "reactions": {"+1": 2, "total": 2.0e0}
+    }
+  ]
+}
