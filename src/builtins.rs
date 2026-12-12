@@ -13,7 +13,7 @@ pub const FUNCTIONS: [&str; 3] = ["error", "assert", "assert_eq"];
 
 /// Types that the specification names and this version does not implement
 /// yet.
-pub const TYPES_NOT_SUPPORTED_YET: [&str; 4] = ["Float", "Env", "Stdin", "Stderr"];
+pub const TYPES_NOT_SUPPORTED_YET: [&str; 1] = ["Float"];
 
 pub struct MethodSig {
     pub method: Method,
@@ -21,10 +21,10 @@ pub struct MethodSig {
     pub ret: Type,
 }
 
-const METHOD_NAMES: [&str; 25] = [
+const METHOD_NAMES: [&str; 26] = [
     "list", "println", "read", "walk", "size", "write", "rename", "only", "run", "lines", "words",
     "chars", "split", "trim", "contains", "replace", "to_int", "len", "get", "push", "sort_by",
-    "set", "or", "or_err", "context",
+    "set", "or", "or_err", "context", "message",
 ];
 
 /// The method `name` of a value of type `recv`.
@@ -42,6 +42,19 @@ pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
         (Type::Cap(Cap::Stdout), "println") => {
             sig(Method::StdoutPrintln, vec![Type::String], Type::Unit)
         }
+        (Type::Cap(Cap::Stderr), "println") => {
+            sig(Method::StderrPrintln, vec![Type::String], Type::Unit)
+        }
+        (Type::Cap(Cap::Stdin), "read") => {
+            sig(Method::StdinRead, vec![], Type::result(Type::String))
+        }
+        // A variable that is not set is `None`, and a variable that the run
+        // does not grant is a failure (D-50).
+        (Type::Cap(Cap::Env), "get") => sig(
+            Method::EnvGet,
+            vec![Type::String],
+            Type::result(Type::option(Type::String)),
+        ),
         (Type::Cap(Cap::ReadFiles), "read") => sig(
             Method::FilesRead,
             vec![Type::String],
@@ -129,6 +142,7 @@ pub fn method(recv: &Type, name: &str) -> Option<MethodSig> {
         (Type::Result(_), "context") => {
             sig(Method::ResultContext, vec![Type::String], recv.clone())
         }
+        (Type::Error, "message") => sig(Method::ErrorMessage, vec![], Type::String),
         _ => None,
     }
 }
@@ -165,7 +179,8 @@ pub fn similar_method(recv: &Type, name: &str) -> Option<&'static str> {
         "includes" | "has" | "include" => "contains",
         "replace_all" | "gsub" => "replace",
         "parse_int" | "to_i" | "to_integer" | "parse" => "to_int",
-        "at" | "nth" => "get",
+        "at" | "nth" | "var" | "getenv" | "get_env" | "get_var" | "lookup" | "fetch" => "get",
+        "msg" | "to_string" | "to_text" | "text" | "description" | "what" => "message",
         "read_file" | "read_to_string" | "read_text" | "read_all" | "open" => "read",
         "list" | "list_dir" | "read_dir" | "ls" | "glob" | "files" => "walk",
         "write_file" | "write_text" | "write_all" | "save" => "write",
@@ -199,6 +214,20 @@ pub fn habit_fix(recv_type: &Type, name: &str, recv: Option<&str>) -> Option<Str
             "use `for item in {}` and build the result in a `let mut` variable",
             recv.unwrap_or("list")
         )),
+        (Type::Cap(Cap::Stdin), "read_line" | "lines" | "read_lines" | "next" | "next_line") => {
+            Some(format!(
+                "read all of standard input with `{}.read()?`, and take its lines with `.lines()`",
+                recv.unwrap_or("input")
+            ))
+        }
+        (Type::Cap(Cap::Env), "get_or" | "get_or_default" | "or" | "unwrap_or") => Some(format!(
+            "write `{}.get(name)?.or(default)`",
+            recv.unwrap_or("env")
+        )),
+        (Type::Error, "kind" | "code" | "is") => Some(
+            "an `Error` gives only its message, with `.message()`; a function whose caller must tell failures apart returns an enum of its own"
+                .to_string(),
+        ),
         _ => None,
     }
 }
@@ -212,9 +241,13 @@ mod tests {
         let receivers = [
             Type::Cap(Cap::Args),
             Type::Cap(Cap::Stdout),
+            Type::Cap(Cap::Stderr),
+            Type::Cap(Cap::Stdin),
             Type::Cap(Cap::ReadFiles),
             Type::Cap(Cap::WriteFiles),
             Type::Cap(Cap::Command),
+            Type::Cap(Cap::Env),
+            Type::Error,
             Type::String,
             Type::list(Type::Int),
             Type::map(Type::String, Type::Int),
@@ -264,8 +297,27 @@ mod tests {
             let narrowed = method(&Type::Cap(cap), "only").expect("a file capability narrows");
             assert_eq!(narrowed.ret, Type::Cap(cap));
         }
-        for cap in [Cap::Args, Cap::Stdout, Cap::Command] {
+        for cap in [
+            Cap::Args,
+            Cap::Stdout,
+            Cap::Stderr,
+            Cap::Stdin,
+            Cap::Command,
+            Cap::Env,
+        ] {
             assert!(method(&Type::Cap(cap), "only").is_none());
+        }
+        // No operation gives a capability of another type: a value of a
+        // capability type comes from `main` or from `only`.
+        for cap in Cap::ALL {
+            let recv = Type::Cap(cap);
+            for name in methods_of(&recv) {
+                let gives = method(&recv, name).map(|signature| signature.ret);
+                assert!(
+                    !matches!(&gives, Some(Type::Cap(other)) if *other != cap),
+                    "{name}"
+                );
+            }
         }
     }
 }

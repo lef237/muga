@@ -154,6 +154,32 @@ pub enum ExprKind {
     /// Goes on with the next round of the innermost loop.
     Continue,
     Lambda(Rc<Lambda>),
+    /// A variant of an enum that the program declares, by its position in
+    /// the declaration.
+    Variant(usize),
+    /// The arms are tried in order, and the type checker has made sure that
+    /// one of them fits.
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<Arm>,
+    },
+}
+
+pub struct Arm {
+    pub pattern: Pattern,
+    pub body: Block,
+}
+
+/// What an arm of a `match` fits. A slot takes the value that the variant
+/// holds, when the arm names it.
+pub enum Pattern {
+    Any,
+    Some(Option<usize>),
+    None,
+    Ok(Option<usize>),
+    Err(Option<usize>),
+    /// A variant of an enum that the program declares, by its position.
+    Variant(usize),
 }
 
 pub enum Part {
@@ -167,6 +193,9 @@ pub enum Part {
 pub enum Method {
     ArgsList,
     StdoutPrintln,
+    StderrPrintln,
+    StdinRead,
+    EnvGet,
     FilesRead,
     FilesWalk,
     FilesSize,
@@ -194,4 +223,5 @@ pub enum Method {
     OptionOr,
     OptionOrErr,
     ResultContext,
+    ErrorMessage,
 }

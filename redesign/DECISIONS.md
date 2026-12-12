@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-50 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-55 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -19,6 +19,11 @@ of PLAN.md step 6 needed: O-1 in part, O-9, and O-54 to O-57. The
 implementation of tasks 04, 06, and 08 followed them, and the maintainer
 accepted them as a third batch, each as it was proposed. D-50 changes one
 line of D-38.
+
+D-51 to D-55 record the defaults for the six questions that the second
+batch of PLAN.md step 6 needed: O-1 in part, O-24, O-39 in part, and O-58 to
+O-60. The implementation of tasks 07 and 09 followed them, and the
+maintainer accepted them as a fourth batch, each as it was proposed.
 
 ## D-01: Safety Is The Top Priority
 
@@ -1139,3 +1144,200 @@ number.
 - **Consequence:**
   - The price is a `?` at each call, as in `env.get("PORT")?.or("8080")`.
   - The implementation comes with task 09 (PLAN.md step 6).
+
+## D-51: Four More Operations, And The Details Of Three Capabilities
+
+Settles O-1 for tasks 07 and 09. Follows from D-24 and D-39. Adds to D-38,
+D-42, and D-50, which are unchanged.
+
+- **Decision:**
+  - The standard library gets the four operations of the table below. The
+    reference solution of a task uses each one (D-39).
+  - **Standard input is read whole**, as a file is (D-39). It is read once,
+    and every call of `input.read()` gives the same text. Input that is not
+    valid UTF-8 is an `Err` of kind `InvalidData`.
+  - **Standard error keeps the order of the program.** A line on `Stderr`
+    is written at once, and what the program printed to `Stdout` before it
+    is written out first. A closed pipe ends the program quietly, and
+    another write failure ends it with status 1, as D-42 says for standard
+    output.
+  - **`env.get` in detail.** Its type is that of D-50.
+    - A grant names one variable by its exact name. `--env APP` does not
+      cover `APP_MODE`.
+    - A variable that was not granted is not looked up. So the `Err` does
+      not tell whether the variable is set.
+    - `--env NAME=value` is refused on the command line. A grant never sets
+      a variable.
+    - A variable that is set to the empty text gives `Some("")`.
+    - A value that is not valid UTF-8 is an `Err` of kind `InvalidData`. An
+      empty name is an `Err`.
+  - `Stdin` and `Stderr` need no grant, as SPEC.md already says. A `main`
+    that takes `Env` does not start without an `--env` flag (D-35).
+  - No reference solution lists the environment, reads a part of standard
+    input, or narrows one of the three capabilities, so none of that is
+    added.
+- **Why:**
+  - No task reads standard input line by line. A second `read` could also
+    give the empty text, which is what a stream gives after its end. That
+    would be a quiet surprise.
+  - Standard output is written in larger pieces when it does not lead to a
+    terminal. Without the rule, a report on standard error could come
+    before lines that the program printed earlier.
+  - Task 09 states that the empty text is a value, and not valid for its
+    settings. A program can tell it apart from a variable that is not set.
+- **Misreading:** Someone who expects `env.get` to return the text itself,
+  or an `Option`, gets a compile error that names the type,
+  `Result[Option[String]]` (D-50). Someone who expects `input.read_line()`
+  gets a compile error that shows `read()` and `lines()`. Both are loud.
+- **Consequence:**
+  - O-1 stays open for the operations that the other two tasks need.
+  - A program whose `main` takes `ReadFiles` needs a `--read` flag in every
+    run (D-35). Task 07 reads standard input when it gets no path, and that
+    run still has the flag.
+
+| Operation | Used by | Meaning |
+|---|---|---|
+| `input.read(): Result[String]` | 07 | All of standard input as text. |
+| `err.println(text): Unit` | 07 | Writes the text and a line break to standard error, at once. |
+| `env.get(name): Result[Option[String]]` | 09 | The value of a variable that was granted. The type is settled by D-50. |
+| `e.message(): String` | 07 | What an `Error` says, as one text. See D-53. |
+
+## D-52: `match` Works On An Enum, An `Option`, Or A `Result`
+
+Settles O-24, and O-39 except for a pattern with fields. Adds to D-21 and
+D-29, which are unchanged.
+
+- **Decision:**
+  - `match` takes a value of an enum, an `Option`, or a `Result`. A `match`
+    on a value of another type is a compile error, and for an `Int`, a
+    `String`, or a `Bool` it suggests an `if` chain.
+  - A pattern is a variant, with a name or `_` for the value that the
+    variant holds: `Red`, `None`, `Some(name)`, `Some(_)`, `Ok(name)`,
+    `Err(name)`.
+  - `_` alone is the arm for every other value. SPEC.md had it as
+    provisional.
+  - A number, a text, or a `Bool` as a pattern is an error that suggests an
+    `if` chain.
+  - Patterns do not nest. `Ok(Some(text))` is an error that says to name
+    the value and to use `match` on it inside the arm.
+  - A lowercase name alone is not a pattern. `other => ...` is an error
+    that says to write `_`.
+  - There are no guards. `Some(n) if n > 1 => ...` is a compile error that
+    says to test the condition inside the arm.
+  - The enum is known from the type of the value. When nothing has
+    determined that type yet, the first variant that an arm names does.
+- **Alternatives:** `match` on every type, with literals as patterns, as in
+  `match cmd { "add" => ..., _ => ... }`. That is a second way to write an
+  `if` chain (promise 1).
+- **Why:**
+  - Task 07 matches on the `Result` of `files.read`. Task 09 matches on an
+    enum of its own and on the `Option` inside the result of `env.get`.
+  - Neither reference solution wanted a guard or a nested pattern. Task 09
+    tests the range of a number inside the arm, with `if`, and it writes
+    `match env.get(name)? { None => ..., Some(text) => ... }`: the `?`
+    takes the `Result` away first.
+  - A value already has a name, or gets one with `let` before the `match`,
+    so a pattern that only names the value adds nothing.
+- **Misreading:** Someone who writes `match n { 0 => ..., _ => ... }`,
+  `Some(Some(x))`, `Shape.Circle`, or `x if cond` gets a compile error with
+  the Muga form. All of them are loud.
+- **Consequence:**
+  - An enum that a program declares has variants without data only, for
+    now. D-21 stands. Variants that hold a value or fields are added when a
+    task uses one (D-24), and until then the compiler says that they are
+    not supported yet.
+  - So the part of O-39 about a pattern with fields, and about a field
+    under another name as in `Rect { w: width, h }`, stays open.
+
+## D-53: A Program Reads The Message Of An `Error`, And Nothing Else
+
+Settles O-58. Adds to D-12, which is unchanged.
+
+- **Decision:**
+  - `e.message()` gives what an `Error` says as one `String`: its context
+    entries, the last one first, and then its message, joined by `: `. That
+    is the report that the runtime writes for `main`, on one line and
+    without the kind.
+  - Nothing else can be read from an `Error`. A program cannot read the
+    kind, and it cannot read the context entries one by one.
+  - An `Error` is not interpolated. `"${e}"` is a compile error whose fix
+    names `message()`.
+- **Alternatives:**
+  - The parts: `e.message()`, `e.context()` as a list, and `e.kind()` as a
+    text. A kind as text invites `if e.kind() == "NotFound"`, which is a
+    branch on the kind without the check that `match` gives.
+  - The kind as an enum, as in `match e.kind() { NotFound => ..., _ => ... }`.
+    The four kinds are provisional, and this would make them part of the
+    language. Every failure of the standard library would then need a kind
+    that never changes.
+- **Why:**
+  - Until `match` took a `Result`, a failure could only be passed up with
+    `?`. Task 07 goes on after a file that cannot be read, and writes what
+    went wrong to standard error. It needs the message, and nothing more.
+  - D-12 says that code which needs to branch on kinds of failure returns
+    its own enum. With `enum` and `match` that is possible, and it stays
+    the one way.
+- **Misreading:** Someone who writes `"${e}"`, `e.to_string()`, or
+  `e.kind()` gets a compile error whose fix names `message()`. That is
+  loud. Someone who expects `message()` to leave out the context gets a
+  longer text. That is quiet, and nothing is lost. The guide states it.
+
+## D-54: An Arm Is An Expression Or A Block, And A Comma Ends It
+
+Settles O-59. Adds to D-21, which is unchanged.
+
+- **Decision:**
+  - An arm is `pattern => expr`, or `pattern => { ... }` with a block whose
+    value is its last expression.
+  - A comma ends every arm, also an arm with a block. The last arm may go
+    without its comma, like the last element of a list.
+  - After `=>`, a `{` starts a block, as it does after `else`. So
+    `None => {}` is an empty block, of type `Unit`. A map as the value of
+    an arm is written in parentheses, and `=> {"key": 1}` is an error that
+    says so.
+  - An assignment is a statement. `None => count = count + 1` is an error
+    whose fix is the block: `None => { count = count + 1 },`.
+- **Alternatives:**
+  - No comma is needed after a block: then there are two ways to write the
+    same arm.
+  - An expression only: the arm cannot assign, and every arm with two steps
+    needs a function of its own.
+- **Why:** One arm of task 07 does two things: it writes a line, and it
+  counts the failure. With a block it stays in the `match`. One rule for the
+  comma covers every arm.
+- **Misreading:** Someone who expects that no comma follows a block leaves
+  it out. That is a compile error whose fix says that a comma ends every
+  arm, also an arm that ends with `}`. Someone who expects `{}` to be an
+  empty map gets a type error. Both are loud.
+
+## D-55: A Name In A Pattern Must Be Used, And Every Arm Can Run
+
+Settles O-60. Adds to D-21, D-32, and D-43, which are unchanged.
+
+- **Decision:**
+  - A name that a pattern gives a value must be used in its arm. `_` stands
+    for a value that is not needed, as in `Err(_)`.
+  - An arm that can never run is a compile error. The table below lists the
+    cases.
+  - The name follows the other rules of names: it is visible in its arm
+    only, it cannot take a name that is visible (D-32), and it cannot be
+    reassigned.
+- **Why:**
+  - D-43 makes an unused `let` variable and an unused parameter an error.
+    It leaves the variable of a `for` loop alone, because there is no way
+    to say that it is not needed. A pattern has one, `_`. So dropping a
+    failure is visible in the code: `Err(_)`.
+  - An arm that can never run reads as if it could.
+  - A spare arm for `_` would hide the place when a variant is added later.
+    Without it, the compiler then points at every `match` that has no arm
+    for the new variant, which is what the exhaustive `match` of D-21 is
+    for.
+- **Misreading:** Each case is a compile error with a fix, so each is loud.
+
+| Case | Result | What else exists |
+|---|---|---|
+| `Err(e) => ...` where the arm never uses `e` | an error; `Err(_)` says that the value is not needed | allowed |
+| a second arm for a variant | an error | the second arm is ignored |
+| an arm after the arm for `_` | an error | ignored |
+| an arm for `_` after arms for every variant | an error | allowed, in case a variant is added later |
+| a `match` whose only arm is for `_` | an error | allowed |

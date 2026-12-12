@@ -127,6 +127,13 @@ pub fn muga(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// Makes a file the standard input of a command. Without this, standard
+/// input is empty.
+pub fn stdin_from<'c>(command: &'c mut Command, path: &Path) -> &'c mut Command {
+    let file = fs::File::open(path).expect("the file for standard input exists");
+    command.stdin(file)
+}
+
 pub fn run(command: &mut Command) -> Run {
     let output: Output = command.output().expect("the command starts");
     Run {

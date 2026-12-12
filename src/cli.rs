@@ -3,14 +3,15 @@
 //! The commands and exit statuses come from `redesign/SPEC.md`, section 12.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::check;
 use crate::diagnostic::{self, Diagnostic};
 use crate::eval::{self, Bug, Outcome, Stop};
-use crate::host::{Grants, Host, OutputError, Setup};
+use crate::host::{Grants, Host, Io, OutputError, Setup};
 use crate::ir;
 use crate::lexer;
 use crate::parser;
@@ -18,11 +19,16 @@ use crate::source::Source;
 use crate::types::Cap;
 use crate::value::{ErrorKind, ErrorValue};
 
-/// What the process gives an invocation: where it writes, and the stack it
-/// runs on.
+/// What the process gives an invocation: where it writes, what it reads,
+/// and the stack it runs on.
 pub struct Streams<'a> {
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
+    /// Standard input, which only a running program reads.
+    pub input: &'a mut dyn Read,
+    /// The value of an environment variable, by its name. Only a running
+    /// program asks, and only for a variable that the command line grants.
+    pub env: &'a dyn Fn(&str) -> Option<OsString>,
     /// Whether a person reads standard output as it is written.
     pub out_is_terminal: bool,
     /// The size of the stack of the thread that runs the invocation.
@@ -146,17 +152,19 @@ fn run_options(args: &[String]) -> Result<RunOptions<'_>, String> {
             "--read" => (&mut options.grants.read, "a path", "--read input/"),
             "--write" => (&mut options.grants.write, "a path", "--write output/"),
             "--exec" => (&mut options.grants.exec, "a program", "--exec git"),
-            "--env" => {
-                return Err("this version of muga does not support `--env` yet".to_string());
-            }
+            "--env" => (
+                &mut options.grants.env,
+                "the name of a variable",
+                "--env HOME",
+            ),
             option if option.starts_with('-') => {
                 let name = option.split('=').next().unwrap_or(option);
                 return Err(match name {
-                    "--read" | "--write" | "--exec" if name != option => {
+                    "--read" | "--write" | "--exec" | "--env" if name != option => {
                         format!("`{option}`: write the value after a space, as in `{name} <value>`")
                     }
                     _ => format!(
-                        "`run` has no option `{option}`; the grants are `--read <path>`, `--write <path>`, and `--exec <program>`"
+                        "`run` has no option `{option}`; the grants are `--read <path>`, `--write <path>`, `--exec <program>`, and `--env <NAME>`"
                     ),
                 });
             }
@@ -167,6 +175,14 @@ fn run_options(args: &[String]) -> Result<RunOptions<'_>, String> {
             }
         };
         match rest.next() {
+            // A grant names a variable. It does not give the variable a
+            // value.
+            Some(value) if arg == "--env" && value.contains('=') => {
+                let name = value.split('=').next().unwrap_or(value);
+                return Err(format!(
+                    "`--env {value}`: `--env` names a variable and does not set it; write `--env {name}`, and set the variable where `muga` is started"
+                ));
+            }
             Some(value) if !value.is_empty() && value != "--" => granted.push(value.clone()),
             _ => return Err(format!("`{arg}` needs {value_name}, as in `{example}`")),
         }
@@ -230,7 +246,14 @@ fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
         return STATUS_NOT_STARTED;
     }
     let setup = only_what_main_takes(setup, main);
-    let mut host = Host::new(setup, &mut *streams.out, streams.out_is_terminal);
+    let io = Io {
+        out: &mut *streams.out,
+        flush_each_line: streams.out_is_terminal,
+        err: &mut *streams.err,
+        input: &mut *streams.input,
+        env: streams.env,
+    };
+    let mut host = Host::new(setup, io);
     let outcome = eval::run(&program, &mut host, streams.stack_bytes);
     let flushed = host.finish();
     match outcome {
@@ -270,6 +293,9 @@ fn only_what_main_takes(mut setup: Setup, main: &ir::Main) -> Setup {
     }
     if !takes(Cap::Command) {
         setup.grants.exec.clear();
+    }
+    if !takes(Cap::Env) {
+        setup.grants.env.clear();
     }
     setup
 }
@@ -313,11 +339,9 @@ fn missing_grants(main: &ir::Main, grants: &Grants, source: &Source) -> Option<S
     Some(report)
 }
 
+/// `reason` says which of the two outputs could not be written, and why.
 fn output_failed(streams: &mut Streams<'_>, reason: &str) -> u8 {
-    say(
-        streams.err,
-        &format!("error: cannot write to standard output: {reason}\n"),
-    );
+    say(streams.err, &format!("error: {reason}\n"));
     STATUS_FAILED
 }
 
@@ -461,6 +485,10 @@ fn analyze(source: &Source) -> (Option<ir::Program>, Vec<Diagnostic>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::no_variables;
+    use std::cell::RefCell;
+    use std::io;
+    use std::rc::Rc;
 
     /// The smallest stack that a test runs on. The tests here do not nest
     /// deeply, apart from the one that brings its own thread.
@@ -482,6 +510,8 @@ mod tests {
         let mut streams = Streams {
             out: &mut out,
             err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
             out_is_terminal: false,
             stack_bytes: TEST_STACK_BYTES,
         };
@@ -510,6 +540,8 @@ mod tests {
         let mut streams = Streams {
             out: &mut out,
             err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
             out_is_terminal: false,
             stack_bytes: TEST_STACK_BYTES,
         };
@@ -594,6 +626,8 @@ mod tests {
         let mut streams = Streams {
             out: &mut out,
             err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
             out_is_terminal: false,
             stack_bytes: TEST_STACK_BYTES,
         };
@@ -637,6 +671,10 @@ mod tests {
             "notes.txt",
             "--write",
             "output/",
+            "--env",
+            "HOME",
+            "--env",
+            "APP_MODE",
             "--",
             "--exec",
             "rm",
@@ -646,6 +684,7 @@ mod tests {
         assert_eq!(options.grants.read, ["input/", "notes.txt"]);
         assert_eq!(options.grants.write, ["output/"]);
         assert_eq!(options.grants.exec, ["git"]);
+        assert_eq!(options.grants.env, ["HOME", "APP_MODE"]);
         assert_eq!(options.args, ["--exec", "rm"]);
     }
 
@@ -665,7 +704,17 @@ mod tests {
         );
         assert!(message(&["tool.muga", "--read=input"]).contains("after a space"));
         assert!(message(&["tool.muga", "--net", "example.com"]).contains("has no option `--net`"));
-        assert!(message(&["tool.muga", "--env", "HOME"]).contains("does not support `--env` yet"));
+        assert_eq!(
+            message(&["tool.muga", "--env"]),
+            "`--env` needs the name of a variable, as in `--env HOME`"
+        );
+        assert!(message(&["tool.muga", "--env=HOME"]).contains("after a space"));
+        // A grant names a variable, and it does not set one.
+        assert_eq!(
+            message(&["tool.muga", "--env", "MODE=prod"]),
+            "`--env MODE=prod`: `--env` names a variable and does not set it; write `--env MODE`, and set the variable where `muga` is started"
+        );
+        assert!(message(&["tool.muga", "--net", "x"]).contains("and `--env <NAME>`"));
     }
 
     #[test]
@@ -705,6 +754,8 @@ note: `--exec <program>` is the widest grant: the program it names is trusted in
         let mut streams = Streams {
             out: &mut out,
             err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
             out_is_terminal: false,
             stack_bytes: TEST_STACK_BYTES,
         };
@@ -1307,6 +1358,8 @@ fn main(out: Stdout): Result[Unit] {
                 let mut streams = Streams {
                     out: &mut Vec::new(),
                     err: &mut err,
+                    input: &mut io::empty(),
+                    env: &no_variables,
                     out_is_terminal: false,
                     stack_bytes: SMALL_STACK_BYTES,
                 };
@@ -1332,10 +1385,12 @@ fn main(out: Stdout): Result[Unit] {
         given.grants.read.push("input".to_string());
         given.grants.write.push("output".to_string());
         given.grants.exec.push("git".to_string());
+        given.grants.env.push("HOME".to_string());
         let kept = only_what_main_takes(given, &main);
         assert_eq!(kept.grants.read, ["input"]);
         assert!(kept.grants.write.is_empty());
         assert!(kept.grants.exec.is_empty());
+        assert!(kept.grants.env.is_empty());
         assert!(kept.args.is_empty());
     }
 
@@ -1362,12 +1417,388 @@ fn main(out: Stdout): Result[Unit] {
         let mut streams = Streams {
             out: &mut ClosedPipe,
             err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
             out_is_terminal: false,
             stack_bytes: TEST_STACK_BYTES,
         };
         let status = run_source(&source, setup(&[]), &mut streams);
         assert_eq!(status, STATUS_OUTPUT_CLOSED);
         assert_eq!(text(err), "");
+    }
+
+    /// What a test gives a program besides its text.
+    #[derive(Default)]
+    struct Given<'a> {
+        /// The variables that `--env` names.
+        granted: &'a [&'a str],
+        /// The variables that are set, with their values.
+        variables: &'a [(&'a str, &'a str)],
+        /// Standard input.
+        input: &'a [u8],
+    }
+
+    /// Runs a program from its text. Also returns the names of the
+    /// environment variables that the run looked up.
+    fn program_given(source: &str, given: &Given<'_>) -> (Run, Vec<String>) {
+        let source = Source::new("tool.muga".to_string(), source.to_string());
+        let mut granted = setup(&[]);
+        granted.grants.env = given.granted.iter().map(ToString::to_string).collect();
+        let asked = RefCell::new(Vec::new());
+        let variable = |name: &str| {
+            asked.borrow_mut().push(name.to_string());
+            let found = given.variables.iter().find(|(set, _)| *set == name);
+            found.map(|(_, value)| OsString::from(value))
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut input = given.input;
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            input: &mut input,
+            env: &variable,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run_source(&source, granted, &mut streams);
+        let run = Run {
+            status,
+            out: text(out),
+            err: text(err),
+        };
+        (run, asked.into_inner())
+    }
+
+    #[test]
+    fn a_match_runs_the_arm_that_fits() {
+        let source = "\
+enum Mode {
+  Dev,
+  Test,
+  Prod,
+}
+
+fn name(mode: Mode): String {
+  match mode {
+    Dev => \"dev\",
+    Prod => \"prod\",
+    _ => \"other\",
+  }
+}
+
+fn half(n: Int): Option[Int] {
+  if n - n / 2 * 2 == 0 {
+    Some(n / 2)
+  } else {
+    None
+  }
+}
+
+fn parse(text: String): Result[Int] {
+  text.to_int().or_err(\"`${text}` is not a number\")
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(\"${name(Dev)} ${name(Test)} ${name(Prod)}\")
+  for n in 3..7 {
+    match half(n) {
+      Some(h) => out.println(\"${n}/2 = ${h}\"),
+      None => continue,
+    }
+  }
+  let total = match parse(\"40\") {
+    Ok(n) => n + 2,
+    Err(_) => 0,
+  }
+  out.println(\"${total}\")
+  match parse(\"x\") {
+    Ok(n) => out.println(\"${n}\"),
+    Err(e) => {
+      let said = e.message()
+      out.println(said)
+    },
+  }
+  let mode = match parse(\"7\") {
+    Ok(_) => Prod,
+    Err(e) => return Err(e),
+  }
+  out.println(name(mode))
+  let n = match parse(\"y\").context(\"reading y\") {
+    Ok(n) => n,
+    Err(e) => return Err(error(e.message())),
+  }
+  out.println(\"${n}\")
+  Ok(unit)
+}
+";
+        let run = program(source, &[]);
+        assert_eq!(
+            run.out,
+            "dev other prod\n4/2 = 2\n6/2 = 3\n42\n`x` is not a number\nprod\n"
+        );
+        assert_eq!(run.err, "error: reading y: `y` is not a number\n");
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_match_leaves_its_subject_as_it_was() {
+        let out = output_of(
+            "  let items = Some([1, 2])\n  let longer = match items {\n    Some(list) => list.push(3),\n    None => [],\n  }\n  let again = match items {\n    Some(list) => list.len(),\n    None => 0,\n  }\n  out.println(\"${longer.len()} ${again}\")",
+        );
+        assert_eq!(out, "3 2\n");
+    }
+
+    #[test]
+    fn standard_input_is_read_whole_and_gives_the_same_text_each_time() {
+        let source = "\
+fn main(input: Stdin, out: Stdout): Result[Unit] {
+  let text = input.read()?
+  out.println(\"${text.lines().len()}\")
+  out.println(input.read()?)
+  Ok(unit)
+}
+";
+        let read = |input: &[u8]| {
+            let given = Given {
+                input,
+                ..Given::default()
+            };
+            program_given(source, &given).0
+        };
+        let run = read(b"a\nb\n");
+        assert_eq!(run.err, "");
+        assert_eq!(run.status, STATUS_OK);
+        assert_eq!(run.out, "2\na\nb\n\n");
+
+        let empty = read(b"");
+        assert_eq!(empty.status, STATUS_OK);
+        assert_eq!(empty.out, "0\n\n");
+
+        let not_text = read(b"a\n\xff\n");
+        assert_eq!(not_text.status, STATUS_FAILED);
+        assert_eq!(not_text.out, "");
+        assert_eq!(
+            not_text.err,
+            "error: cannot read standard input: it is not valid UTF-8\n  kind: InvalidData\n"
+        );
+    }
+
+    /// One place that two streams lead to, as with `2>&1`.
+    #[derive(Clone, Default)]
+    struct Shared(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const BOTH_OUTPUTS: &str = "\
+fn main(out: Stdout, err: Stderr): Result[Unit] {
+  out.println(\"one\")
+  err.println(\"two\")
+  out.println(\"three\")
+  Err(error(\"four\"))
+}
+";
+
+    #[test]
+    fn a_line_on_standard_error_follows_what_was_printed_before_it() {
+        let source = Source::new("tool.muga".to_string(), BOTH_OUTPUTS.to_string());
+        let shared = Shared::default();
+        // Standard output is written in larger pieces, as it is when it
+        // does not lead to a terminal.
+        let mut out = io::BufWriter::new(shared.clone());
+        let mut err = shared.clone();
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run_source(&source, setup(&[]), &mut streams);
+        assert_eq!(status, STATUS_FAILED);
+        let written = text(shared.0.borrow().clone());
+        assert_eq!(written, "one\ntwo\nthree\nerror: four\n");
+    }
+
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("the disk is full"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn standard_error_that_cannot_be_written_ends_the_program() {
+        let source = Source::new("tool.muga".to_string(), BOTH_OUTPUTS.to_string());
+        // The reader closed the pipe: the program ends quietly, as it does
+        // for standard output.
+        let mut out = Vec::new();
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut ClosedPipe,
+            input: &mut io::empty(),
+            env: &no_variables,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run_source(&source, setup(&[]), &mut streams);
+        assert_eq!(status, STATUS_OUTPUT_CLOSED);
+        assert_eq!(text(out), "one\n");
+
+        // Another failure is a failure of the run.
+        let mut out = Vec::new();
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut Broken,
+            input: &mut io::empty(),
+            env: &no_variables,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let status = run_source(&source, setup(&[]), &mut streams);
+        assert_eq!(status, STATUS_FAILED);
+        assert_eq!(text(out), "one\n");
+    }
+
+    const SHOWS_VARIABLES: &str = "\
+fn show(env: Env, name: String, out: Stdout): Unit {
+  match env.get(name) {
+    Ok(found) => out.println(\"${name}=${found.or(\"(not set)\")}\"),
+    Err(e) => out.println(e.message()),
+  }
+}
+
+fn main(env: Env, out: Stdout): Result[Unit] {
+  show(env, \"GREETING\", out)
+  show(env, \"EMPTY\", out)
+  show(env, \"MISSING\", out)
+  show(env, \"SECRET\", out)
+  show(env, \"\", out)
+  out.println(env.get(\"SECRET\")?.or(\"none\"))
+  Ok(unit)
+}
+";
+
+    /// A variable is read only when `--env` names it. A variable that is
+    /// not granted is not even looked up, so nothing about it reaches the
+    /// program: not its value, and not whether it is set (D-50).
+    #[test]
+    fn an_environment_variable_is_read_only_with_its_grant() {
+        let given = Given {
+            granted: &["GREETING", "EMPTY", "MISSING"],
+            variables: &[
+                ("GREETING", "hello"),
+                ("EMPTY", ""),
+                ("SECRET", "the secret"),
+            ],
+            ..Given::default()
+        };
+        let (run, asked) = program_given(SHOWS_VARIABLES, &given);
+        assert_eq!(
+            run.out,
+            "\
+GREETING=hello
+EMPTY=
+MISSING=(not set)
+cannot read the environment variable `SECRET`: no `--env` grant names it; `--env SECRET` would allow it
+cannot read an environment variable whose name is empty
+"
+        );
+        assert_eq!(
+            run.err,
+            "\
+error: cannot read the environment variable `SECRET`: no `--env` grant names it; `--env SECRET` would allow it
+  kind: PermissionDenied
+"
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+        assert_eq!(asked, ["GREETING", "EMPTY", "MISSING"]);
+
+        // With the grant, the same program reads the variable.
+        let given = Given {
+            granted: &["GREETING", "EMPTY", "MISSING", "SECRET"],
+            ..given
+        };
+        let (run, _) = program_given(SHOWS_VARIABLES, &given);
+        assert_eq!(run.status, STATUS_OK);
+        assert!(run.out.ends_with("SECRET=the secret\ncannot read an environment variable whose name is empty\nthe secret\n"), "{}", run.out);
+    }
+
+    #[test]
+    fn the_environment_needs_a_grant_and_the_standard_streams_do_not() {
+        let source = "\
+fn main(env: Env, input: Stdin, err: Stderr, out: Stdout): Result[Unit] {
+  err.println(env.get(\"HOME\")?.or(\"\"))
+  out.println(input.read()?)
+  Ok(unit)
+}
+";
+        let given = Given {
+            variables: &[("HOME", "/home/me")],
+            input: b"typed",
+            ..Given::default()
+        };
+        let (run, asked) = program_given(source, &given);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert_eq!(
+            run.err,
+            "\
+error: main in tool.muga requires these capabilities:
+  env: Env   --env <NAME>
+run it again with a grant for each, after the file name
+"
+        );
+        assert!(asked.is_empty());
+
+        let given = Given {
+            granted: &["HOME"],
+            ..given
+        };
+        let (run, _) = program_given(source, &given);
+        assert_eq!(run.status, STATUS_OK);
+        assert_eq!(run.err, "/home/me\n");
+        assert_eq!(run.out, "typed\n");
+    }
+
+    /// A program whose `main` does not take `Env` reads no variable, also
+    /// when the command line has `--env` flags.
+    #[test]
+    fn a_function_without_the_capability_cannot_read_the_environment() {
+        let source = "\
+fn peek(): Result[String] {
+  Ok(env.get(\"SECRET\")?.or(\"none\"))
+}
+
+fn main(out: Stdout): Result[Unit] {
+  out.println(peek()?)
+  Ok(unit)
+}
+";
+        let given = Given {
+            granted: &["SECRET"],
+            variables: &[("SECRET", "the secret")],
+            ..Given::default()
+        };
+        let (run, asked) = program_given(source, &given);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert!(run.err.contains("`env` is not declared"), "{}", run.err);
+        assert!(asked.is_empty());
     }
 
     #[test]

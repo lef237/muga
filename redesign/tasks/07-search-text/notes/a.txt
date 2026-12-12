@@ -1,0 +1,5 @@
+Shopping list
+TODO: buy milk
+apples
+todo: lower case does not count
+Call the bank. TODO: ask about the card

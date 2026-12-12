@@ -6,8 +6,8 @@
 //! can.
 
 use crate::ast::{
-    BinaryOp, Block, Else, Expr, ExprKind, FnDecl, ForIter, Ident, Item, Module, Param, RecordDecl,
-    Stmt, StrPart, TypeExpr, UnaryOp,
+    Arm, ArmBody, BinaryOp, Binding, Block, Else, EnumDecl, Expr, ExprKind, FnDecl, ForIter, Ident,
+    Item, Module, Param, Pattern, PatternKind, RecordDecl, Stmt, StrPart, TypeExpr, UnaryOp,
 };
 use crate::builtins::STANDARD_MODULES;
 use crate::diagnostic::{Code, Diagnostic};
@@ -253,10 +253,10 @@ impl<'t> Parser<'t, '_> {
         match &token.kind {
             TokenKind::Fn => self.function().map(Item::Fn),
             TokenKind::Record => self.record().map(Item::Record),
-            TokenKind::Enum => Err(self.not_yet(token.span, "`enum`")),
+            TokenKind::Enum => self.enumeration().map(Item::Enum),
             TokenKind::Let => Err(self.not_yet(token.span, "top-level constants")),
             TokenKind::Lower(word) => Err(self.top_level_word(word, token.span)),
-            _ => Err(self.unexpected("`fn` or `record` at the top level")),
+            _ => Err(self.unexpected("`fn`, `record`, or `enum` at the top level")),
         }
     }
 
@@ -393,6 +393,68 @@ impl<'t> Parser<'t, '_> {
         Ok(RecordDecl { name, fields })
     }
 
+    fn enumeration(&mut self) -> Parse<EnumDecl> {
+        self.bump();
+        let name = self.type_name("an enum name")?;
+        if self.at(&TokenKind::LBracket) || self.at(&TokenKind::Lt) {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.peek().span,
+                "an enum cannot have type parameters",
+            ));
+        }
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let variants = self.wrapped(|p| p.list(&TokenKind::RBrace, Self::variant_name))?;
+        let next = self.peek();
+        let separated_otherwise = match next.kind {
+            TokenKind::Lower(_) | TokenKind::Upper(_) => next.nl_before,
+            TokenKind::Pipe => true,
+            _ => false,
+        };
+        if separated_otherwise {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                self.prev_span(),
+                "the variants of an enum are separated by commas",
+            )
+            .with_fix("end each variant with `,`"));
+        }
+        let close = self.expect(&TokenKind::RBrace, "`,` or `}`")?;
+        if variants.is_empty() {
+            return Err(Diagnostic::new(
+                Code::Syntax,
+                name.span.to(close.span),
+                format!("the enum `{}` has no variant", name.name),
+            )
+            .with_fix("give it at least one variant, as in `enum Mode { Dev, Prod }`"));
+        }
+        Ok(EnumDecl { name, variants })
+    }
+
+    /// One variant in the declaration of an enum.
+    fn variant_name(&mut self) -> Parse<Ident> {
+        let name = self.pascal_name("a variant name", "variants")?;
+        let next = self.peek();
+        match next.kind {
+            TokenKind::LParen | TokenKind::LBrace => Err(self
+                .not_yet(next.span, "a variant that holds a value")
+                .with_fix(format!(
+                    "write `{}` alone, and keep the value in a record beside the enum",
+                    name.name
+                ))),
+            TokenKind::Assign => Err(Diagnostic::new(
+                Code::Syntax,
+                next.span,
+                "a variant has no number or text of its own",
+            )
+            .with_fix(format!(
+                "write `{}` alone, and give the value in a function that uses `match`",
+                name.name
+            ))),
+            _ => Ok(name),
+        }
+    }
+
     fn field(&mut self) -> Parse<Param> {
         let name = self.value_name("a field name")?;
         self.expect(&TokenKind::Colon, "`:` and the type of the field")?;
@@ -430,8 +492,14 @@ impl<'t> Parser<'t, '_> {
         })
     }
 
-    /// A name that is being declared in `PascalCase`.
+    /// The name of a type that is being declared.
     fn type_name(&mut self, expected: &str) -> Parse<Ident> {
+        self.pascal_name(expected, "types")
+    }
+
+    /// A name that is being declared in `PascalCase`. `users` says what
+    /// kind of name it is: `types` or `variants`.
+    fn pascal_name(&mut self, expected: &str, users: &str) -> Parse<Ident> {
         let token = self.peek();
         let (TokenKind::Lower(name) | TokenKind::Upper(name)) = &token.kind else {
             return Err(self.unexpected(expected));
@@ -443,7 +511,7 @@ impl<'t> Parser<'t, '_> {
                 Diagnostic::new(
                     Code::NameCase,
                     token.span,
-                    format!("`{name}` is not in `PascalCase`, which types use"),
+                    format!("`{name}` is not in `PascalCase`, which {users} use"),
                 )
                 .with_fix(format!("rename it to `{better}`")),
             );
@@ -1144,7 +1212,7 @@ impl<'t> Parser<'t, '_> {
             TokenKind::If => return self.if_expr(),
             TokenKind::Return => return self.return_expr(),
             TokenKind::Break | TokenKind::Continue => return self.loop_exit(),
-            TokenKind::Match => return Err(self.not_yet(span, "`match`")),
+            TokenKind::Match => return self.match_expr(),
             TokenKind::Pipe | TokenKind::OrOr => return Err(self.arrow_function(span)),
             TokenKind::Else => {
                 return Err(Diagnostic::new(
@@ -1536,7 +1604,7 @@ impl<'t> Parser<'t, '_> {
             return Err(
                 Diagnostic::new(Code::IfLet, start.to(self.peek().span), "Muga has no `if let`")
                     .with_fix(
-                        "on an `Option`, use `.or(default)` or `.or_err(\"message\")?`; on a `Result`, use `?`",
+                        "on an `Option`, use `.or(default)`, `.or_err(\"message\")?`, or `match`; on a `Result`, use `?` or `match`",
                     ),
             );
         }
@@ -1588,6 +1656,227 @@ impl<'t> Parser<'t, '_> {
             },
             span,
         })
+    }
+
+    // ----- `match` -----
+
+    fn match_expr(&mut self) -> Parse<Expr> {
+        let start = self.bump().span;
+        let subject = self.condition()?;
+        let open = self.peek();
+        if open.kind != TokenKind::LBrace {
+            return Err(self.unexpected("`{` and the arms of the `match`"));
+        }
+        if self.breaks_line() {
+            self.report(
+                Diagnostic::new(
+                    Code::Layout,
+                    open.span,
+                    "this `{` starts a line, so it does not continue the line before it",
+                )
+                .with_fix("put the `{` at the end of the line before it"),
+            );
+        }
+        self.bump();
+        self.enter()?;
+        let arms = self.wrapped(|p| p.arms(open.span));
+        self.leave();
+        let arms = arms?;
+        let close = self.bump();
+        Ok(Expr {
+            kind: ExprKind::Match {
+                subject: Box::new(subject),
+                arms,
+            },
+            span: start.to(close.span),
+        })
+    }
+
+    /// The arms of a `match`, up to its `}`. A comma ends each arm, and the
+    /// last one may go without it.
+    fn arms(&mut self, open: Span) -> Parse<Vec<Arm>> {
+        let mut arms = Vec::new();
+        loop {
+            match self.kind() {
+                TokenKind::RBrace => return Ok(arms),
+                TokenKind::Eof => {
+                    return Err(Diagnostic::new(
+                        Code::Syntax,
+                        open,
+                        "this `{` is never closed",
+                    ));
+                }
+                _ => {}
+            }
+            arms.push(self.arm()?);
+            if self.at(&TokenKind::Assign) {
+                return Err(Diagnostic::new(
+                    Code::Syntax,
+                    self.peek().span,
+                    "an assignment is a statement, and an arm without a block holds one expression",
+                )
+                .with_fix("put the assignment in a block, as in `=> { count = count + 1 },`"));
+            }
+            if !self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RBrace) {
+                return Err(Diagnostic::new(
+                    Code::Syntax,
+                    self.prev_span(),
+                    "the arms of a `match` are separated by commas",
+                )
+                .with_fix("end each arm with `,`, also an arm that ends with `}`"));
+            }
+        }
+    }
+
+    fn arm(&mut self) -> Parse<Arm> {
+        let pattern = self.pattern()?;
+        let next = self.peek();
+        let habit = match next.kind {
+            TokenKind::FatArrow => None,
+            TokenKind::If => Some((
+                "an arm of a `match` has no condition",
+                "test the condition inside the arm, with `if`",
+            )),
+            TokenKind::Pipe => Some((
+                "an arm of a `match` has one pattern",
+                "write one arm for each variant, or `_` for all the others",
+            )),
+            TokenKind::Arrow | TokenKind::Colon => Some((
+                "an arm of a `match` is written `pattern => value`",
+                "write `=>` after the pattern",
+            )),
+            _ => return Err(self.unexpected("`=>`")),
+        };
+        if let Some((message, fix)) = habit {
+            return Err(Diagnostic::new(Code::Pattern, next.span, message).with_fix(fix));
+        }
+        self.bump();
+        let body = if self.at(&TokenKind::LBrace) {
+            let starts_a_map = matches!(self.peek_at(1).kind, TokenKind::Str(_))
+                && self.peek_at(2).kind == TokenKind::Colon;
+            if starts_a_map {
+                return Err(Diagnostic::new(
+                    Code::Syntax,
+                    self.peek().span,
+                    "after `=>`, a `{` starts a block, so a map cannot start here",
+                )
+                .with_fix("put the map in parentheses, as in `=> ({\"key\": value})`"));
+            }
+            ArmBody::Block(self.block()?)
+        } else {
+            ArmBody::Expr(self.expr()?)
+        };
+        Ok(Arm { pattern, body })
+    }
+
+    /// A pattern: a variant, or `_` for every value (D-52).
+    fn pattern(&mut self) -> Parse<Pattern> {
+        let token = self.peek();
+        let span = token.span;
+        let compares_a_value = || {
+            Diagnostic::new(
+                Code::Pattern,
+                span,
+                "a pattern names a variant: `match` does not compare a value with a number, a text, or a `Bool`",
+            )
+            .with_fix("use an `if` chain, as in `if x == 1 { ... } else { ... }`")
+        };
+        match &token.kind {
+            TokenKind::Lower(name) if name == "_" => {
+                self.bump();
+                Ok(Pattern {
+                    kind: PatternKind::Any,
+                    span,
+                })
+            }
+            TokenKind::Upper(name) => {
+                self.bump();
+                if matches!(self.kind(), TokenKind::Dot | TokenKind::ColonColon) {
+                    return Err(self.qualified(name, span));
+                }
+                let name = Ident {
+                    name: name.clone(),
+                    span,
+                };
+                let value = match self.kind() {
+                    TokenKind::LParen => {
+                        self.bump();
+                        let value = self.pattern_value()?;
+                        if self.at(&TokenKind::Comma) {
+                            return Err(Diagnostic::new(
+                                Code::Pattern,
+                                self.peek().span,
+                                "a variant holds one value",
+                            ));
+                        }
+                        self.expect(&TokenKind::RParen, "`)`")?;
+                        Some(value)
+                    }
+                    TokenKind::LBrace => {
+                        return Err(self.not_yet(self.peek().span, "a pattern with fields"));
+                    }
+                    _ => None,
+                };
+                Ok(Pattern {
+                    kind: PatternKind::Variant { name, value },
+                    span: span.to(self.prev_span()),
+                })
+            }
+            TokenKind::Int(_)
+            | TokenKind::IntLimit
+            | TokenKind::Str(_)
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Minus => Err(compares_a_value()),
+            TokenKind::Lower(name) => Err(Diagnostic::new(
+                Code::Pattern,
+                span,
+                format!("`{name}` is not a pattern: a pattern is a variant, or `_` for every other value"),
+            )
+            .with_fix("write `_`; the value itself is the one that the `match` started from")),
+            TokenKind::Else => Err(Diagnostic::new(
+                Code::Pattern,
+                span,
+                "the arm for every other value is written `_ => ...`",
+            )
+            .with_fix("write `_` in place of `else`")),
+            _ => Err(self.unexpected("a pattern, such as `Some(value)` or `_`")),
+        }
+    }
+
+    /// What stands inside the parentheses of a pattern: a name for the
+    /// value that the variant holds, or `_`.
+    fn pattern_value(&mut self) -> Parse<Binding> {
+        let token = self.peek();
+        match &token.kind {
+            TokenKind::Lower(name) if name == "_" => {
+                self.bump();
+                Ok(Binding::Ignored)
+            }
+            TokenKind::Lower(_) => self.value_name("a name").map(Binding::Name),
+            TokenKind::Upper(_) => Err(Diagnostic::new(
+                Code::Pattern,
+                token.span,
+                "a pattern does not hold another pattern",
+            )
+            .with_fix(
+                "name the value, as in `Some(value)`, and use `match` on `value` inside the arm",
+            )),
+            TokenKind::Int(_)
+            | TokenKind::IntLimit
+            | TokenKind::Str(_)
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Minus => Err(Diagnostic::new(
+                Code::Pattern,
+                token.span,
+                "a pattern does not compare the value that a variant holds",
+            )
+            .with_fix(
+                "name the value, as in `Some(value)`, and compare it inside the arm with `if`",
+            )),
+            _ => Err(self.unexpected("a name or `_`")),
+        }
     }
 
     /// `break` or `continue`. Neither takes a label or a value.
@@ -1842,7 +2131,9 @@ mod tests {
             include_str!("../redesign/tasks/04-largest-files/solution.muga"),
             include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
             include_str!("../redesign/tasks/06-rename-files/solution.muga"),
+            include_str!("../redesign/tasks/07-search-text/solution.muga"),
             include_str!("../redesign/tasks/08-todo-report/solution.muga"),
+            include_str!("../redesign/tasks/09-env-settings/solution.muga"),
         ] {
             let (module, diagnostics) = parse_text(text);
             assert_eq!(diagnostics, Vec::new());
@@ -1986,13 +2277,219 @@ fn f(a: Int) -> Int {
             ("fn f(): Unit {\n  u.age = 31\n}\n", Code::NotAssignable),
             ("fn f(): Unit {\n  return\n}\n", Code::MissingValue),
             ("fn f(): Unit {\n  let x = 1.5\n}\n", Code::NotSupportedYet),
-            ("enum Shape { Empty }\n", Code::NotSupportedYet),
+            ("enum Shape { Circle(Int) }\n", Code::NotSupportedYet),
+            ("enum Shape { Rect { w: Int } }\n", Code::NotSupportedYet),
         ];
         for (text, code) in cases {
             let (module, diagnostics) = parse_text(text);
             assert!(module.is_none(), "{text}");
             let codes: Vec<Code> = diagnostics.iter().map(|d| d.code).collect();
             assert_eq!(codes, vec![code], "{text}");
+        }
+    }
+
+    #[test]
+    fn an_enum_lists_its_variants_between_commas() {
+        let (module, diagnostics) = parse_text("enum Mode {\n  Dev,\n  Test,\n  Prod,\n}\n");
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        let items = module.expect("the enum parses").items;
+        let [Item::Enum(declaration)] = items.as_slice() else {
+            panic!("expected one enum");
+        };
+        assert_eq!(declaration.name.name, "Mode");
+        let variants: Vec<&str> = declaration
+            .variants
+            .iter()
+            .map(|variant| variant.name.as_str())
+            .collect();
+        assert_eq!(variants, ["Dev", "Test", "Prod"]);
+
+        let (one_line, diagnostics) = parse_text("enum Mode { Dev, Prod }\n");
+        assert!(one_line.is_some(), "{diagnostics:#?}");
+
+        // What other languages write in an enum.
+        for (text, message) in [
+            ("enum Mode {\n  Dev\n  Prod\n}\n", "separated by commas"),
+            ("enum Mode { Dev | Prod }\n", "separated by commas"),
+            ("enum Mode {}\n", "has no variant"),
+            ("enum Mode { Dev = 1 }\n", "no number or text of its own"),
+            ("enum Mode[T] { Dev }\n", "cannot have type parameters"),
+        ] {
+            let (module, diagnostics) = parse_text(text);
+            assert!(module.is_none(), "{text}");
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::Syntax, "{text}");
+            assert!(diagnostic.message.contains(message), "{diagnostic:#?}");
+        }
+        let (_, case) = parse_text("enum mode { dev }\n");
+        assert_eq!(
+            case.iter().map(|d| d.code).collect::<Vec<_>>(),
+            vec![Code::NameCase, Code::NameCase]
+        );
+        assert!(case[1].message.contains("which variants use"), "{case:#?}");
+    }
+
+    #[test]
+    fn a_match_has_arms_with_a_pattern_and_a_value_or_a_block() {
+        let stmts = body_of(
+            "fn f(): Int {\n  match load(x) {\n    Ok(text) => text.len(),\n    Err(_) => {\n      g()\n      0\n    },\n    _ => 1\n  }\n}\n",
+        );
+        let [Stmt::Expr(whole)] = stmts.as_slice() else {
+            panic!("expected one expression");
+        };
+        let ExprKind::Match { subject, arms } = &whole.kind else {
+            panic!("expected a `match`");
+        };
+        assert!(matches!(subject.kind, ExprKind::Call { .. }));
+        let [first, second, third] = arms.as_slice() else {
+            panic!("expected three arms");
+        };
+        assert!(matches!(
+            &first.pattern.kind,
+            PatternKind::Variant { name, value: Some(Binding::Name(bound)) }
+                if name.name == "Ok" && bound.name == "text"
+        ));
+        assert!(matches!(first.body, ArmBody::Expr(_)));
+        assert!(matches!(
+            &second.pattern.kind,
+            PatternKind::Variant {
+                value: Some(Binding::Ignored),
+                ..
+            }
+        ));
+        assert!(matches!(&second.body, ArmBody::Block(block) if block.stmts.len() == 2));
+        assert!(matches!(third.pattern.kind, PatternKind::Any));
+
+        // The subject is read like a condition: the `{` after a name starts
+        // the arms, and not a record.
+        let stmts =
+            body_of("fn f(): Int {\n  match mode {\n    Dev => 1,\n    Prod => 2,\n  }\n}\n");
+        assert!(matches!(
+            stmts.as_slice(),
+            [Stmt::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. })] if arms.len() == 2
+        ));
+    }
+
+    #[test]
+    fn patterns_from_other_languages_are_answered() {
+        let arm =
+            |arm: &str| format!("fn f(): Int {{\n  match x {{\n    {arm}\n    _ => 0,\n  }}\n}}\n");
+        for (text, code, message, fix) in [
+            (
+                arm("1 => 1,"),
+                Code::Pattern,
+                "does not compare a value",
+                "use an `if` chain",
+            ),
+            (
+                arm("\"a\" => 1,"),
+                Code::Pattern,
+                "does not compare a value",
+                "use an `if` chain",
+            ),
+            (
+                arm("true => 1,"),
+                Code::Pattern,
+                "does not compare a value",
+                "use an `if` chain",
+            ),
+            (
+                arm("Some(Some(y)) => 1,"),
+                Code::Pattern,
+                "does not hold another pattern",
+                "use `match` on `value` inside the arm",
+            ),
+            (
+                arm("Some(1) => 1,"),
+                Code::Pattern,
+                "does not compare the value that a variant holds",
+                "compare it inside the arm with `if`",
+            ),
+            (
+                arm("other => 1,"),
+                Code::Pattern,
+                "`other` is not a pattern",
+                "write `_`",
+            ),
+            (
+                arm("else => 1,"),
+                Code::Pattern,
+                "written `_ => ...`",
+                "in place of `else`",
+            ),
+            (
+                arm("Some(y) if y > 1 => 1,"),
+                Code::Pattern,
+                "has no condition",
+                "inside the arm, with `if`",
+            ),
+            (
+                arm("A | B => 1,"),
+                Code::Pattern,
+                "has one pattern",
+                "one arm for each variant",
+            ),
+            (
+                arm("A -> 1,"),
+                Code::Pattern,
+                "written `pattern => value`",
+                "write `=>`",
+            ),
+            (
+                arm("Pair(a, b) => 1,"),
+                Code::Pattern,
+                "holds one value",
+                "",
+            ),
+            (
+                arm("Mode.Dev => 1,"),
+                Code::QualifiedVariant,
+                "",
+                "write `Dev`",
+            ),
+            (
+                arm("A => 1"),
+                Code::Syntax,
+                "separated by commas",
+                "end each arm with `,`",
+            ),
+            (
+                arm("A => {\n      1\n    }"),
+                Code::Syntax,
+                "separated by commas",
+                "also an arm that ends with `}`",
+            ),
+            (
+                arm("A => n = 1,"),
+                Code::Syntax,
+                "an assignment is a statement",
+                "in a block",
+            ),
+            (
+                arm("A => {\"k\": 1},"),
+                Code::Syntax,
+                "a `{` starts a block",
+                "in parentheses",
+            ),
+            (
+                arm("Rect { w } => 1,"),
+                Code::NotSupportedYet,
+                "a pattern with fields",
+                "",
+            ),
+        ] {
+            let (module, diagnostics) = parse_text(&text);
+            assert!(module.is_none(), "{text}");
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, code, "{text}");
+            assert!(diagnostic.message.contains(message), "{diagnostic:#?}");
+            let found = diagnostic.fix.as_deref().unwrap_or("");
+            assert!(found.contains(fix), "{diagnostic:#?}");
+            assert_eq!(fix.is_empty(), found.is_empty(), "{diagnostic:#?}");
         }
     }
 

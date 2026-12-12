@@ -27,6 +27,9 @@ pub enum Value {
     Ok(Rc<Value>),
     Err(Rc<ErrorValue>),
     Error(Rc<ErrorValue>),
+    /// A variant of an enum that the program declares, by its position in
+    /// the declaration. The type checker keeps the enums apart.
+    Variant(usize),
     Closure(Rc<Closure>),
     /// A capability. Only the runtime creates one: for a parameter of
     /// `main`, and for `only` from a capability that the program holds.
@@ -100,6 +103,19 @@ impl ErrorValue {
             kind,
             context: Vec::new(),
         }
+    }
+
+    /// What `.message()` gives: the context that was added last, then what
+    /// it was added to, down to the first message.
+    pub fn full_message(&self) -> String {
+        let parts: Vec<&str> = self
+            .context
+            .iter()
+            .rev()
+            .chain([&self.message])
+            .map(String::as_str)
+            .collect();
+        parts.join(": ")
     }
 }
 

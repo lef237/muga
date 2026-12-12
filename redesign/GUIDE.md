@@ -1,7 +1,7 @@
 # Muga Guide
 
-Status: second draft (2026-12-12). It covers what `muga` runs today, which is
-six of the ten tasks. Each later task extends it.
+Status: third draft (2026-12-12). It covers what `muga` runs today, which is
+eight of the ten tasks. Each later task extends it.
 
 This guide is all that an agent gets besides its task. It lists the whole
 language and the whole standard library of this version. **What is not
@@ -47,8 +47,8 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
 }
 ```
 
-- A program is one `.muga` file. Its top level holds only `fn` and `record`
-  declarations.
+- A program is one `.muga` file. Its top level holds only `fn`, `record`,
+  and `enum` declarations.
 - The program starts at `main`. `main` always returns `Result[Unit]`, and its
   last expression is `Ok(unit)`.
 - A program reaches the outside world only through capability values.
@@ -59,7 +59,7 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
 
 ```text
 muga check tool.muga
-muga run tool.muga --read data/ --write out/ --exec git -- arg1 arg2
+muga run tool.muga --read data/ --write out/ --exec git --env HOME -- arg1 arg2
 ```
 
 `muga check` reports every compile error without running the program. Each
@@ -70,17 +70,24 @@ When it finds no error, it prints nothing.
 |---|---|---|
 | `Args` | none | `args.list()` |
 | `Stdout` | none | `out.println(text)` |
+| `Stderr` | none | `err.println(text)` |
+| `Stdin` | none | `input.read()` |
 | `ReadFiles` | `--read <path>` | `files.read(path)`, `files.walk(dir)`, `files.size(path)`, `files.only(path)` |
 | `WriteFiles` | `--write <path>` | `out_files.write(path, text)`, `out_files.rename(from, to)`, `out_files.only(path)` |
 | `Command` | `--exec <program>` | `commands.run(program, args)` |
+| `Env` | `--env <NAME>` | `env.get(name)` |
 
 - Every parameter of `main` has one of these types. The names and the order
   are free, and each type appears at most once.
 - A grant for a directory covers the directory and every path under it.
   `--read data` and `--read data/` mean the same. A flag can be given
   several times.
+- `--env <NAME>` grants one environment variable, by its exact name. It
+  does not set the variable: `--env MODE=fast` is refused.
 - When a grant that `main` needs is missing, the program does not start. An
-  access outside the grants is an `Err`.
+  access outside the grants is an `Err`. So a program whose `main` takes
+  `ReadFiles` needs a `--read` flag in every run, also in a run that reads
+  no file.
 - The arguments after `--` reach the program through `args.list()`.
 
 | Exit status | Meaning |
@@ -90,9 +97,11 @@ When it finds no error, it prints nothing.
 | 2 | The program did not start: a compile error, a missing grant, or a bad flag. |
 | 3 | The program stopped on a bug: `xs[i]` out of range, `Int` overflow, division by zero, or an empty string given to `split` or `replace` as the text to look for. |
 
-A program cannot write to standard error itself, and it cannot choose its
-exit status. To report a problem and exit with status 1, return
-`Err(error("message"))` from `main`, or let `?` pass a failure up to it.
+A program cannot choose its exit status. To report a problem and exit with
+status 1, return `Err(error("message"))` from `main`, or let `?` pass a
+failure up to it. A program that goes on after a problem writes its own
+line with `err.println(text)`, and returns an `Err` from `main` at the end
+when the run must count as failed.
 
 ### Narrowing A Capability
 
@@ -124,7 +133,7 @@ Layout and names:
   starts with `.`.
 - Comments run from `//` to the end of the line.
 - Functions, variables, parameters, and fields are written in `snake_case`,
-  and types in `PascalCase`.
+  and types and variants in `PascalCase`.
 
 Variables:
 
@@ -162,8 +171,8 @@ Control flow:
 - `break` ends the innermost loop, and `continue` goes on with its next
   round. Each is written alone: there are no labels, and `break` takes no
   value. Inside an anonymous function they cannot act on a loop around it.
-- There is no `match`. An `Option` or a `Result` is used through the
-  operations under [Errors And Missing Values](#errors-and-missing-values).
+- `match` runs the arm that fits a value of an enum, an `Option`, or a
+  `Result`. See [Enums And `match`](#enums-and-match).
 
 ## Values
 
@@ -178,9 +187,10 @@ Control flow:
 | `Option[T]` | `Some(x)`, `None` |
 | `Result[T]` | `Ok(x)`, `Err(error("message"))` |
 | a record | Declared as `record User { name: String, age: Int }`, built as `User { name: "a", age: 30 }` with every field, and read as `u.name`. |
+| an enum | Declared as `enum Mode { Dev, Prod }`. Its values are written `Dev` and `Prod`. |
 
-- There is no `Float`, no null, no tuple, and no enum. A record groups
-  several values, for example to return them from a function.
+- There is no `Float`, no null, and no tuple. A record groups several
+  values, for example to return them from a function.
 - A value never changes. `push` and `set` return a new list or map, so the
   result is assigned back: `xs = xs.push(x)`. A field cannot be assigned.
   Build a new record instead.
@@ -201,6 +211,76 @@ Control flow:
 - Operators bind in this order, loosest first: `||`, `&&`, the comparisons,
   `+ -`, `* / %`, then `!` and `-` in front of a value.
 
+## Enums And `match`
+
+```muga
+// Says what to do at a traffic light.
+// Run: muga run light.muga -- red
+
+enum Light {
+  Red,
+  Yellow,
+  Green,
+}
+
+fn parse(text: String): Option[Light] {
+  if text == "red" {
+    Some(Red)
+  } else if text == "yellow" {
+    Some(Yellow)
+  } else if text == "green" {
+    Some(Green)
+  } else {
+    None
+  }
+}
+
+fn action(light: Light): String {
+  match light {
+    Red => "stop",
+    Green => "go",
+    _ => "wait",
+  }
+}
+
+fn main(args: Args, out: Stdout): Result[Unit] {
+  let text = args.list().get(0).or_err("usage: light <color>")?
+  match parse(text) {
+    Some(light) => out.println(action(light)),
+    None => {
+      out.println("`${text}` is not a color of a traffic light")
+      out.println("the colors are red, yellow, and green")
+    },
+  }
+  Ok(unit)
+}
+```
+
+- An `enum` declares a type whose values are its variants. A variant is
+  written alone, as `Red`, and never as `Light.Red`. A variant holds no data
+  in this version. The name of a variant is used once in a file.
+- `match value { pattern => result, ... }` runs the first arm whose pattern
+  fits the value. The value is of an enum, an `Option`, or a `Result`. To
+  tell an `Int`, a `String`, or a `Bool` apart, use `if`.
+- A pattern is a variant: `Red`, `None`, `Some(name)`, `Ok(name)`, or
+  `Err(name)`. The name stands for the value inside, and it exists only in
+  its arm. It must be used: write `Some(_)` when the arm does not need the
+  value. A pattern holds no number, no text, and no other pattern.
+- `_` alone fits every other value. Its arm is the last one.
+- The arms name every variant once, or end with an arm for `_`. A variant
+  without an arm is a compile error, and so is an arm that can never run.
+- A comma ends every arm, also an arm that is a block.
+- After `=>` comes one expression, or a block `{ ... }` whose value is its
+  last expression. An assignment needs a block:
+  `None => { count = count + 1 },`.
+- `match` is an expression, as in `let label = match light { ... }`. Every
+  arm then gives a value of the same type. An arm that ends with `return`,
+  `break`, or `continue` gives none and fits.
+- There is no `if let`, no condition on an arm, and no `Red | Green`.
+- A value of an enum cannot be compared with `==`, put into `"${...}"`, or
+  given to `json.encode`. Write a function with a `match`, as `action`
+  above.
+
 ## Errors And Missing Values
 
 - `error("message")` makes an `Error`, and `Err(error("message"))` is a
@@ -210,13 +290,21 @@ Control flow:
   that returns a `Result`.
 - `result.context("message")` adds a line to a failure. It goes before the
   `?`.
-- A failure cannot be caught or inspected. It can only be passed up.
+- A function that cannot go on passes a failure up with `?`. A function that
+  can go on takes the `Result` apart with `match`: `Ok(value) => ...` and
+  `Err(e) => ...`.
+- `e.message()` is the message of the `Error` as a `String`. Nothing else
+  can be read from an `Error`. A function whose caller must tell kinds of
+  failure apart returns an enum of its own.
 - A failure of `read`, `walk`, `size`, `write`, `rename`, or `run` already
   says what went wrong. Its message names the path or the program, and for a program that
   failed, the exit status and what the program wrote to standard error.
-- A value comes out of an `Option` in two ways: `option.or(default)`, and
-  `option.or_err("message")?`. `?` does not work on an `Option` itself, and
-  an `Option` cannot be compared with `None`.
+- A value comes out of an `Option` in three ways: `option.or(default)`,
+  `option.or_err("message")?`, and `match`. `?` does not work on an `Option`
+  itself, and an `Option` cannot be compared with `None`.
+- `env.get(name)` is a `Result` of an `Option`. It fails when the run does
+  not grant the variable, and it is `None` when the variable is not set. So
+  a variable with a default is read as `env.get("HOME")?.or("/")`.
 
 ## Standard Library
 
@@ -226,6 +314,9 @@ This is the whole list.
 |---|---|
 | `args.list(): List[String]` | The arguments after `--`. |
 | `out.println(text): Unit` | Writes the `String` and a line break to standard output. |
+| `err.println(text): Unit` | Writes the `String` and a line break to standard error. |
+| `input.read(): Result[String]` | All of standard input as text. Every call gives the same text. Fails when the input is not UTF-8. |
+| `env.get(name): Result[Option[String]]` | The value of the environment variable `name`, or `None` when it is not set. A variable that is set to the empty text gives `Some("")`. Fails when no `--env` flag names the variable. |
 | `files.read(path): Result[String]` | The whole file as text. Fails when the file is not UTF-8. |
 | `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, sorted in the order of `<`. Each path starts with `dir` as given: `walk("data")` gives `data/a.txt` and `data/sub/b.txt`. Fails when `dir` is not a directory. |
 | `files.size(path): Result[Int]` | The size of the file in bytes. It works for every file, also one that is not text. Fails for a directory. |
@@ -254,6 +345,7 @@ This is the whole list.
 | `option.or_err(message): Result[T]` | The value, or a failure with the message. |
 | `result.context(message): Result[T]` | Adds a line to a failure. |
 | `error(message): Error` | A new error. |
+| `e.message(): String` | The message of an `Error`. What `context` added comes first, each part followed by `: `. |
 | `json.encode(value): String` | JSON text with no spaces or line breaks, for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The entries of a map and the fields of a record keep their order. `json` needs no import. |
 
 - A string has no `len`, `join`, `starts_with`, `ends_with`, `index_of`,
@@ -264,6 +356,8 @@ This is the whole list.
   builds the result in a `let mut` variable.
 - A map has no `keys`, `entries`, `len`, or `sort`. To sort its entries, copy
   them into a list of records with `for entry in map`, and sort the list.
+- Standard input is read whole. There is no operation that reads one line.
+- The environment cannot be listed or changed.
 - A child process gets the environment and the working directory of the
   program, and an empty standard input.
 
@@ -427,9 +521,67 @@ fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Resul
 }
 ```
 
+### Standard Input, Standard Error, And The Environment
+
+```muga
+// Numbers the lines of standard input. The variable NUMBER_FROM gives the
+// first number. A line of more than 80 characters is reported on standard
+// error, and then the run counts as failed.
+// Run: muga run number.muga --env NUMBER_FROM < notes.txt
+
+fn first_number(env: Env): Result[Int] {
+  match env.get("NUMBER_FROM")? {
+    None => Ok(1),
+    Some(text) => text.to_int().or_err("NUMBER_FROM is not a whole number: `${text}`"),
+  }
+}
+
+fn main(input: Stdin, env: Env, out: Stdout, err: Stderr): Result[Unit] {
+  let first = first_number(env)?
+  let lines = input.read()?.lines()
+  let mut too_long = 0
+  for i in 0..lines.len() {
+    out.println("${first + i} ${lines[i]}")
+    if lines[i].chars().len() > 80 {
+      err.println("line ${first + i} has more than 80 characters")
+      too_long = too_long + 1
+    }
+  }
+  if too_long > 0 {
+    return Err(error("${too_long} of ${lines.len()} lines are too long"))
+  }
+  Ok(unit)
+}
+```
+
+### Going On After A Failure
+
+```muga
+// Prints the number of lines of each file. A file that cannot be read is
+// reported, and the other files are still counted.
+// Run: muga run count.muga --read notes/ -- notes/a.txt notes/b.txt
+
+fn main(files: ReadFiles, args: Args, out: Stdout, err: Stderr): Result[Unit] {
+  let paths = args.list()
+  let mut failed = 0
+  for path in paths {
+    match files.read(path) {
+      Ok(text) => out.println("${text.lines().len()} ${path}"),
+      Err(e) => {
+        err.println(e.message())
+        failed = failed + 1
+      },
+    }
+  }
+  if failed > 0 {
+    return Err(error("${failed} of ${paths.len()} files could not be read"))
+  }
+  Ok(unit)
+}
+```
+
 ## Not In This Version
 
-`match`, `enum`, `import`, `test`, `Float`, constants at the top level,
-functions with type parameters, and a function stored in a variable or
-passed to your own function. Nothing reads standard input or the
-environment, and nothing writes to standard error.
+`import`, `test`, `Float`, constants at the top level, functions with type
+parameters, a variant that holds a value, and a function stored in a
+variable or passed to your own function.

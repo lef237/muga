@@ -1,0 +1,5 @@
+name: app
+port: 8080
+mode: prod
+workers: 4
+debug: false

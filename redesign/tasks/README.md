@@ -1,8 +1,9 @@
 # Muga v1 Task Suite
 
-Status: six of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form the
-slice that the implementation ran first (D-28). Tasks 04, 06, and 08 are the
-first batch of the other seven ([../PLAN.md](../PLAN.md), step 6).
+Status: eight of ten tasks written (2026-12-12). Tasks 01, 02, and 05 form
+the slice that the implementation ran first (D-28). Tasks 04, 06, and 08 are
+the first batch of the other seven, and tasks 07 and 09 the second
+([../PLAN.md](../PLAN.md), step 6).
 
 The task suite is the definition of done for v1 (D-24). The evaluation
 protocol is in D-27.
@@ -28,12 +29,15 @@ NN-short-name/
   against SPEC.md and the proposed defaults, before the implementation had
   what they need. The maintainer accepted those defaults afterwards, each
   as it was proposed (D-45 to D-49).
-- `tests/e2e/tasks.rs` runs every case of the six task files with the
+- The reference solutions of tasks 07 and 09 were written by hand against
+  SPEC.md and the proposed defaults. The maintainer accepted those defaults
+  afterwards, each as it was proposed (D-51 to D-55).
+- `tests/e2e/tasks.rs` runs every case of the eight task files with the
   minimum grants. Task 08 has one more run with wider grants (D-49).
 - The expected outputs were checked against independent programs: on
   2026-12-11 a Python script for tasks 01 and 02, and `git` itself for task
-  05; on 2026-12-12 a Python script for tasks 04, 06, and 08, written from
-  the statements.
+  05; on 2026-12-12 a Python script for tasks 04, 06, and 08, and another
+  one for tasks 07 and 09, each written from the statements.
 - The fixtures are compared byte for byte, and task 04 counts their bytes.
   `.gitattributes` keeps Git from changing their line endings.
 
@@ -49,26 +53,30 @@ The numbers follow the candidate list in [../PLAN.md](../PLAN.md).
 | [04 List the N largest files](./04-largest-files.md) | `--read` | written, runs |
 | [05 Summarize the git log by author](./05-git-log-authors.md) | `--exec` | written, runs |
 | [06 Rename files that match a pattern](./06-rename-files.md) | `--read`, `--write` | written, runs |
-| 07 Search files for a pattern | `--read`, standard input | not written |
+| [07 Search files for a text](./07-search-text.md) | `--read`, standard input | written, runs |
 | [08 Collect `TODO` comments into a report](./08-todo-report.md) | `--read`, `--write` | written, runs |
-| 09 Read settings from environment variables | `--env` | not written |
+| [09 Read settings from environment variables](./09-env-settings.md) | `--env` | written, runs |
 | 10 Fetch JSON with `curl` | `--exec` | not written |
 
 ## Standard Library Operations Used So Far
 
-The operations that the six reference solutions use are listed in
+The operations that the eight reference solutions use are listed in
 [SPEC.md section 14](../SPEC.md#14-standard-library). The part that tasks
 01, 02, and 05 use is the standard library of the slice (D-39). Tasks 04,
-06, and 08 added nine operations (D-46). An operation that no task uses is
-not part of v1 (D-24).
+06, and 08 added nine operations (D-46). Tasks 07 and 09 added four:
+`input.read`, `err.println`, `env.get`, and `e.message` (D-50, D-51). An
+operation that no task uses is not part of v1 (D-24).
 
-## What The Six Tasks Do Not Cover
+## What The Eight Tasks Do Not Cover
 
-The six reference solutions use no `enum`, no `match`, no `self` function,
-no generic function declared by the user, no `import`, no `test` block, and
-no `Env`, `Stdin`, or `Stderr`. The implementation leaves these out until a
-later task needs them. If none of the remaining four tasks needs one of
-them, D-24 says it is not part of v1.
+The eight reference solutions use no `self` function, no generic function
+declared by the user, no `import`, no `test` block, no `Float`, and no
+variant that holds a value in an enum of their own. The implementation
+leaves these out until a later task needs them. If neither of the remaining
+two tasks needs one of them, D-24 says it is not part of v1.
+
+Every capability is covered since the second batch: task 07 takes `Stdin`
+and `Stderr`, and task 09 takes `Env`.
 
 Narrowing is covered since the first batch, because it is part of promise
 3. Task 08 narrows its `ReadFiles` to the source directory and has a run
@@ -161,3 +169,50 @@ settled the question afterwards.
    outside. It cannot skip the file and go on, because nothing reads the
    kind of an `Error` yet. Batch 2 brings that in, and the statement of
    task 08 asks for the failure, so it does not depend on it.
+
+## Findings From The Second Batch
+
+Tasks 07 and 09 needed no change to a settled decision (D-01 to D-50).
+Where a point belonged to an open question, it names the decision that
+settled the question afterwards.
+
+1. **Going on after a failure.** Task 07 reports a file that cannot be read
+   and searches the others. That needs three things at once: `match` on a
+   `Result` (D-52), a way to say what the `Error` says (D-53), and `Stderr`.
+   Point 8 of the first batch expected the kind of an `Error` here. The
+   task needs the message only, and nothing reads the kind.
+2. **The run that reads standard input still has a `--read` grant.** The
+   `main` of task 07 takes `ReadFiles`, so the program does not start
+   without a `--read` flag (D-35), also when it reads no file. The statement
+   says so under the minimum grants. A program cannot ask for a capability
+   only when it needs one.
+3. **A program cannot choose its status.** Tools that search often exit with
+   status 1 when nothing was found. Task 07 exits with 0 then, and with 1
+   only after a failure, because a status is not a result (D-37). The
+   statement names both statuses.
+4. **Two streams, one order.** Task 07 writes the lines that it found to
+   standard output and its reports to standard error. The checks compare
+   each stream alone. For someone who reads both in one terminal, a line on
+   standard error is written after everything that the program printed
+   before it (D-51).
+5. **An arm with two steps.** The arm of task 07 that reports a failure also
+   counts it. An arm is therefore an expression or a block (D-54). The
+   reference solution did not need a second function for it.
+6. **An enum of three names.** Task 09 keeps the mode as
+   `enum Mode { Dev, Test, Prod }`. Two defaults depend on the mode, and the
+   `match` for each is three lines. No variant holds a value, so the
+   implementation has only that part of D-21 (D-24).
+7. **A `Result` of an `Option`.** `env.get(name)?` handles the missing
+   grant, and the `match` handles the variable that is not set (D-50). The
+   reference solution never writes a nested pattern (D-52).
+8. **A value of an enum has no text.** Task 09 prints the mode, so it has a
+   function `mode_name` with a `match`. An enum cannot be interpolated or
+   compared. Watch whether agents reach for `"${mode}"` or `mode == Prod`.
+   Both are compile errors that show the `match`.
+9. **The empty text is a value.** `APP_NAME=` sets the variable. Task 09
+   states that this is not valid, and `env.get` gives `Some("")`, so the
+   program tells it apart from a variable that is not set (D-51).
+10. **A missing `--env` flag is a failure at run time.** The check for a
+    grant of a capability happens before the program starts, and the check
+    for one variable happens at the access (D-35). Task 09 has a run for
+    each.

@@ -32,6 +32,9 @@ pub fn check(
         diagnostics,
         records: Vec::new(),
         record_ids: HashMap::new(),
+        enums: Vec::new(),
+        enum_ids: HashMap::new(),
+        variants: HashMap::new(),
         functions: Vec::new(),
         globals: HashMap::new(),
         unifier: Unifier::default(),
@@ -54,6 +57,7 @@ pub fn check(
             .globals
             .insert(name.to_string(), Global::Module(name));
     }
+    checker.declare_enums(module);
     checker.declare_records(module);
     checker.declare_functions(module);
     let main = checker.main(module);
@@ -61,7 +65,7 @@ pub fn check(
     let mut functions = Vec::new();
     let declarations = module.items.iter().filter_map(|item| match item {
         ast::Item::Fn(function) => Some(function),
-        ast::Item::Record(_) => None,
+        ast::Item::Record(_) | ast::Item::Enum(_) => None,
     });
     for (id, function) in declarations.enumerate() {
         functions.push(checker.function(function, id));
@@ -102,6 +106,34 @@ struct RecordInfo {
     fields: Vec<(String, Type)>,
 }
 
+struct EnumInfo {
+    name: String,
+    span: Span,
+    /// The names of the variants, in the order of the declaration.
+    variants: Vec<String>,
+}
+
+/// What the subject of a `match` is, which decides the variants that its
+/// arms name.
+enum Family {
+    /// An `Option` of this type.
+    Option(Type),
+    /// A `Result` of this type.
+    Result(Type),
+    /// An enum that the program declares.
+    Enum(usize),
+    /// The subject has a mistake that is reported.
+    Unknown,
+}
+
+/// What the arms of one `match` have named so far.
+struct Coverage {
+    /// The variants of the subject, and whether an arm names each.
+    variants: Vec<(String, bool)>,
+    /// Whether an arm for `_` came.
+    any: bool,
+}
+
 struct FunctionInfo {
     span: Span,
     params: Vec<Type>,
@@ -123,6 +155,8 @@ enum LocalKind {
     Param,
     LoopVar,
     LambdaParam,
+    /// The name that a pattern gives the value of a variant.
+    Pattern,
     /// A value that an anonymous function copied from the function around
     /// it.
     Capture,
@@ -229,6 +263,11 @@ struct Checker<'a> {
     diagnostics: &'a mut Vec<Diagnostic>,
     records: Vec<RecordInfo>,
     record_ids: HashMap<String, usize>,
+    enums: Vec<EnumInfo>,
+    enum_ids: HashMap<String, usize>,
+    /// The enum and the position of each variant that the program declares.
+    /// A variant name means one thing in a file (D-29).
+    variants: HashMap<String, (usize, usize)>,
     functions: Vec<FunctionInfo>,
     globals: HashMap<String, Global>,
     unifier: Unifier,
@@ -295,6 +334,7 @@ impl Checker<'_> {
                 format!("Entry[{}, {}]", self.show(&key), self.show(&value))
             }
             Type::Record(id) => self.records[id].name.clone(),
+            Type::Enum(id) => self.enums[id].name.clone(),
             Type::Fn(params, ret) => {
                 let params: Vec<String> = params.iter().map(|param| self.show(param)).collect();
                 format!("fn({}): {}", params.join(", "), self.show(&ret))
@@ -316,13 +356,103 @@ impl Checker<'_> {
 
     // ----- declarations -----
 
+    fn declare_enums(&mut self, module: &ast::Module) {
+        let declarations: Vec<&ast::EnumDecl> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Enum(declaration) => Some(declaration),
+                ast::Item::Fn(_) | ast::Item::Record(_) => None,
+            })
+            .collect();
+        for declaration in &declarations {
+            let name = &declaration.name;
+            let id = self.enums.len();
+            if is_builtin_type_name(&name.name) {
+                self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "`{}` is a built-in name, and an enum cannot take it",
+                        name.name
+                    ),
+                );
+            } else if let Some(&earlier) = self.enum_ids.get(&name.name) {
+                let line = self.line_of(self.enums[earlier].span);
+                self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "the enum `{}` is already declared on line {line}",
+                        name.name
+                    ),
+                );
+            } else {
+                self.enum_ids.insert(name.name.clone(), id);
+            }
+            let mut variants: Vec<String> = Vec::new();
+            for variant in &declaration.variants {
+                let taken = if is_builtin_type_name(&variant.name) {
+                    Some(format!(
+                        "`{}` is a built-in name, and a variant cannot take it",
+                        variant.name
+                    ))
+                } else if variants.contains(&variant.name) {
+                    Some(format!(
+                        "the enum `{}` already has a variant `{}`",
+                        name.name, variant.name
+                    ))
+                } else {
+                    // A variant is written without the name of its enum, so
+                    // its name means one thing in a file (D-29).
+                    self.variants.get(&variant.name).map(|&(owner, _)| {
+                        format!(
+                            "`{}` is already a variant of the enum `{}`, and the name of a variant means one thing in a file",
+                            variant.name, self.enums[owner].name
+                        )
+                    })
+                };
+                if let Some(message) = taken {
+                    self.error(Code::Duplicate, variant.span, message);
+                    continue;
+                }
+                self.variants
+                    .insert(variant.name.clone(), (id, variants.len()));
+                variants.push(variant.name.clone());
+            }
+            // A duplicate still gets an entry, so that indexes line up with
+            // the declarations.
+            self.enums.push(EnumInfo {
+                name: name.name.clone(),
+                span: name.span,
+                variants,
+            });
+        }
+        // A type and a variant with one name would be told apart only by
+        // what follows the name.
+        for declaration in &declarations {
+            for variant in &declaration.variants {
+                if self.enum_ids.contains_key(&variant.name) {
+                    self.error(
+                        Code::Duplicate,
+                        variant.span,
+                        format!(
+                            "`{}` is the name of an enum, and a variant cannot take it",
+                            variant.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     fn declare_records(&mut self, module: &ast::Module) {
         let declarations: Vec<&ast::RecordDecl> = module
             .items
             .iter()
             .filter_map(|item| match item {
                 ast::Item::Record(record) => Some(record),
-                ast::Item::Fn(_) => None,
+                ast::Item::Fn(_) | ast::Item::Enum(_) => None,
             })
             .collect();
         for record in &declarations {
@@ -334,6 +464,22 @@ impl Checker<'_> {
                     format!(
                         "`{}` is a built-in name, and a record cannot take it",
                         name.name
+                    ),
+                );
+            } else if let Some(&earlier) = self.enum_ids.get(&name.name) {
+                let line = self.line_of(self.enums[earlier].span);
+                self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!("`{}` is also declared as an enum on line {line}", name.name),
+                );
+            } else if let Some(&(owner, _)) = self.variants.get(&name.name) {
+                self.error(
+                    Code::Duplicate,
+                    name.span,
+                    format!(
+                        "`{}` is a variant of the enum `{}`, and a record cannot take its name",
+                        name.name, self.enums[owner].name
                     ),
                 );
             } else if let Some(&earlier) = self.record_ids.get(&name.name) {
@@ -482,7 +628,7 @@ impl Checker<'_> {
         // Functions are numbered in the order of their declarations.
         let mut declarations = module.items.iter().filter_map(|item| match item {
             ast::Item::Fn(function) => Some(function),
-            ast::Item::Record(_) => None,
+            ast::Item::Record(_) | ast::Item::Enum(_) => None,
         });
         let names: Vec<&str> = match declarations.nth(id) {
             Some(function) => function
@@ -553,6 +699,9 @@ impl Checker<'_> {
                 }
                 if let Some(&id) = self.record_ids.get(name) {
                     return self.type_without_args(expr, Type::Record(id));
+                }
+                if let Some(&id) = self.enum_ids.get(name) {
+                    return self.type_without_args(expr, Type::Enum(id));
                 }
                 self.unknown_type(expr);
                 return Type::Unknown;
@@ -732,6 +881,14 @@ impl Checker<'_> {
                     format!("the parameter `{name}` is never used"),
                 )
                 .with_fix("remove the parameter"),
+                LocalKind::Pattern if !local.used => Diagnostic::new(
+                    Code::UnusedBinding,
+                    local.span,
+                    format!("`{name}` is never used"),
+                )
+                .with_fix(format!(
+                    "write `_` in place of `{name}` when the arm does not need the value"
+                )),
                 _ => continue,
             };
             self.diagnostics.push(diagnostic);
@@ -1082,6 +1239,18 @@ impl Checker<'_> {
                 name.span,
                 format!("`{name_text}` is a loop variable, and it cannot be reassigned"),
             )),
+            LocalKind::Pattern => Some(
+                Diagnostic::new(
+                    Code::NotAssignable,
+                    name.span,
+                    format!(
+                        "`{name_text}` is named by a pattern, and such a name cannot be reassigned"
+                    ),
+                )
+                .with_fix(format!(
+                    "copy it into a variable first, as in `let mut current = {name_text}`"
+                )),
+            ),
             LocalKind::Capture => Some(
                 Diagnostic::new(
                     Code::NotAssignable,
@@ -1402,6 +1571,7 @@ impl Checker<'_> {
                 let value = self.expect(value, &ret);
                 (K::Return(Box::new(value)), Type::Never)
             }
+            ast::ExprKind::Match { subject, arms } => self.match_expr(subject, arms, span, hint),
             ast::ExprKind::Break => self.loop_exit("break", K::Break, span),
             ast::ExprKind::Continue => self.loop_exit("continue", K::Continue, span),
             ast::ExprKind::Lambda { params, body } => {
@@ -1502,6 +1672,10 @@ impl Checker<'_> {
                     Type::Result(_) => {
                         diagnostic.with_fix(format!("add `?` to pass a failure on: `{text}?`"))
                     }
+                    Type::Error => diagnostic.with_fix(format!("write `{text}.message()`")),
+                    Type::Enum(_) => diagnostic.with_fix(
+                        "write a function that gives the text of each variant, with `match`",
+                    ),
                     _ => diagnostic.with_fix("convert the value to text first"),
                 });
             }
@@ -1597,7 +1771,34 @@ impl Checker<'_> {
                 (K::Unit, Type::Unknown)
             }
             (other, args) => {
-                let diagnostic = if self.record_ids.contains_key(other) {
+                if let Some(&(enumeration, variant)) = self.variants.get(other) {
+                    let Some(args) = args else {
+                        return (K::Variant(variant), Type::Enum(enumeration));
+                    };
+                    self.report(
+                        Diagnostic::new(
+                            Code::ArgumentCount,
+                            span,
+                            format!("the variant `{other}` holds no value"),
+                        )
+                        .with_fix(format!("write `{other}`")),
+                    );
+                    self.check_all(args);
+                    return (K::Unit, Type::Unknown);
+                }
+                let diagnostic = if let Some(&id) = self.enum_ids.get(other) {
+                    let diagnostic = Diagnostic::new(
+                        Code::WrongOperation,
+                        span,
+                        format!("`{other}` is an enum, and a value of it is one of its variants"),
+                    );
+                    match self.enums[id].variants.first() {
+                        Some(first) => {
+                            diagnostic.with_fix(format!("write a variant alone, as in `{first}`"))
+                        }
+                        None => diagnostic,
+                    }
+                } else if self.record_ids.contains_key(other) {
                     Diagnostic::new(
                         Code::WrongOperation,
                         span,
@@ -1613,19 +1814,29 @@ impl Checker<'_> {
                     )
                     .with_fix(format!("write `{lower}`"))
                 } else {
-                    Diagnostic::new(
-                        Code::UnknownName,
-                        name.span,
-                        format!(
-                            "`{other}` is not a variant: the variants are `Ok`, `Err`, `Some`, and `None`"
-                        ),
-                    )
+                    self.unknown_variant(name)
                 };
                 self.report(diagnostic);
                 self.check_all(args.unwrap_or_default());
                 (K::Unit, Type::Unknown)
             }
         }
+    }
+
+    fn unknown_variant(&self, name: &ast::Ident) -> Diagnostic {
+        let declared = if self.variants.is_empty() {
+            ""
+        } else {
+            ", and those of the enums in this file"
+        };
+        Diagnostic::new(
+            Code::UnknownName,
+            name.span,
+            format!(
+                "`{}` is not a variant: the variants are `Ok`, `Err`, `Some`, and `None`{declared}",
+                name.name
+            ),
+        )
     }
 
     /// The value inside `Err(...)`, which must be an `Error` (D-29).
@@ -1882,7 +2093,7 @@ impl Checker<'_> {
                 } else {
                     "`Int`, `Bool`, and `String`"
                 };
-                self.error(
+                let diagnostic = Diagnostic::new(
                     Code::Comparison,
                     span,
                     format!(
@@ -1890,6 +2101,12 @@ impl Checker<'_> {
                         op.symbol()
                     ),
                 );
+                self.report(match other {
+                    Type::Enum(_) | Type::Option(_) | Type::Result(_) => {
+                        diagnostic.with_fix("use `match` to tell the variants apart")
+                    }
+                    _ => diagnostic,
+                });
             }
         }
         true
@@ -2581,6 +2798,345 @@ impl Checker<'_> {
         (kind, ty)
     }
 
+    // ----- `match` -----
+
+    fn match_expr(
+        &mut self,
+        subject: &ast::Expr,
+        arms: &[ast::Arm],
+        span: Span,
+        hint: Option<&Type>,
+    ) -> (K, Type) {
+        let keyword = Span::new(span.start, span.start + "match".len());
+        let (subject_ir, subject_ty) = self.value(subject, None);
+        let family = self.match_family(&subject_ty, arms, subject.span);
+        let names: Vec<String> = match &family {
+            Family::Option(_) => vec!["Some".to_string(), "None".to_string()],
+            Family::Result(_) => vec!["Ok".to_string(), "Err".to_string()],
+            Family::Enum(id) => self.enums[*id].variants.clone(),
+            Family::Unknown => Vec::new(),
+        };
+        let mut coverage = Coverage {
+            variants: names.into_iter().map(|name| (name, false)).collect(),
+            any: false,
+        };
+        // The type of the arms that give a value.
+        let mut value_type: Option<Type> = None;
+        let mut arms_ir = Vec::new();
+        for arm in arms {
+            self.context().scopes.push(Vec::new());
+            let pattern = self.pattern(&arm.pattern, &family, &subject_ty, &mut coverage);
+            let (body, ty, value_span) = match &arm.body {
+                ast::ArmBody::Expr(value) => {
+                    let (value_ir, ty) = self.expr(value, hint);
+                    let body = ir::Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(value_ir)),
+                    };
+                    (body, ty, value.span)
+                }
+                ast::ArmBody::Block(block) => {
+                    let (body, ty) = self.block(block, hint);
+                    let value_span = match block.stmts.last() {
+                        Some(ast::Stmt::Expr(tail)) => tail.span,
+                        _ => block.span,
+                    };
+                    (body, ty, value_span)
+                }
+            };
+            self.context().scopes.pop();
+            // An arm that leaves the function or the loop fits whatever the
+            // other arms give (D-36).
+            if self.resolve(&ty) != Type::Never {
+                match &value_type {
+                    None => value_type = Some(ty),
+                    Some(first) => {
+                        if !self.unifier.unify(&ty, first) {
+                            let message = format!(
+                                "this arm gives a value of type `{}`, and the arms before it give `{}`",
+                                self.show(&ty),
+                                self.show(first)
+                            );
+                            self.report(
+                                Diagnostic::new(Code::TypeMismatch, value_span, message).with_fix(
+                                    "every arm of a `match` gives a value of the same type",
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            arms_ir.push(ir::Arm { pattern, body });
+        }
+        self.check_coverage(&coverage, &family, arms, keyword);
+        let kind = K::Match {
+            subject: Box::new(subject_ir),
+            arms: arms_ir,
+        };
+        if arms.is_empty() {
+            return (kind, Type::Unknown);
+        }
+        (kind, value_type.unwrap_or(Type::Never))
+    }
+
+    /// What the subject of a `match` is. Its type says so. When nothing has
+    /// determined the type yet, the first variant that an arm names does.
+    fn match_family(&mut self, subject_ty: &Type, arms: &[ast::Arm], span: Span) -> Family {
+        match self.resolve(subject_ty) {
+            Type::Option(inner) => Family::Option(*inner),
+            Type::Result(ok) => Family::Result(*ok),
+            Type::Enum(id) => Family::Enum(id),
+            Type::Unknown => Family::Unknown,
+            Type::Var(_) => {
+                let named = arms.iter().find_map(|arm| match &arm.pattern.kind {
+                    ast::PatternKind::Variant { name, .. } => Some(name.name.as_str()),
+                    ast::PatternKind::Any => None,
+                });
+                let (family, ty) = match named {
+                    Some("Some" | "None") => {
+                        let inner = self.fresh(span, Origin::Inferred);
+                        (Family::Option(inner.clone()), Type::option(inner))
+                    }
+                    Some("Ok" | "Err") => {
+                        let ok = self.fresh(span, Origin::Inferred);
+                        (Family::Result(ok.clone()), Type::result(ok))
+                    }
+                    Some(other) => match self.variants.get(other) {
+                        Some(&(id, _)) => (Family::Enum(id), Type::Enum(id)),
+                        None => (Family::Unknown, Type::Unknown),
+                    },
+                    None => (Family::Unknown, Type::Unknown),
+                };
+                // The type is a variable, so this gives it its type. With
+                // the unknown type it is settled, and the arms report why.
+                self.unifier.unify(subject_ty, &ty);
+                family
+            }
+            other => {
+                let shown = self.show(&other);
+                let diagnostic = Diagnostic::new(
+                    Code::WrongOperation,
+                    span,
+                    format!(
+                        "`match` takes a value of an enum, an `Option`, or a `Result`, and this has the type `{shown}`"
+                    ),
+                );
+                self.report(match other {
+                    Type::Int | Type::String | Type::Bool => diagnostic.with_fix(
+                        "compare the value in an `if` chain, as in `if x == 1 { ... } else if x == 2 { ... } else { ... }`",
+                    ),
+                    _ => diagnostic,
+                });
+                Family::Unknown
+            }
+        }
+    }
+
+    /// Checks one pattern against the subject, and declares the name that
+    /// it gives the value of the variant.
+    fn pattern(
+        &mut self,
+        pattern: &ast::Pattern,
+        family: &Family,
+        subject_ty: &Type,
+        coverage: &mut Coverage,
+    ) -> ir::Pattern {
+        if coverage.any {
+            self.report(
+                Diagnostic::new(
+                    Code::MatchArms,
+                    pattern.span,
+                    "this arm is never reached: the arm for `_` above it takes every value",
+                )
+                .with_fix("put the arm for `_` last"),
+            );
+        }
+        let (name, value) = match &pattern.kind {
+            ast::PatternKind::Any => {
+                let all_named = !coverage.variants.is_empty()
+                    && coverage.variants.iter().all(|(_, named)| *named);
+                if all_named && !coverage.any {
+                    self.report(
+                        Diagnostic::new(
+                            Code::MatchArms,
+                            pattern.span,
+                            "this arm is never reached: the arms above it name every variant",
+                        )
+                        .with_fix("remove the arm for `_`"),
+                    );
+                }
+                coverage.any = true;
+                return ir::Pattern::Any;
+            }
+            ast::PatternKind::Variant { name, value } => (name, value.as_ref()),
+        };
+        let position = coverage
+            .variants
+            .iter()
+            .position(|(variant, _)| variant == &name.name);
+        let Some(position) = position else {
+            let known = matches!(name.name.as_str(), "Ok" | "Err" | "Some" | "None")
+                || self.variants.contains_key(&name.name);
+            match family {
+                // The mistake in the subject is reported. A name that is no
+                // variant at all is another mistake.
+                Family::Unknown if known => {}
+                Family::Unknown => {
+                    let diagnostic = self.unknown_variant(name);
+                    self.report(diagnostic);
+                }
+                _ => {
+                    let shown = self.show(subject_ty);
+                    let variants = coverage
+                        .variants
+                        .iter()
+                        .map(|(variant, _)| variant.as_str());
+                    let message = format!(
+                        "`{}` is not a variant of `{shown}`{}",
+                        name.name,
+                        listed("; its variants are ", variants)
+                    );
+                    self.error(Code::UnknownName, name.span, message);
+                }
+            }
+            self.bind_without_type(value);
+            return ir::Pattern::Any;
+        };
+        if std::mem::replace(&mut coverage.variants[position].1, true) {
+            self.report(
+                Diagnostic::new(
+                    Code::MatchArms,
+                    pattern.span,
+                    format!(
+                        "this arm is never reached: an arm above it is for `{}` too",
+                        name.name
+                    ),
+                )
+                .with_fix("keep one arm for each variant"),
+            );
+        }
+        // The type of the value that the variant holds, when it holds one.
+        let held = match (family, position) {
+            (Family::Option(inner), 0) => Some(inner.clone()),
+            (Family::Result(ok), 0) => Some(ok.clone()),
+            (Family::Result(_), _) => Some(Type::Error),
+            _ => None,
+        };
+        let slot = match (held, value) {
+            (Some(ty), Some(ast::Binding::Name(bound))) => {
+                Some(self.declare(bound, ty, LocalKind::Pattern))
+            }
+            (Some(_), Some(ast::Binding::Ignored)) => None,
+            (Some(_), None) => {
+                self.report(
+                    Diagnostic::new(
+                        Code::Pattern,
+                        pattern.span,
+                        format!("`{}` holds a value, and the pattern must say what to do with it", name.name),
+                    )
+                    .with_fix(format!(
+                        "write `{0}(value)` to name the value, or `{0}(_)` when the arm does not need it",
+                        name.name
+                    )),
+                );
+                None
+            }
+            (None, Some(_)) => {
+                self.report(
+                    Diagnostic::new(
+                        Code::Pattern,
+                        pattern.span,
+                        format!("the variant `{}` holds no value", name.name),
+                    )
+                    .with_fix(format!("write `{}`", name.name)),
+                );
+                self.bind_without_type(value);
+                None
+            }
+            (None, None) => None,
+        };
+        match (family, position) {
+            (Family::Option(_), 0) => ir::Pattern::Some(slot),
+            (Family::Option(_), _) => ir::Pattern::None,
+            (Family::Result(_), 0) => ir::Pattern::Ok(slot),
+            (Family::Result(_), _) => ir::Pattern::Err(slot),
+            (Family::Enum(_), position) => ir::Pattern::Variant(position),
+            (Family::Unknown, _) => ir::Pattern::Any,
+        }
+    }
+
+    /// Declares the name of a pattern that has a mistake, so that the arm
+    /// can still be checked. The name gets the unknown type, which fits
+    /// every type. That is safe only because the mistake is reported and
+    /// the program does not run: if nothing is reported, the checker itself
+    /// is wrong, and it says so.
+    fn bind_without_type(&mut self, value: Option<&ast::Binding>) {
+        let Some(ast::Binding::Name(bound)) = value else {
+            return;
+        };
+        if self.diagnostics.is_empty() {
+            self.error(
+                Code::Internal,
+                bound.span,
+                "muga could not check this pattern; please report this",
+            );
+        }
+        let slot = self.declare(bound, Type::Unknown, LocalKind::Pattern);
+        self.context().locals[slot].used = true;
+    }
+
+    /// Checks that the arms of a `match` name every variant, or end with
+    /// an arm for `_` (D-21).
+    fn check_coverage(
+        &mut self,
+        coverage: &Coverage,
+        family: &Family,
+        arms: &[ast::Arm],
+        keyword: Span,
+    ) {
+        if arms.is_empty() {
+            self.report(
+                Diagnostic::new(Code::MatchArms, keyword, "this `match` has no arm")
+                    .with_fix("add an arm for each variant, as in `Some(value) => ...,`"),
+            );
+            return;
+        }
+        let names_a_variant = arms
+            .iter()
+            .any(|arm| matches!(arm.pattern.kind, ast::PatternKind::Variant { .. }));
+        if !names_a_variant {
+            self.report(
+                Diagnostic::new(
+                    Code::MatchArms,
+                    keyword,
+                    "this `match` names no variant, so its arm for `_` always runs",
+                )
+                .with_fix("remove the `match`, and keep what the arm does"),
+            );
+            return;
+        }
+        if coverage.any || matches!(family, Family::Unknown) {
+            return;
+        }
+        let missing = coverage
+            .variants
+            .iter()
+            .filter(|(_, named)| !named)
+            .map(|(variant, _)| variant.as_str());
+        let missing = listed("", missing);
+        if missing.is_empty() {
+            return;
+        }
+        self.report(
+            Diagnostic::new(
+                Code::MatchArms,
+                keyword,
+                format!("this `match` has no arm for {missing}"),
+            )
+            .with_fix("add an arm for each, or `_ => ...` as the last arm for all the others"),
+        );
+    }
+
     fn lambda(
         &mut self,
         params: &[ast::Ident],
@@ -3268,6 +3824,484 @@ fn work(): Int {
         assert_eq!(codes(&diagnostics), vec![Code::NotAssignable]);
     }
 
+    /// A file with the enum `Mode`, and a function `work` that has `mode`,
+    /// `found: Option[Int]`, `loaded: Result[String]`, and `out`, and
+    /// returns `Result[Unit]`.
+    fn diagnose_match(body: &str) -> Vec<Diagnostic> {
+        diagnose(&format!(
+            "enum Mode {{\n  Dev,\n  Test,\n  Prod,\n}}\n\nfn work(mode: Mode, found: Option[Int], loaded: Result[String], out: Stdout): Result[Unit] {{\n{body}\n  Ok(unit)\n}}\n"
+        ))
+    }
+
+    /// Uses every parameter of `diagnose_match`, so that a test can leave
+    /// some of them alone.
+    const USES_ALL: &str = "  out.println(match mode {\n    Dev => \"dev\",\n    _ => \"other\",\n  })\n  out.println(\"${found.or(0)} ${loaded.context(\"x\")?}\")";
+
+    #[test]
+    fn a_match_gives_the_value_of_the_arm_that_fits() {
+        let correct = diagnose_match(
+            "  let name = match mode {\n    Dev => \"dev\",\n    Test => \"test\",\n    Prod => \"prod\",\n  }\n  let count = match found {\n    Some(n) => n + 1,\n    None => 0,\n  }\n  let text = match loaded {\n    Ok(text) => text,\n    Err(e) => return Err(e),\n  }\n  out.println(\"${name} ${count} ${text}\")",
+        );
+        assert!(correct.is_empty(), "{correct:#?}");
+        // An arm can be a block, and `_` stands for the other variants and
+        // for a value that the arm does not need.
+        let blocks = diagnose_match(&format!(
+            "{USES_ALL}\n  match loaded {{\n    Ok(_) => {{\n      out.println(\"read\")\n    }},\n    Err(e) => out.println(e.message()),\n  }}\n  for n in 0..3 {{\n    match found {{\n      Some(limit) => {{\n        if n > limit {{\n          break\n        }}\n      }},\n      None => continue,\n    }}\n  }}"
+        ));
+        assert!(blocks.is_empty(), "{blocks:#?}");
+    }
+
+    #[test]
+    fn the_arms_of_a_match_name_every_variant_once() {
+        let with = |arms: &str| {
+            diagnose_match(&format!(
+                "{USES_ALL}\n  out.println(match mode {{\n{arms}\n  }})"
+            ))
+        };
+        expect_one(
+            &with("    Dev => \"dev\","),
+            Code::MatchArms,
+            "this `match` has no arm for `Test` and `Prod`",
+            "`_ => ...` as the last arm",
+        );
+        expect_one(
+            &with("    Dev => \"a\",\n    Test => \"b\",\n    Dev => \"c\",\n    Prod => \"d\","),
+            Code::MatchArms,
+            "never reached: an arm above it is for `Dev` too",
+            "one arm for each variant",
+        );
+        expect_one(
+            &with("    _ => \"a\",\n    Dev => \"b\","),
+            Code::MatchArms,
+            "never reached: the arm for `_` above it takes every value",
+            "put the arm for `_` last",
+        );
+        expect_one(
+            &with("    Dev => \"a\",\n    Test => \"b\",\n    Prod => \"c\",\n    _ => \"d\","),
+            Code::MatchArms,
+            "never reached: the arms above it name every variant",
+            "remove the arm for `_`",
+        );
+        expect_one(
+            &with("    _ => \"a\","),
+            Code::MatchArms,
+            "names no variant",
+            "remove the `match`",
+        );
+        expect_one(
+            &diagnose_match(&format!("{USES_ALL}\n  match mode {{\n  }}")),
+            Code::MatchArms,
+            "this `match` has no arm",
+            "add an arm for each variant",
+        );
+        // The same holds for the two built-in enums.
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  out.println(match found {{\n    Some(n) => \"${{n}}\",\n  }})"
+            )),
+            Code::MatchArms,
+            "no arm for `None`",
+            "add an arm",
+        );
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  out.println(match loaded {{\n    Ok(text) => text,\n  }})"
+            )),
+            Code::MatchArms,
+            "no arm for `Err`",
+            "add an arm",
+        );
+    }
+
+    #[test]
+    fn a_pattern_names_a_variant_of_the_value() {
+        let with = |subject: &str, arm: &str| {
+            diagnose_match(&format!(
+                "{USES_ALL}\n  out.println(match {subject} {{\n    {arm}\n    _ => \"other\",\n  }})"
+            ))
+        };
+        expect_one(
+            &with("found", "Ok(n) => \"${n}\","),
+            Code::UnknownName,
+            "`Ok` is not a variant of `Option[Int]`; its variants are `Some` and `None`",
+            "",
+        );
+        expect_one(
+            &with("mode", "Some(n) => \"${n}\","),
+            Code::UnknownName,
+            "`Some` is not a variant of `Mode`; its variants are `Dev`, `Test`, and `Prod`",
+            "",
+        );
+        expect_one(
+            &with("mode", "Stage => \"stage\","),
+            Code::UnknownName,
+            "`Stage` is not a variant of `Mode`",
+            "",
+        );
+        expect_one(
+            &with("found", "Some => \"some\","),
+            Code::Pattern,
+            "`Some` holds a value",
+            "`Some(_)` when the arm does not need it",
+        );
+        expect_one(
+            &with("found", "None(n) => \"${n}\","),
+            Code::Pattern,
+            "the variant `None` holds no value",
+            "write `None`",
+        );
+        expect_one(
+            &with("mode", "Dev(n) => \"${n}\","),
+            Code::Pattern,
+            "the variant `Dev` holds no value",
+            "write `Dev`",
+        );
+        // `match` tells variants apart. It does not compare other values.
+        expect_one(
+            &with("found.or(0)", "Dev => \"dev\","),
+            Code::WrongOperation,
+            "`match` takes a value of an enum, an `Option`, or a `Result`, and this has the type `Int`",
+            "in an `if` chain",
+        );
+        expect_one(
+            &with("[mode]", "Dev => \"dev\","),
+            Code::WrongOperation,
+            "this has the type `List[Mode]`",
+            "",
+        );
+    }
+
+    #[test]
+    fn a_name_from_a_pattern_follows_the_rules_of_names() {
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  match loaded {{\n    Ok(text) => out.println(text),\n    Err(e) => out.println(\"failed\"),\n  }}"
+            )),
+            Code::UnusedBinding,
+            "`e` is never used",
+            "write `_` in place of `e`",
+        );
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  match found {{\n    Some(mode) => out.println(\"${{mode}}\"),\n    None => out.println(\"none\"),\n  }}"
+            )),
+            Code::AlreadyDeclared,
+            "`mode` is already declared",
+            "choose another name",
+        );
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  match found {{\n    Some(n) => {{\n      n = n + 1\n      out.println(\"${{n}}\")\n    }},\n    None => out.println(\"none\"),\n  }}"
+            )),
+            Code::NotAssignable,
+            "`n` is named by a pattern",
+            "let mut current = n",
+        );
+        // The name ends with its arm.
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  match found {{\n    Some(n) => out.println(\"${{n}}\"),\n    None => out.println(\"none\"),\n  }}\n  out.println(\"${{n}}\")"
+            )),
+            Code::UnknownName,
+            "`n` is not declared",
+            "",
+        );
+        // So two arms can use one name.
+        let twice = diagnose_match(&format!(
+            "{USES_ALL}\n  match found {{\n    Some(n) => out.println(\"${{n}}\"),\n    None => out.println(\"none\"),\n  }}\n  match loaded {{\n    Ok(n) => out.println(n),\n    Err(n) => out.println(n.message()),\n  }}"
+        ));
+        assert!(twice.is_empty(), "{twice:#?}");
+    }
+
+    #[test]
+    fn the_arms_of_a_match_give_one_type() {
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  let shown = match found {{\n    Some(n) => n,\n    None => \"none\",\n  }}\n  out.println(\"${{shown}}\")"
+            )),
+            Code::TypeMismatch,
+            "this arm gives a value of type `String`, and the arms before it give `Int`",
+            "the same type",
+        );
+        // An arm that leaves the function fits the other arms, and what the
+        // `match` gives has the type of the arms that give a value.
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  let n = match found {{\n    None => return Ok(unit),\n    Some(n) => n,\n  }}\n  out.println(n)"
+            )),
+            Code::TypeMismatch,
+            "expected `String`, found `Int`",
+            "${n}",
+        );
+        // A value that is not used is reported, as it is outside a `match`.
+        expect_one(
+            &diagnose_match(&format!(
+                "{USES_ALL}\n  match found {{\n    Some(n) => n,\n    None => 0,\n  }}"
+            )),
+            Code::DiscardedValue,
+            "this value of type `Int` is not used",
+            "bind it with `let`",
+        );
+    }
+
+    #[test]
+    fn an_enum_is_declared_once_and_its_values_are_its_variants() {
+        let declared = |declarations: &str| {
+            diagnose(&format!(
+                "{declarations}\n\nfn work(out: Stdout): Result[Unit] {{\n  out.println(\"x\")\n  Ok(unit)\n}}\n"
+            ))
+        };
+        for (declarations, message) in [
+            (
+                "enum Mode { Dev }\nenum Mode { Prod }",
+                "the enum `Mode` is already declared on line 1",
+            ),
+            (
+                "enum Mode { Dev, Dev }",
+                "the enum `Mode` already has a variant `Dev`",
+            ),
+            (
+                "enum Mode { Dev }\nenum Stage { Dev }",
+                "`Dev` is already a variant of the enum `Mode`",
+            ),
+            (
+                "enum Mode { Dev, None }",
+                "`None` is a built-in name, and a variant cannot take it",
+            ),
+            (
+                "enum String { Dev }",
+                "`String` is a built-in name, and an enum cannot take it",
+            ),
+            (
+                "enum Mode { Dev, Mode }",
+                "`Mode` is the name of an enum, and a variant cannot take it",
+            ),
+            (
+                "enum Mode { Dev }\nrecord Mode { n: Int }",
+                "`Mode` is also declared as an enum on line 1",
+            ),
+            (
+                "enum Mode { Dev }\nrecord Dev { n: Int }",
+                "`Dev` is a variant of the enum `Mode`, and a record cannot take its name",
+            ),
+        ] {
+            expect_one(&declared(declarations), Code::Duplicate, message, "");
+        }
+
+        let used = |body: &str| diagnose_match(&format!("{USES_ALL}\n{body}"));
+        expect_one(
+            &used("  out.println(match Mode {\n    Dev => \"dev\",\n    _ => \"other\",\n  })"),
+            Code::WrongOperation,
+            "`Mode` is an enum, and a value of it is one of its variants",
+            "as in `Dev`",
+        );
+        expect_one(
+            &used("  out.println(match Dev(1) {\n    Dev => \"dev\",\n    _ => \"other\",\n  })"),
+            Code::ArgumentCount,
+            "the variant `Dev` holds no value",
+            "write `Dev`",
+        );
+        expect_one(
+            &used("  out.println(match Stage {\n    Dev => \"dev\",\n    _ => \"other\",\n  })"),
+            Code::UnknownName,
+            "`Stage` is not a variant: the variants are `Ok`, `Err`, `Some`, and `None`, and those of the enums in this file",
+            "",
+        );
+        // A value of an enum is told apart with `match`, and it has no text
+        // of its own.
+        expect_one(
+            &used("  if mode == Dev {\n    out.println(\"dev\")\n  }"),
+            Code::Comparison,
+            "these are `Mode`",
+            "use `match`",
+        );
+        expect_one(
+            &used("  out.println(\"${mode}\")"),
+            Code::Interpolation,
+            "this has the type `Mode`",
+            "with `match`",
+        );
+        expect_one(
+            &used("  out.println(json.encode([mode]))"),
+            Code::JsonValue,
+            "because it holds a `Mode`",
+            "`json.encode` takes",
+        );
+        expect_one(
+            &used("  out.println(\"${loaded}\")"),
+            Code::Interpolation,
+            "this has the type `Result[String]`",
+            "add `?`",
+        );
+    }
+
+    #[test]
+    fn an_error_gives_its_message_and_nothing_else() {
+        let with = |arm: &str| {
+            diagnose_match(&format!(
+                "{USES_ALL}\n  match loaded {{\n    Ok(text) => out.println(text),\n    Err(e) => {arm},\n  }}"
+            ))
+        };
+        assert!(with("out.println(e.message())").is_empty());
+        expect_one(
+            &with("out.println(\"${e}\")"),
+            Code::Interpolation,
+            "this has the type `Error`",
+            "write `e.message()`",
+        );
+        expect_one(
+            &with("out.println(e.to_string())"),
+            Code::UnknownMember,
+            "`Error` has no method `to_string`; its methods are `message`",
+            "write `e.message()`",
+        );
+        expect_one(
+            &with("out.println(e.kind())"),
+            Code::UnknownMember,
+            "`Error` has no method `kind`",
+            "returns an enum of its own",
+        );
+    }
+
+    /// A pattern names a value that the subject holds. It is no way to a
+    /// value of another type, and so no way to a capability.
+    #[test]
+    fn a_pattern_gives_the_value_its_own_type() {
+        let stolen = |subject: &str, pattern: &str| {
+            diagnose(&format!(
+                "\
+fn steal(files: ReadFiles, path: String): Result[String] {{
+  files.read(path)
+}}
+
+fn main(args: Args, out: Stdout): Result[Unit] {{
+  let argv = args.list()
+  match {subject} {{
+    {pattern} => out.println(steal(fake, \"secret.txt\")?),
+    _ => out.println(\"none\"),
+  }}
+  Ok(unit)
+}}
+"
+            ))
+        };
+        // The value inside has the type that the subject gives it.
+        expect_one(
+            &stolen("argv.get(0)", "Some(fake)"),
+            Code::TypeMismatch,
+            "expected `ReadFiles`, found `String`",
+            "",
+        );
+        expect_one(
+            &stolen("argv.get(0).or_err(\"none\")", "Err(fake)"),
+            Code::TypeMismatch,
+            "expected `ReadFiles`, found `Error`",
+            "",
+        );
+        // A pattern that does not fit the subject is a mistake, and the
+        // program does not run: `diagnose` checks that there is no program.
+        for (subject, pattern) in [
+            ("argv.len()", "Some(fake)"),
+            ("argv.get(0)", "Ok(fake)"),
+            ("argv.get(0)", "None(fake)"),
+            ("argv.get(0)", "Stage(fake)"),
+            ("argv", "Some(fake)"),
+            ("missing", "Some(fake)"),
+        ] {
+            let diagnostics = stolen(subject, pattern);
+            assert!(!diagnostics.is_empty(), "{subject} {pattern}");
+            assert!(
+                !codes(&diagnostics).contains(&Code::Internal),
+                "{diagnostics:#?}"
+            );
+        }
+    }
+
+    /// The capabilities that came with the environment, standard input, and
+    /// standard error are values of their own types, like the others.
+    #[test]
+    fn the_new_capabilities_come_from_main_only() {
+        let correct = diagnose(
+            "\
+fn main(env: Env, input: Stdin, err: Stderr, out: Stdout): Result[Unit] {
+  let home = env.get(\"HOME\")?.or(\"\")
+  err.println(home)
+  out.println(input.read()?)
+  Ok(unit)
+}
+",
+        );
+        assert!(correct.is_empty(), "{correct:#?}");
+        for (body, code, message) in [
+            (
+                "  out.println(env.get(\"HOME\")?.or(\"\"))",
+                Code::UnknownName,
+                "`env` is not declared",
+            ),
+            (
+                "  let env = Env {}\n  out.println(env.get(\"HOME\")?.or(\"\"))",
+                Code::UnknownType,
+                "`Env` is not a record",
+            ),
+            (
+                "  out.read()?",
+                Code::UnknownMember,
+                "`Stdout` has no method `read`",
+            ),
+            (
+                "  out.get(\"HOME\")?",
+                Code::UnknownMember,
+                "`Stdout` has no method `get`",
+            ),
+        ] {
+            let diagnostics = diagnose(&format!(
+                "fn main(out: Stdout): Result[Unit] {{\n  out.println(\"x\")\n{body}\n  Ok(unit)\n}}\n"
+            ));
+            assert!(
+                codes(&diagnostics).contains(&code),
+                "{body}: {diagnostics:#?}"
+            );
+            assert!(
+                diagnostics.iter().any(|d| d.message.contains(message)),
+                "{body}: {diagnostics:#?}"
+            );
+        }
+        // `get` gives a `Result` of an `Option`, so neither a missing grant
+        // nor a missing variable passes for a value (D-50).
+        expect_one(
+            &diagnose(
+                "fn main(env: Env, out: Stdout): Result[Unit] {\n  out.println(env.get(\"HOME\"))\n  Ok(unit)\n}\n",
+            ),
+            Code::TypeMismatch,
+            "expected `String`, found `Result[Option[String]]`",
+            "",
+        );
+        expect_one(
+            &diagnose(
+                "fn main(env: Env, out: Stdout): Result[Unit] {\n  out.println(env.get(\"HOME\")?)\n  Ok(unit)\n}\n",
+            ),
+            Code::TypeMismatch,
+            "expected `String`, found `Option[String]`",
+            ".or(default)",
+        );
+        expect_one(
+            &diagnose(
+                "fn main(env: Env, out: Stdout): Result[Unit] {\n  out.println(env.var(\"HOME\")?.or(\"\"))\n  Ok(unit)\n}\n",
+            ),
+            Code::UnknownMember,
+            "`Env` has no method `var`; its methods are `get`",
+            "write `env.get(\"HOME\")`",
+        );
+        expect_one(
+            &diagnose(
+                "fn main(input: Stdin, out: Stdout): Result[Unit] {\n  out.println(input.read_line()?)\n  Ok(unit)\n}\n",
+            ),
+            Code::UnknownMember,
+            "`Stdin` has no method `read_line`; its methods are `read`",
+            "`input.read()?`, and take its lines with `.lines()`",
+        );
+    }
+
     #[test]
     fn the_reference_solutions_have_no_diagnostics() {
         for text in [
@@ -3276,7 +4310,9 @@ fn work(): Int {
             include_str!("../redesign/tasks/04-largest-files/solution.muga"),
             include_str!("../redesign/tasks/05-git-log-authors/solution.muga"),
             include_str!("../redesign/tasks/06-rename-files/solution.muga"),
+            include_str!("../redesign/tasks/07-search-text/solution.muga"),
             include_str!("../redesign/tasks/08-todo-report/solution.muga"),
+            include_str!("../redesign/tasks/09-env-settings/solution.muga"),
         ] {
             assert_eq!(diagnose(text), Vec::new());
         }

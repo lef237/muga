@@ -52,9 +52,11 @@ pub enum Outcome {
 /// Why a program stopped before `main` returned.
 pub enum Stop {
     Bug(Bug),
-    /// The reader of standard output closed the pipe (D-37).
+    /// The reader of standard output or standard error closed the pipe
+    /// (D-37).
     OutputClosed,
-    /// Standard output could not be written for another reason.
+    /// Standard output or standard error could not be written for another
+    /// reason. This says which, and why.
     OutputFailed(String),
 }
 
@@ -473,6 +475,8 @@ impl Machine<'_, '_, '_> {
             }
             K::Break => Err(Flow::Break),
             K::Continue => Err(Flow::Continue),
+            K::Variant(variant) => Ok(Value::Variant(*variant)),
+            K::Match { subject, arms } => self.match_arms(frame, subject, arms, span),
             K::Lambda(lambda) => {
                 let mut captured = Vec::with_capacity(lambda.captures.len());
                 for capture in &lambda.captures {
@@ -482,6 +486,60 @@ impl Machine<'_, '_, '_> {
                     lambda: Rc::clone(lambda),
                     captured,
                 })))
+            }
+        }
+    }
+
+    /// Runs the first arm that fits the value. The type checker has made
+    /// sure that one does.
+    fn match_arms(
+        &mut self,
+        frame: &mut Frame,
+        subject: &ir::Expr,
+        arms: &[ir::Arm],
+        span: Span,
+    ) -> Eval<Value> {
+        let value = self.expr(frame, subject)?;
+        let fits = |pattern: &ir::Pattern| match (pattern, &value) {
+            (ir::Pattern::Any, _)
+            | (ir::Pattern::Some(_), Value::Some(_))
+            | (ir::Pattern::None, Value::None)
+            | (ir::Pattern::Ok(_), Value::Ok(_))
+            | (ir::Pattern::Err(_), Value::Err(_)) => true,
+            (ir::Pattern::Variant(wanted), Value::Variant(variant)) => wanted == variant,
+            _ => false,
+        };
+        let Some(arm) = arms.iter().find(|arm| fits(&arm.pattern)) else {
+            return Err(self.broken(span, "no arm of a `match` fits the value"));
+        };
+        // The value moves into the name that the pattern gives it, so the
+        // arm can update it without a copy (D-31).
+        let slot = match arm.pattern {
+            ir::Pattern::Some(slot) | ir::Pattern::Ok(slot) | ir::Pattern::Err(slot) => slot,
+            ir::Pattern::Any | ir::Pattern::None | ir::Pattern::Variant(_) => None,
+        };
+        match (slot, value) {
+            (Some(slot), Value::Some(held) | Value::Ok(held)) => {
+                self.store(frame, slot, owned(held), span)?;
+            }
+            (Some(slot), Value::Err(error)) => {
+                self.store(frame, slot, Value::Error(error), span)?;
+            }
+            (Some(_), _) => {
+                return Err(self.broken(span, "a pattern names a value that is not there"));
+            }
+            (None, _) => {}
+        }
+        self.block(frame, &arm.body)
+    }
+
+    /// What a write to standard output or standard error ends with.
+    fn written(&self, outcome: Result<(), OutputError>) -> Eval<Value> {
+        match outcome {
+            Ok(()) => Ok(Value::Unit),
+            Err(OutputError::Closed) => Err(Flow::Stop(Box::new(Stop::OutputClosed))),
+            Err(OutputError::Failed(reason)) => {
+                Err(Flow::Stop(Box::new(Stop::OutputFailed(reason))))
             }
         }
     }
@@ -792,13 +850,29 @@ impl Machine<'_, '_, '_> {
                 self.capability(&recv, Cap::Stdout, span)?;
                 let text = self.one(args, span)?;
                 let text = self.text(text, span)?;
-                match self.host.println(&text) {
-                    Ok(()) => Ok(Value::Unit),
-                    Err(OutputError::Closed) => Err(Flow::Stop(Box::new(Stop::OutputClosed))),
-                    Err(OutputError::Failed(reason)) => {
-                        Err(Flow::Stop(Box::new(Stop::OutputFailed(reason))))
-                    }
-                }
+                let outcome = self.host.println(&text);
+                self.written(outcome)
+            }
+            Method::StderrPrintln => {
+                self.capability(&recv, Cap::Stderr, span)?;
+                let text = self.one(args, span)?;
+                let text = self.text(text, span)?;
+                let outcome = self.host.eprintln(&text);
+                self.written(outcome)
+            }
+            Method::StdinRead => {
+                self.capability(&recv, Cap::Stdin, span)?;
+                Ok(result(self.host.read_input().map(Value::Str)))
+            }
+            Method::EnvGet => {
+                self.capability(&recv, Cap::Env, span)?;
+                let name = self.one(args, span)?;
+                let name = self.text(name, span)?;
+                let value = self.host.env(&name);
+                Ok(result(value.map(|value| match value {
+                    Some(text) => Value::some(Value::string(text)),
+                    None => Value::None,
+                })))
             }
             Method::FilesRead => {
                 let files = self.capability(&recv, Cap::ReadFiles, span)?;
@@ -994,6 +1068,10 @@ impl Machine<'_, '_, '_> {
                     _ => Err(self.broken(span, "a value is not a `Result`")),
                 }
             }
+            Method::ErrorMessage => match recv {
+                Value::Error(error) => Ok(Value::string(error.full_message())),
+                _ => Err(self.broken(span, "a value is not an `Error`")),
+            },
         }
     }
 
@@ -1064,7 +1142,7 @@ fn counted(count: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{Grants, Setup};
+    use crate::host::{Grants, Io, Setup};
     use std::path::PathBuf;
 
     fn expr(kind: K) -> ir::Expr {
@@ -1116,7 +1194,7 @@ mod tests {
             cwd: PathBuf::from("/"),
         };
         let mut out = Vec::new();
-        let mut host = Host::new(setup, &mut out, false);
+        let mut host = Host::new(setup, Io::with_out(&mut out, false));
         match run(program, &mut host, 2 * 1024 * 1024) {
             Outcome::Stopped(Stop::Bug(bug)) => bug.message,
             _ => "the program did not stop".to_string(),
@@ -1151,6 +1229,9 @@ mod tests {
             Method::FilesRename,
             Method::WriteFilesOnly,
             Method::CommandRun,
+            Method::StderrPrintln,
+            Method::StdinRead,
+            Method::EnvGet,
         ] {
             for recv in [K::Unit, K::Local(0)] {
                 let program = calls_the_host_on(recv, method);
