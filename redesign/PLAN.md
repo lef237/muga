@@ -11,17 +11,12 @@ open questions are settled in batches.
 Update this section at the end of every working session.
 
 - [ ] **NOW:** Prepare step 8, the evaluation. Step 7 is complete:
-  `muga test` is built (D-63 to D-66), and `muga fmt` comes after v1
-  (D-67). Two answers are asked of the maintainer:
-  - O-26, the rest of the evaluation protocol: the model, how three trials
-    count, held-out tasks, and a test for promise 2. DEFAULTS.md has a
-    proposal for each. This is the first thing of step 8, and no trial
-    runs before it.
-  - O-69, what `muga` prints of a character that steers a terminal. The
-    implementation follows the proposed default: `muga check` and
-    `muga run` replace such a character, as the report of `muga test`
-    does. It is not recorded as a decision until the maintainer accepts
-    it. It does not hold step 8 back. The full text is in DEFAULTS.md.
+  `muga test` is built (D-63 to D-66), `muga fmt` comes after v1 (D-67),
+  and the three commands print by one rule (D-68). One answer is asked of
+  the maintainer: O-26, the rest of the evaluation protocol. That is the
+  model, how three trials count, held-out tasks, and a test for promise 2.
+  DEFAULTS.md has a proposal for each. This is the first thing of step 8,
+  and no trial runs before it.
 - [ ] **NEXT:** Step 8: the evaluation and the release. The trials start
   when O-26 is answered: three for each of the ten tasks (D-27). Two more
   questions have a deadline there, and both are the maintainer's (D-62):
@@ -36,12 +31,12 @@ Update this section at the end of every working session.
   - `muga check` and `muga run` no longer print a character that steers a
     terminal as it is. One rule holds for the three commands, in one place
     of `src/diagnostic.rs`, and what a program prints itself is passed on
-    byte for byte. It follows the proposed default of the new question
-    O-69. The release gate passes.
-  - Sixteen questions are open. Twelve wait for the time after v1, and
+    byte for byte. It followed the default of a new question, O-69, and
+    the maintainer accepted that default as it was proposed (D-68). The
+    release gate passes.
+  - Fifteen questions are open. Twelve wait for the time after v1, and
     O-12 is one of them now. Three stay with the maintainer (O-19, O-26,
-    O-27). One is followed by the implementation and waits for the
-    maintainer's answer (O-69).
+    O-27). The implementation follows no default that is not settled.
   - `muga test` is built, which is the first part of step 7. A file may
     hold `test` blocks, and a test checks code that does I/O with fakes
     from the module `fake`. Six reference solutions carry tests, 16 in
@@ -575,8 +570,8 @@ This is the state after tasks 03 and 10.
   The command says that it comes after v1, and O-12 waits with it.
 - [x] `muga check` and `muga run` replace a character that steers a
   terminal in what they print (2026-12-12). This item came out of the
-  review of `muga test`. It follows the proposed default of O-69, which
-  waits for the maintainer.
+  review of `muga test`. The maintainer accepted the default of its
+  question on the same day: O-69 (D-68).
 
 Keep the size guardrail in VISION.md in view. When the implementation heads
 past about 20,000 lines, cut scope.
@@ -663,8 +658,9 @@ This is the state after `muga test`, and after the change to what
 - **The three commands print by one rule.** The review of `muga test`
   left a point open: `muga check` and `muga run` showed a line of the
   source and a message of an `Error` as they were, also with a character
-  that steers a terminal. They replace it now, by the proposed default of
-  O-69. What was done:
+  that steers a terminal. They replace it now. The change followed the
+  proposed default of a new question, O-69, which the maintainer accepted
+  afterwards as D-68. What was done:
   - `src/diagnostic.rs` holds the rule, in three functions that the three
     commands share: one for everything that `muga` prints, one for text
     that stands in one line, and one that moves a further line of a

@@ -131,8 +131,8 @@ impl Diagnostic {
 // a message of an `Error`, the name of a file. A character that steers a
 // terminal in it could hide a line of a report, or draw another line over
 // it. So `muga check`, `muga run`, and `muga test` share the three functions
-// below. What a running program prints itself is its output, and it never
-// comes through them.
+// below (D-68). What a running program prints itself is its output, and it
+// never comes through them.
 
 /// What `muga` prints in place of a character that steers a terminal.
 const MARK: char = char::REPLACEMENT_CHARACTER;

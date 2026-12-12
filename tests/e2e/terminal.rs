@@ -5,8 +5,7 @@
 //! so that text must not hide a line of a report, or draw another line over
 //! it. `muga check`, `muga run`, and `muga test` show a mark in place of
 //! such a character in everything that they say themselves. What a running
-//! program prints is its output, and it keeps its bytes
-//! (`redesign/DEFAULTS.md`, O-69).
+//! program prints is its output, and it keeps its bytes (D-68).
 
 use crate::support::Scratch;
 

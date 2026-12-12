@@ -10,8 +10,8 @@ program of one file. Updated on the same day with D-62: what no task uses
 comes after v1. Updated on the same day with `muga test`, which is built,
 and with D-63 to D-66, which settle its fakes, its `test` blocks, its
 assertions, and the command. Updated on the same day with D-67: `muga fmt`
-comes after v1. Section 12 also says what `muga` prints of a character
-that steers a terminal, which follows the proposed default of O-69.
+comes after v1. Updated on the same day with D-68: what `muga` itself
+prints of a character that steers a terminal.
 
 How to read this draft:
 
@@ -495,7 +495,7 @@ call stack:
 ```
 
 A character that steers a terminal is shown as a mark in this report
-(section 12).
+(section 12; D-68).
 
 ## 10. Capabilities
 
@@ -556,7 +556,7 @@ error: cannot load the settings
 
 A message can have several lines. Each further line is moved in by two
 spaces, and a character that steers a terminal is shown as a mark
-(section 12).
+(section 12; D-68).
 
 ### 10.3 Granting
 
@@ -903,8 +903,8 @@ error[E012]: `total` is reassigned, but it was declared with `let`
   fix: declare it as `let mut total = 0` on line 3
 ```
 
-What `muga` itself prints holds no character that steers a terminal. This
-follows the proposed default of O-69, which is not settled.
+What `muga` itself prints holds no character that steers a terminal
+(D-68).
 
 - It covers everything that `muga check`, `muga run`, and `muga test` say
   themselves: a diagnostic, the report of an `Err` from `main` (section
@@ -1122,9 +1122,8 @@ The questions below are still open.
   task raised is settled.
 - `muga test` needs none of them. Its five questions are settled (D-63 to
   D-66).
-- The implementation follows the proposed default of one of them, O-69,
-  and section 12 cites it. It is not settled until the maintainer accepts
-  it.
+- What `muga` prints needs none of them. The question about a character
+  that steers a terminal is settled (D-68).
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -1134,8 +1133,6 @@ The questions below are still open.
     evaluation needs it.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
-  - **followed by default**: the implementation follows the proposed
-    default, which waits for the maintainer's answer.
 
 | ID | Question | When |
 |---|---|---|
@@ -1154,7 +1151,6 @@ The questions below are still open.
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
-| O-69 | What `muga check` and `muga run` do with a character that steers a terminal in what they print: a line of the source, a message of an `Error`, the name of a file. The report of `muga test` replaces such a character (D-66). | followed by default |
 
 ### After v1
 
@@ -1230,6 +1226,7 @@ Three notes:
 | O-66 | D-64 |
 | O-67 | D-65 |
 | O-68 | D-66 |
+| O-69 | D-68 |
 
 Three questions are settled in part, and stay in the table above for what
 remains:
