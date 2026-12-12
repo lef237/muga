@@ -73,7 +73,7 @@ these cases.
 
 `--read src/ --write out/`
 
-The fourth run uses `--read . --write .` on purpose (O-57).
+The fourth run uses `--read . --write .` on purpose (D-49).
 
 ## Exercises
 

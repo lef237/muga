@@ -102,7 +102,7 @@ The note on inputs says what the task needs, and nothing about the language:
 
 A trial passes when the last program meets the checks of its task file,
 under the minimum grants of the task. Task 08 has one more run with wider
-grants, which its statement explains (O-57). `tests/e2e/tasks.rs` holds
+grants, which its statement explains (D-49). `tests/e2e/tasks.rs` holds
 those checks, and it runs them on the reference solutions. With
 `MUGA_SOLUTIONS` set to a directory, it runs them on the files `<task>.muga`
 of that directory instead:

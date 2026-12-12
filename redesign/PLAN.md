@@ -10,12 +10,14 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 6. The maintainer reviews the six defaults that the
-  first batch followed: O-1, O-9, and O-54 to O-57
-  ([DEFAULTS.md](./DEFAULTS.md#followed-by-the-implementation)). Then the
-  second batch starts: tasks 07 and 09.
+- [ ] **NOW:** Step 6, the second batch: tasks 07 and 09.
 - [ ] **NEXT:** Step 6, the third batch: tasks 03 and 10.
 - Last updated: 2026-12-12.
+  - The maintainer accepted the six defaults that the first batch followed,
+    each as it was proposed. They are recorded as D-45 to D-49 and folded
+    into SPEC.md. The implementation needed no change.
+  - The maintainer also decided the type of `env.get`, which task 09 needs:
+    `Result[Option[String]]` (D-50). It is not implemented yet.
   - The maintainer decided on 2026-12-12 that the slice gets no more trials
     now. The three trials of D-27 run in step 8, on all ten tasks.
   - Step 6 has its first batch. Tasks 04, 06, and 08 are written and run,
@@ -57,11 +59,8 @@ Update this section at the end of every working session.
     followed the proposed default of each. The maintainer accepted all eight
     as proposed. They are recorded as D-41 to D-44 and folded into SPEC.md.
     The implementation needed no change.
-  - 23 questions are open. The first batch of step 6 follows the proposed
-    default of six of them (O-1, O-9, and O-54 to O-57), and nothing of that
-    is recorded in DECISIONS.md until the maintainer accepts it. Each of
-    the other 17 waits until the task that needs it is sketched (step 6),
-    or until `muga test` or `muga fmt` is built (step 7).
+  - 18 questions are open. Each waits until the task that needs it is
+    sketched (step 6), or until `muga test` or `muga fmt` is built (step 7).
 
 ## Step 1: The Slice Tasks (done)
 
@@ -247,14 +246,14 @@ what they need in the implementation, the end-to-end checks, and the guide.
 
 | Batch | Tasks | What it brings in | Open questions |
 |---|---|---|---|
-| 1. Files and text | 04, 06, 08 | `break`, `continue`; `split`, `trim`, `contains`, `replace`, `to_int`; `files.size`, `out_files.rename`; `only` on `ReadFiles` and `WriteFiles` | O-1, O-9, and the new O-54 to O-57 |
-| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` and `match`, at least on `Option` and `Result`; a way to read what an `Error` says | O-39, O-24, more of O-1; one new question, on `env.get` |
+| 1. Files and text | 04, 06, 08 | `break`, `continue`; `split`, `trim`, `contains`, `replace`, `to_int`; `files.size`, `out_files.rename`; `only` on `ReadFiles` and `WriteFiles` | O-1 in part, O-9, and the new O-54 to O-57: settled by D-45 to D-49 |
+| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` and `match`, at least on `Option` and `Result`; a way to read what an `Error` says | O-39, O-24, more of O-1. The type of `env.get` is settled by D-50 |
 | 3. JSON in, and more than one file | 03, 10 | reading JSON; `import` of a module that the task provides; `self` functions; a record that contains itself, if JSON values are a type of the language | O-10, O-21, more of O-1; one new question, on the type of a JSON value |
 
 For each batch:
 
-- [x] Batch 1 (2026-12-12). The six defaults that it followed wait for the
-  maintainer.
+- [x] Batch 1 (2026-12-12). The maintainer accepted the six defaults that
+  it followed (D-45 to D-49).
 - [ ] Batch 2.
 - [ ] Batch 3.
 - [ ] Settle the open questions that the batches followed (D-28). Mark the
@@ -270,11 +269,12 @@ These are plans, and each is reviewed when its batch is sketched.
   says: a granted program reaches what the Muga program cannot. The other
   choice is a small script named `curl` that is first on `PATH`. It runs
   where `curl` is not installed, and it tests less of the real program.
-- **Task 09 and a variable that was not granted.** D-38 gives
-  `env.get(name)` the type `Option[String]`, and D-35 says that an access
-  outside a grant is an `Err`. The two do not fit together. The batch must
-  choose: `None` for a variable that was not granted, which is quiet; a
-  `Result[Option[String]]`, which is loud and adds a `?`; or a stop.
+- **Task 09 and a variable that was not granted.** Settled by D-50. D-38
+  gave `env.get(name)` the type `Option[String]`, and D-35 says that an
+  access outside a grant is an `Err`. The two did not fit together. Now
+  `env.get(name)` returns a `Result[Option[String]]`: an `Err` for a
+  variable that was not granted, and `Ok(None)` for one that was granted
+  and is not set. Batch 2 implements it.
 - **Task 03 and the type of a JSON value.** Either `json.parse` returns a
   built-in `Json` enum that `match` takes apart, or `json.decode` fills a
   record that the program declares, which needs a type argument or an
@@ -288,7 +288,8 @@ These are plans, and each is reviewed when its batch is sketched.
 ### Seen In The First Batch
 
 - **No settled decision had to change.** The three reference solutions
-  follow SPEC.md and the proposed defaults.
+  follow SPEC.md and the proposed defaults, which the maintainer accepted
+  afterwards (D-45 to D-49).
 - **`only` is the first operation that returns a capability.** The review
   for ways around the grants started from the type checker again, as step 4
   asks. It found none. What it rests on:
@@ -303,7 +304,7 @@ These are plans, and each is reviewed when its batch is sketched.
     the right capability, as the older ones do.
 - **`rename` shows whether a path exists.** A program with a write grant and
   no read grant learns from the failure whether something is at a path
-  under that grant (O-56).
+  under that grant (D-48).
 - **Task 06 needed no discard form.** `rename` returns `Result[Unit]`, so
   `?` uses it up. O-7 still has no task.
 - **Five of the seven diagnostics without a `fix:` line are gone.** The
@@ -315,10 +316,10 @@ These are plans, and each is reviewed when its batch is sketched.
   "`Command` has no method `only`", a `[]` in the same call chain is also
   reported as a list whose element type is never determined. It is left as
   it is.
-- **Chosen for now.** `only("")` gives a capability that reaches nothing,
-  because the empty path names no file. `text.contains("")` is `true`. On a
-  file system that ignores case, a rename to a name that differs only in
-  case fails, because something exists at the new path.
+- **Chosen for now, and in no decision.** `only("")` gives a capability
+  that reaches nothing, because the empty path names no file. On a file
+  system that ignores case, a rename to a name that differs only in case
+  fails, because something exists at the new path.
 - **Size.** `src/` has about 12,100 lines, and about 8,600 of them are not
   tests. The first batch added about 450 lines that are not tests.
 

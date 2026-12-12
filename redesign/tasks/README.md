@@ -26,10 +26,10 @@ NN-short-name/
   Everything they use is settled by the decisions up to D-40.
 - The reference solutions of tasks 04, 06, and 08 were written by hand
   against SPEC.md and the proposed defaults, before the implementation had
-  what they need. They use six open questions at their proposed defaults:
-  O-1, O-9, and O-54 to O-57 ([../DEFAULTS.md](../DEFAULTS.md)).
+  what they need. The maintainer accepted those defaults afterwards, each
+  as it was proposed (D-45 to D-49).
 - `tests/e2e/tasks.rs` runs every case of the six task files with the
-  minimum grants. Task 08 has one more run with wider grants (O-57).
+  minimum grants. Task 08 has one more run with wider grants (D-49).
 - The expected outputs were checked against independent programs: on
   2026-12-11 a Python script for tasks 01 and 02, and `git` itself for task
   05; on 2026-12-12 a Python script for tasks 04, 06, and 08, written from
@@ -59,8 +59,8 @@ The numbers follow the candidate list in [../PLAN.md](../PLAN.md).
 The operations that the six reference solutions use are listed in
 [SPEC.md section 14](../SPEC.md#14-standard-library). The part that tasks
 01, 02, and 05 use is the standard library of the slice (D-39). Tasks 04,
-06, and 08 added nine operations, which wait for the maintainer (O-1). An
-operation that no task uses is not part of v1 (D-24).
+06, and 08 added nine operations (D-46). An operation that no task uses is
+not part of v1 (D-24).
 
 ## What The Six Tasks Do Not Cover
 
@@ -124,21 +124,21 @@ its decision.
 ## Findings From The First Batch
 
 Tasks 04, 06, and 08 needed no change to a settled decision (D-01 to D-44).
-Each point below names the open question that it belongs to. None of them
-is settled.
+Where a point belonged to an open question, it names the decision that
+settled the question afterwards.
 
 1. **Leaving a loop early.** Task 04 stops after `N` lines, and tasks 06
    and 08 skip the files and lines that do not count. Without `break` and
    `continue`, each of these wraps the rest of the loop body in an `if`
-   (O-9).
+   (D-45).
 2. **A size is not a length.** Two fixtures of task 04 are not valid UTF-8,
    and one holds characters of more than one byte. `read` fails on the
    first kind and counts the second kind wrongly, so the task needs
-   `files.size` (O-1).
+   `files.size` (D-46).
 3. **A number from the arguments.** Task 04 is the first task that reads a
    number. `to_int` returns an `Option`, so `"three"` and `"0"` take two
    different paths: `or_err` for the first, and a comparison for the second
-   (O-55).
+   (D-46).
 4. **A path is taken apart with `split("/")`.** Task 06 changes only the
    file name, so it splits the path and joins all pieces but the last
    again. There is no `join`, and the loop that replaces it is three lines.
@@ -152,11 +152,11 @@ is settled.
    the renames is not possible. The reference solution builds the whole
    list first, with a map as a set of the paths that are taken. `rename`
    that fails on a path that exists is the second line of defense, and not
-   the check itself (O-56).
+   the check itself (D-48).
 7. **Narrowing needs a reason that a check can see.** Under the minimum
    grants no run can tell whether a program narrows. Task 08 therefore has
    one run with wider grants and a link that leads out of the source
-   directory (O-57).
+   directory (D-49).
 8. **A failure cannot be skipped.** Task 08 fails on a link that leads
    outside. It cannot skip the file and go on, because nothing reads the
    kind of an `Error` yet. Batch 2 brings that in, and the statement of

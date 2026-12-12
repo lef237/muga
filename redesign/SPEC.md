@@ -2,9 +2,8 @@
 
 Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
 Updated on 2026-12-11 with D-26 to D-44. D-41 to D-44 settle the questions
-that the implementation of the slice raised. Updated on 2026-12-12 with what
-tasks 04, 06, and 08 use. Those parts follow proposed defaults that the
-maintainer has not accepted yet, and each is marked Open with its question.
+that the implementation of the slice raised. Updated on 2026-12-12 with D-45
+to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`.
 
 How to read this draft:
 
@@ -268,8 +267,7 @@ fn area(s: Shape): Float {
   - `for entry in map`, with `entry.key` and `entry.value` (D-20)
   - `while cond`
 - Loops evaluate to `Unit`.
-- Whether `break` and `continue` exist is Open (O-9). The implementation
-  follows the proposed default:
+- `break` and `continue` (D-45):
   - `break` ends the innermost loop, and `continue` goes on with its next
     round.
   - Each is written alone. There are no labels, and `break` takes no value.
@@ -334,7 +332,7 @@ fn load(files: ReadFiles): Result[Config] {
   by zero stop the program (D-10, D-33, D-37). Whether an explicit `panic` or
   `unwrap` exists is Open (O-14).
 - `split` with an empty separator and `replace` with an empty text to look
-  for stop the program as well (Open, O-55).
+  for stop the program as well (D-46).
 - When the program stops, it writes the message, the source location, and
   the call stack to standard error, and exits with status 3 (D-37).
 - Code cannot catch a stop. The runtime still releases resources, such as
@@ -363,8 +361,7 @@ call stack:
   tests (through fakes, section 11) can (D-25). A top-level constant can
   never hold one.
 - Narrowing returns a new capability with less authority. The original is
-  unchanged (D-03). What follows is Open (O-54), and the implementation
-  follows the proposed default:
+  unchanged (D-03). The rules of `only` (D-47):
   - `files.only(path)` and `out_files.only(path)` return a capability of the
     same type that is limited to `path` and everything under it. `only` is
     the one operation that returns a capability.
@@ -458,7 +455,7 @@ Paths (D-38):
 - `rename` acts on an entry of a directory and not on what a link leads to.
   The links on the way to the directory are resolved for the check, and the
   last name is kept. Both paths need a write grant, and neither is read
-  (Open, O-56).
+  (D-48).
 
 Child processes (D-38, D-44):
 
@@ -469,10 +466,14 @@ Child processes (D-38, D-44):
 - The standard error of a child that exits with status 0 is dropped. Output
   that is not valid UTF-8 is an `Err` of kind `InvalidData` (D-44).
 
-Environment variables (D-38):
+Environment variables (D-38, D-50):
 
-- `env.get(name)` returns an `Option[String]`. `--env NAME` grants one
-  variable.
+- `--env NAME` grants one variable.
+- `env.get(name)` returns a `Result[Option[String]]`:
+  - For a variable that was not granted, an `Err` of kind
+    `PermissionDenied`. Its message names the flag, `--env NAME`.
+  - For a variable that was granted, `Ok(Some(value))` when it is set, and
+    `Ok(None)` when it is not.
 
 Output (D-37, D-42):
 
@@ -601,9 +602,9 @@ The standard library holds only what the reference solutions of the task
 suite use (D-24, D-39). This list covers tasks 01, 02, 04, 05, 06, and 08.
 Later tasks extend it (O-1).
 
-The operations of tasks 01, 02, and 05 are settled by D-39. The ones that
-tasks 04, 06, and 08 added are marked O-1 in the tables. They follow the
-proposed defaults, and the maintainer has not accepted them yet.
+The operations of tasks 01, 02, and 05 are settled by D-39. The nine that
+tasks 04, 06, and 08 added are settled by D-46, and each of them cites it
+in the tables.
 
 Operations that appear only in the examples of this draft, such as
 `json.decode`, `map`, `filter`, `join`, and `to_float`, are not part of the
@@ -619,11 +620,11 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `args.list(): List[String]` | The arguments after `--`. |
 | `files.read(path): Result[String]` | The whole file as text. Fails when the file is not valid UTF-8 (D-39). |
 | `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, in ascending path order. Each path starts with `dir` as given. Does not follow symbolic links to directories. A symbolic link to a file is listed under its own name (Provisional), also when the file is outside every grant (D-44). |
-| `files.size(path): Result[Int]` | The size of the file in bytes. A symbolic link is followed, and the checks are those of `read`. Fails for a directory (O-1). |
-| `files.only(path): ReadFiles` | The capability, limited to `path` and everything under it (section 10.1; O-1, O-54). |
+| `files.size(path): Result[Int]` | The size of the file in bytes. A symbolic link is followed, and the checks are those of `read`. Fails for a directory (D-46). |
+| `files.only(path): ReadFiles` | The capability, limited to `path` and everything under it (section 10.1; D-46, D-47). |
 | `out_files.write(path, text): Result[Unit]` | Creates or replaces the whole file. The parent directory must exist. |
-| `out_files.rename(from, to): Result[Unit]` | Gives the file `from` the path `to`. Fails when something exists at `to`, when `from` is a directory, and when the directory of `to` does not exist. A symbolic link is renamed itself. Both paths need a write grant (O-1, O-56). |
-| `out_files.only(path): WriteFiles` | The capability, limited to `path` and everything under it (section 10.1; O-1, O-54). |
+| `out_files.rename(from, to): Result[Unit]` | Gives the file `from` the path `to`. Fails when something exists at `to`, when `from` is a directory, and when the directory of `to` does not exist. A symbolic link is renamed itself. Both paths need a write grant (D-46, D-48). |
+| `out_files.only(path): WriteFiles` | The capability, limited to `path` and everything under it (section 10.1; D-46, D-47). |
 | `commands.run(program, args): Result[String]` | Runs the program and returns its standard output. Fails when the program cannot be started or exits with a status other than 0. The error carries the status and the standard error. Fails with the kind `InvalidData` when the output is not valid UTF-8. The standard error of a program that exits with status 0 is dropped (D-44). |
 | `out.println(text): Unit` | Writes the text and a line break. |
 
@@ -634,11 +635,11 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `text.lines(): List[String]` | Pieces between line breaks. A final line break does not start another piece. A `\r` before a line break is dropped. |
 | `text.words(): List[String]` | Runs of characters that are not whitespace. Whitespace is every character with the Unicode property `White_Space` (Provisional). |
 | `text.chars(): List[String]` | One string for each character (Unicode scalar value). There is no character type. |
-| `text.split(separator): List[String]` | The pieces between the occurrences of the separator, found from left to right. There is one piece more than there are occurrences, so empty pieces are kept, and `"".split(",")` is one empty piece. An empty separator stops the program (O-1, O-55). |
-| `text.trim(): String` | The text without the characters with the Unicode property `White_Space` at its start and at its end (O-1). |
-| `text.contains(part): Bool` | Whether `part` occurs in the text. The empty string occurs in every text (O-1). |
-| `text.replace(from, to): String` | The text with every occurrence of `from` replaced by `to`, found from left to right. An empty `from` stops the program (O-1, O-55). |
-| `text.to_int(): Option[Int]` | The `Int` that the text writes: one or more ASCII digits, with an optional `-` in front. Everything else is `None`: a `+`, whitespace, `_`, another base, and a number that does not fit (O-1, O-55). |
+| `text.split(separator): List[String]` | The pieces between the occurrences of the separator, found from left to right. There is one piece more than there are occurrences, so empty pieces are kept, and `"".split(",")` is one empty piece. An empty separator stops the program (D-46). |
+| `text.trim(): String` | The text without the characters with the Unicode property `White_Space` at its start and at its end (D-46). |
+| `text.contains(part): Bool` | Whether `part` occurs in the text. The empty string occurs in every text (D-46). |
+| `text.replace(from, to): String` | The text with every occurrence of `from` replaced by `to`, found from left to right. An empty `from` stops the program (D-46). |
+| `text.to_int(): Option[Int]` | The `Int` that the text writes: one or more ASCII digits, with an optional `-` in front. Everything else is `None`: a `+`, whitespace, `_`, another base, and a number that does not fit (D-46). |
 | `==`, `!=`, `<` | Equality and ordering of strings. The order is by Unicode scalar value, so every uppercase ASCII letter comes before every lowercase one (D-41). |
 
 ### 14.3 Lists, Maps, And Ranges
@@ -678,20 +679,16 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- Tasks 04, 06, and 08 need O-1, O-9, and O-54 to O-57. The implementation
-  follows the proposed default of each, so that the tasks run. They wait for
-  the maintainer (DEFAULTS.md, "Followed By The Implementation").
-- No task that is written needs the others. Each is settled when the task
-  that needs it is sketched, or when `muga test` or `muga fmt` is built.
+- No task that is written needs them. Each is settled when the task that
+  needs it is sketched, or when `muga test` or `muga fmt` is built.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
 | ID | Question |
 |---|---|
-| O-1 | The standard library API beyond the slice (D-39). Tasks 04, 06, and 08 added nine operations, marked O-1 in section 14. The other four tasks add the rest. |
+| O-1 | The standard library API beyond the six tasks that are written (D-39, D-46). The other four tasks add the rest. |
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
-| O-9 | Whether `break` and `continue` exist. Tasks 04, 06, and 08 use them (section 8). |
 | O-10 | Where `self` functions may be declared (only for the project's own types?) and how dot calls resolve across modules. |
 | O-12 | Formatter rules (indentation, line width, trailing commas). |
 | O-14 | Whether an explicit `panic` or `unwrap` exists. |
@@ -707,10 +704,6 @@ The questions below are still open.
 | O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
 | O-39 | `match` on values that are not enums, such as `match cmd { "add" => ..., _ => ... }`, which overlaps with `if` chains (promise 1). Also the pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. |
-| O-54 | What `only` does: whether it can fail, how its path is checked, what a second `only` means, and whether paths are still written from the working directory (section 10.1). |
-| O-55 | The edges of the string operations where languages differ: an empty separator, an empty text to replace, the pieces of an empty string, and what `to_int` accepts (section 14.2). |
-| O-56 | What `rename` does when something exists at the new path, which grants it needs, and what it does with a directory or a symbolic link (section 14.1). |
-| O-57 | Whether a task may check a run with wider grants than its minimum grants. Task 08 does, to test that the program narrows its capability. |
 
 ### Settled Questions
 
@@ -733,6 +726,12 @@ The questions below are still open.
 | O-47, O-51 | D-42 |
 | O-49, O-50 | D-43 |
 | O-52, O-53 | D-44 |
+| O-9 | D-45 |
+| O-55 | D-46 |
+| O-54 | D-47 |
+| O-56 | D-48 |
+| O-57 | D-49 |
 
-O-1 is settled for the slice by D-39, and O-26 in its main part by D-27.
-Both stay in the table above for what remains.
+O-1 is settled for the slice by D-39 and for tasks 04, 06, and 08 by D-46,
+and O-26 in its main part by D-27. Both stay in the table above for what
+remains.

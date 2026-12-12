@@ -148,7 +148,7 @@ struct Context {
     ret: Option<Type>,
     captures: Vec<ir::Capture>,
     /// How many loops of this body are around the code being checked.
-    /// `break` and `continue` act on the innermost one (O-9).
+    /// `break` and `continue` act on the innermost one (D-45).
     loops: usize,
 }
 
@@ -1423,7 +1423,7 @@ impl Checker<'_> {
     }
 
     /// `break` or `continue`, which need a loop of the same function around
-    /// them (O-9).
+    /// them (D-45).
     fn loop_exit(&mut self, word: &str, kind: K, span: Span) -> (K, Type) {
         if self.context().loops > 0 {
             return (kind, Type::Never);
