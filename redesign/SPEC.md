@@ -6,7 +6,8 @@ that the implementation of the slice raised. Updated on 2026-12-12 with D-45
 to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
 on the same day with D-51 to D-55: what tasks 07 and 09 use. Updated on the
 same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
-program of one file.
+program of one file. Updated on the same day with D-62: what no task uses
+comes after v1.
 
 How to read this draft:
 
@@ -17,6 +18,10 @@ How to read this draft:
   questions are listed in [Open Questions](#open-questions). Each one has a
   proposed default in [DEFAULTS.md](./DEFAULTS.md) (D-28). A default is not
   part of this draft until the maintainer accepts it.
+- **After v1** marks a part that v1 does not have, because no task of the
+  suite uses it (D-24). The decision that it cites stays the design for the
+  time when it comes (D-57, D-61, D-62). In v1 the part is a compile
+  error. [After v1](#after-v1) lists all of them.
 
 ## 1. Program Structure
 
@@ -34,12 +39,11 @@ fn main(args: Args, out: Stdout): Result[Unit] {
 }
 ```
 
-- The top level contains only `fn`, `record`, `enum`, `test`, and immutable
-  constants (D-25). Which expressions a constant may use is Open (O-18).
+- The top level contains only `fn`, `record`, `enum`, and `test` (D-25).
 - Lowercase names share one namespace in each scope: standard modules,
-  functions, constants, parameters, and local variables. Types and variants
-  share a second namespace (D-32). So a local cannot be named `json`,
-  because that is a standard module.
+  functions, parameters, and local variables. Types and variants share a
+  second namespace (D-32). So a local cannot be named `json`, because that
+  is a standard module.
 - The only functions outside modules are `error`, `assert`, and `assert_eq`
   (D-32).
 - Standard modules such as `json` are available without `import`.
@@ -59,6 +63,15 @@ file. D-14 stays the design for them:
 - Modules in subdirectories (O-21), and how calls resolve across modules
   (a part of O-10), wait with them.
 
+A top-level constant comes after v1 (D-62). In v1 it is a compile error,
+and its fix shows a function that gives the value, as in
+`fn limit(): Int { 80 }`. D-25 stays the design:
+
+- The top level may hold immutable constants. A constant never holds a
+  capability.
+- Constants share the namespace of the lowercase names (D-32).
+- Which expressions a constant may use waits with them (O-18).
+
 ## 2. Lexical Structure
 
 - Comments run from `//` to the end of the line. There are no block comments
@@ -70,14 +83,15 @@ file. D-14 stays the design for them:
   - the next line starts with `.`
 - Literals:
   - `Int`: `42`
-  - `Float`: `1.5`, with digits on both sides of the point (Provisional)
   - `Bool`: `true`, `false`
   - `Unit`: `unit` (D-36)
   - `String`: `"..."`, with the escapes `\"`, `\\`, `\n`, `\t`, and `\$`
     (Provisional), and interpolation `${expr}` (D-18)
 - `${...}` holds any expression, including one with a string literal inside,
-  as in `"${names.join(", ")}"`. A `$` that is not followed by `{` is an
-  ordinary character (D-36).
+  as in `"${names.get(0).or("nobody")}"`. A `$` that is not followed by `{`
+  is an ordinary character (D-36).
+- A number with a point, such as `1.5`, is a compile error in v1: `Float`
+  comes after v1 (section 3).
 - Naming: values, functions, and modules use `snake_case`, and types and
   variants use `PascalCase`. The compiler enforces this (D-36).
 
@@ -86,7 +100,6 @@ file. D-14 stays the design for them:
 | Type | Meaning |
 |---|---|
 | `Int` | 64-bit signed integer. Overflow stops the program (D-13, D-10). |
-| `Float` | 64-bit IEEE 754 floating point (D-13). |
 | `Bool` | `true` or `false`. |
 | `String` | Immutable UTF-8 text. |
 | `Unit` | The type of expressions with no useful value. Its one value is written `unit` (D-36). |
@@ -97,14 +110,28 @@ file. D-14 stays the design for them:
 | `Error` | The built-in error value (D-12). |
 | `Json` | A value that `json.parse` read from a JSON text. Only its operations look into it (D-56, section 14.5). |
 | `record`, `enum` | User-defined nominal types (D-20, D-21). |
-| function types | Values created with `fn`. Their type syntax is Open (O-5). |
 | capability types | `ReadFiles`, `WriteFiles`, `Command`, `Env`, `Stdin`, `Stdout`, `Stderr`, `Args` (names Provisional, D-03). |
 
 - There is no null. Absence is expressed with `Option`.
-- There are no implicit conversions. Convert explicitly, for example with
-  `count.to_float()` (D-13).
+- There are no implicit conversions (D-13). A conversion is written out, as
+  in `text.to_int()`.
 - All values have value semantics. No value can be changed through another
   name (D-07).
+
+Two types come after v1 (D-62):
+
+- `Float`, the 64-bit IEEE 754 floating point number. D-13 and D-37 stay
+  the design:
+  - A number is written with digits on both sides of the point, as in
+    `1.5` (Provisional).
+  - `Int` and `Float` do not mix. A conversion is explicit, as in
+    `count.to_float()`.
+  - `Float` division by zero follows IEEE 754 and does not stop the
+    program.
+  - A `Float` prints in the shortest form that reads back as the same
+    value, always with a decimal point. Interpolation accepts it.
+- Function types, for the values that `fn` creates. In v1 no program
+  names such a type (section 5.4). Their syntax waits with them (O-5).
 
 ## 4. Bindings
 
@@ -154,70 +181,93 @@ fn area(w: Int, h: Int): Int {
   It gives no value. What is built around it still has one type, which the
   rest of the function determines: `let x = return 1` and `(return 1).len()`
   are errors, because nothing determines it.
-- There is no overloading. Within a module, a name refers to one function,
-  except that `self` functions are told apart by the type of `self` (5.2).
+- There is no overloading. A name refers to one function.
 
-### 5.2 `self` Functions And Call Style
+### 5.2 Call Style
 
-A function whose first parameter is named `self` can only be called with a
-dot. Every other function can only be called directly (D-09).
+The declaration decides how a function is called (D-09). In v1 this gives
+two groups:
+
+- A function that a program declares is called directly, as in
+  `is_adult(user)`.
+- An operation of the standard library works on a value, and it is called
+  with a dot, as in `text.trim()` and `files.read(path)`.
 
 ```muga
-fn is_adult(self: User): Bool {
-  self.age >= 18
+fn is_adult(user: User): Bool {
+  user.age >= 18
 }
 
-u.is_adult()    // ok
-is_adult(u)     // error: call it as u.is_adult()
-max(1, 2)       // ok
-1.max(2)        // error: call it as max(1, 2)
+is_adult(u)     // ok
+u.is_adult()    // error: write is_adult(u)
+names.len()     // ok
+len(names)      // error: write names.len()
 ```
 
-- `read(self: ReadFiles, ...)` and `read(self: Stdin, ...)` can coexist,
-  because calls are resolved by the static type of the value before the dot.
-  There is no dynamic dispatch.
+- `files.read(path)` and `input.read()` can coexist, because a call with a
+  dot is resolved by the static type of the value before the dot. There is
+  no dynamic dispatch.
+- `a.f(x)` has one reading. When `a` is a module, it calls the module's
+  function `f`. Otherwise it uses the field or the operation `f` of the
+  type of `a` (D-32).
+
+A `self` function that a program declares comes after v1 (D-62). In v1 a
+parameter named `self` is a compile error, and its fix shows the ordinary
+function and its call. D-09 stays the design:
+
+- A function whose first parameter is named `self` can only be called with
+  a dot, as in `u.is_adult()` for `fn is_adult(self: User): Bool`. Every
+  other function can only be called directly.
+- `self` functions of the same name are told apart by the type of `self`.
 - Fields and `self` functions belong to their type. One type cannot have a
   field and a `self` function with the same name (D-32).
-- `a.f(x)` has one reading. When `a` is a module, it calls the module's
-  function `f`. Otherwise it uses the field or the `self` function `f` of the
-  type of `a` (D-32).
-- Which types a program may declare `self` functions for is Open (O-10).
-  How calls resolve across modules waits for modules (D-61).
+- Which types a program may declare `self` functions for waits with them
+  (O-10). How calls resolve across modules waits for modules (D-61).
 
 ### 5.3 Generic Functions
 
-```muga
-fn first[T](items: List[T]): Option[T] {
-  items.get(0)
-}
+In v1 the operations of the standard library are generic, and the
+functions that a program declares are not.
 
-let config = json.decode[Config](text)?
+```muga
+let first = names.get(0)    // an Option[String] for a List[String]
+let empty = []              // its element type comes from how it is used
 ```
 
-- Type arguments are inferred at the call site. When they cannot be
-  inferred, they are written explicitly in brackets (D-06).
-- Brackets after a name hold type arguments when they start with a type name,
-  and an index otherwise (D-33).
-- There are no constraints. Which operations, such as `==`, are allowed on
-  type parameters is Open (O-22).
+- Type arguments are inferred at the call site, and a program never writes
+  one (D-06).
+- Brackets after a value hold an index (D-33).
 - Records and enums cannot have type parameters (D-06).
+
+A function with a type parameter comes after v1 (D-62), and so does a
+type argument at a call. D-06 stays the design:
+
+- A program declares a generic function as in
+  `fn first[T](items: List[T]): Option[T]`. There are no constraints.
+- When a type argument cannot be inferred, it is written in brackets
+  after the name of the function. Brackets after a name then hold type
+  arguments when they start with a type name, and an index otherwise
+  (D-33).
+- Which operations, such as `==`, are allowed on type parameters waits
+  with them (O-22).
 
 ### 5.4 Anonymous Functions
 
 ```muga
-let adults = users.filter(fn(u) { u.age >= 18 })
+let ranked = entries.sort_by(fn(a, b) { a.size > b.size })
 ```
 
-- Anonymous functions use the `fn` keyword (D-19). Parameter types are
-  inferred from the expected function type. Parameter annotations are written
-  only when no expected type exists, such as when an anonymous function is
-  bound to a local variable (Provisional).
+- Anonymous functions use the `fn` keyword (D-19).
+- In v1 an anonymous function is written only as an argument of an
+  operation of the standard library that takes a function, and `sort_by` is
+  the only one (D-62). The types of its parameters come from that
+  operation, and they are never written.
 - Anonymous functions capture values when they are created. Reassigning a
   captured variable inside an anonymous function is an error, so state is
   never shared through a closure (Provisional, follows from D-07).
 - `?` and `return` are errors inside an anonymous function. The suggested fix
-  is a `for` loop that builds the result. Use `map` and `filter` when a step
-  cannot fail, and a `for` loop otherwise (D-34).
+  is a `for` loop that builds the result (D-34). v1 has no `map` and no
+  `filter`, so a list is built with a `for` loop in every case.
 
 ```muga
 let mut texts = []
@@ -226,47 +276,62 @@ for path in paths {
 }
 ```
 
+Three parts come after v1 (D-62). D-19 stays the design:
+
+- An anonymous function in a variable, or as an argument of a function
+  that the program declares.
+- Function types, which a parameter needs to take a function. Their syntax
+  waits with them (O-5).
+- A type on a parameter of an anonymous function, for the places where no
+  expected type exists (Provisional).
+
 ## 6. Records
 
 ```muga
 record User { name: String, age: Int }
 
 let u = User { name: "a", age: 30 }
-let older = u.with(age: u.age + 1)
+let older = User { name: u.name, age: u.age + 1 }
 ```
 
 - A record literal lists every field.
-- `u.name` reads a field. Assigning to a field (`u.age = 31`) is an error. The
-  suggested fix is `u = u.with(age: 31)` on a `let mut` binding (D-07).
+- `u.name` reads a field. Assigning to a field (`u.age = 31`) is an error.
+  The suggested fix is a new record, assigned to a `let mut` variable
+  (D-07).
 - There are no tuples. Use a record to return several values (D-20).
+
+The record update form comes after v1 (D-62). D-07 stays the design:
+`u.with(age: u.age + 1)` gives a copy of `u` with one field changed. Its
+exact syntax waits with it (O-38). In v1 `with` is a compile error whose
+fix says to write a new record with every field.
 
 ## 7. Enums And `match`
 
 ```muga
-enum Shape {
-  Circle(Float),
-  Rect { w: Float, h: Float },
-  Empty,
+enum Mode {
+  Dev,
+  Test,
+  Prod,
 }
 
-fn area(s: Shape): Float {
-  match s {
-    Circle(r) => 3.14 * r * r,
-    Rect { w, h } => w * h,
-    Empty => 0.0,
+fn workers(mode: Mode): Int {
+  match mode {
+    Dev => 1,
+    Test => 2,
+    Prod => 8,
   }
 }
 ```
 
-- A variant carries no data, one value, or named fields. `Rect(Float, Float)`
-  is an error that suggests named fields (D-21).
+- In v1, a variant of an enum that a program declares holds no data
+  (D-57). The variants of `Option` and `Result` hold their values.
 - `match` must be exhaustive. Its arms have the form `pattern => expr`.
 - `match` is the only way to branch on variants. There is no `if let`
   (D-21).
 - `_` alone matches every other value, and there are no guards (D-52).
 - A variant is written the same way where it is built and where it is
-  matched, and it is never qualified by its enum: `Circle(r)`, not
-  `Shape.Circle(r)`. Variant names are unique within a module (D-29).
+  matched, and it is never qualified by its enum: `Prod`, not `Mode.Prod`.
+  Variant names are unique within a module (D-29).
 
 The details of `match` (D-52, D-54, D-55):
 
@@ -290,14 +355,35 @@ The details of `match` (D-52, D-54, D-55):
 - A value of an enum is not compared with `==` (D-41), not interpolated
   (D-36), and not encoded by `json.encode`. A `match` tells its variants
   apart.
-- A variant that holds data in an enum that a program declares, and with it
-  a pattern with fields, comes after v1: no task uses one (D-24, D-57). The
-  example above shows the design that D-21 keeps for that time. In v1 the
-  compiler says that such a variant is not supported yet. The variants of
-  `Option` and `Result` hold their values. How a pattern binds a field under
-  another name is Open, and it waits with them (O-39).
 - A variant cannot take the name of a built-in type or variant, of an enum,
   or of a record of the same file.
+
+A variant that holds data in an enum that a program declares, and with it
+a pattern with fields, comes after v1: no task uses one (D-24, D-57). In
+v1 the compiler says that such a variant is not supported yet. D-21 stays
+the design:
+
+```muga
+enum Shape {
+  Circle(Float),
+  Rect { w: Float, h: Float },
+  Empty,
+}
+
+fn area(s: Shape): Float {
+  match s {
+    Circle(r) => 3.14 * r * r,
+    Rect { w, h } => w * h,
+    Empty => 0.0,
+  }
+}
+```
+
+- A variant carries no data, one value, or named fields. `Rect(Float, Float)`
+  is an error that suggests named fields (D-21).
+- How a pattern binds a field under another name is Open, and it waits
+  with them (O-39).
+- The example uses `Float`, which comes after v1 as well (D-62).
 
 ## 8. Expressions And Control Flow
 
@@ -325,10 +411,9 @@ The details of `match` (D-52, D-54, D-55):
   - `xs.get(i)` returns an `Option`.
   - A map has only `m.get(key)`, which returns an `Option`.
 - Operators:
-  - `+ - * / %` require both operands to have the same numeric type (D-13).
+  - `+ - * / %` take two `Int` values (D-13).
   - Integer division truncates toward zero, and the remainder takes the sign
-    of the dividend. `Float` division by zero follows IEEE 754 and does not
-    stop the program (D-37).
+    of the dividend (D-37).
   - `== != < <= > >=` compare values of the same type. `==` and `!=` accept
     `Int`, `Bool`, and `String`. `< <= > >=` accept `Int` and `String`. Every
     other type is an error (D-41).
@@ -341,12 +426,16 @@ The details of `match` (D-52, D-54, D-55):
     `||`, then `&&`, then the comparisons, then `+ -`, then `* / %`, then the
     prefix `!` and `-`, then calls, `.name`, `[i]`, and `?`. Comparisons do
     not chain: `a < b < c` is an error.
-- Discarding a value that is not `Unit` is an error (D-17). The syntax for an
-  intentional discard is Open (O-7).
-- Interpolation `${expr}` accepts `Int`, `Float`, `Bool`, and `String` only.
-  Any other type is an error that asks for an explicit conversion (D-36).
-- A `Float` prints in the shortest form that reads back as the same value,
-  always with a decimal point (D-37).
+- Discarding a value that is not `Unit` is an error (D-17). v1 has no form
+  that discards a value, so every value is used (D-62). That includes what
+  a command printed: the fix for a discarded `commands.run(...)` says to
+  bind the output and to use it, for example to print it when it is not
+  empty. A form for an intentional discard, such as `let _ = expr`, waits
+  as O-7.
+- Interpolation `${expr}` accepts `Int`, `Bool`, and `String` only. Any
+  other type is an error that asks for an explicit conversion (D-36).
+- The rules for a `Float` in arithmetic, in interpolation, and in print
+  come after v1 with the type (section 3).
 
 ## 9. Errors And Stopping
 
@@ -377,8 +466,9 @@ fn load(files: ReadFiles): Result[Json] {
 ### 9.2 Stopping On Bugs
 
 - Out-of-range list indexing with `xs[i]`, `Int` overflow, and `Int` division
-  by zero stop the program (D-10, D-33, D-37). Whether an explicit `panic` or
-  `unwrap` exists is Open (O-14).
+  by zero stop the program (D-10, D-33, D-37). v1 has no `panic` and no
+  `unwrap`: a program reports a problem with an `Err` (D-62). Whether
+  either exists later waits as O-14.
 - `split` with an empty separator and `replace` with an empty text to look
   for stop the program as well (D-46).
 - When the program stops, it writes the message, the source location, and
@@ -405,9 +495,12 @@ call stack:
 
 - Capabilities are ordinary values (D-03). They can be passed as arguments,
   stored in records and lists, and captured by anonymous functions.
+- Whether a record field may hold a capability is Open (O-27). D-25 allows
+  it, and it holds until the maintainer decides, which is before the
+  release: the programs of the evaluation show whether agents bundle
+  capabilities (D-62).
 - User code cannot create a capability. Only the runtime (through `main`) and
-  tests (through fakes, section 11) can (D-25). A top-level constant can
-  never hold one.
+  tests (through fakes, section 11) can (D-25).
 - Narrowing returns a new capability with less authority. The original is
   unchanged (D-03). The rules of `only` (D-47):
   - `files.only(path)` and `out_files.only(path)` return a capability of the
@@ -425,8 +518,9 @@ call stack:
     file is `inside.read("data/a.txt")`.
   - An access outside a limit is an `Err` of kind `PermissionDenied`. Its
     message names the path that was given to `only`.
-  - `commands.only("git")` limits command execution to one program
-    (Provisional). No task uses it, so it is not implemented (D-24).
+  - `commands.only("git")` comes after v1: no task uses it (D-62). It
+    would limit command execution to one program (Provisional, D-47). In
+    v1 a `Command` has the one operation `run`.
 
 ### 10.2 `main`
 
@@ -556,6 +650,9 @@ Output (D-37, D-42):
 
 ## 11. Tests
 
+`muga test` is built in step 7 of PLAN.md. Nothing of this section is
+implemented yet, and O-20 and O-37 are decided there (D-62).
+
 ```muga
 fn count_lines(files: ReadFiles, path: String): Result[Int] {
   let text = files.read(path)?
@@ -584,6 +681,9 @@ test "counts lines" {
 | `muga check <file or dir>` | Report diagnostics without running. |
 | `muga test [file or dir]` | Run `test` blocks. |
 | `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
+
+`muga test` and `muga fmt` are step 7 of PLAN.md, and neither is built yet.
+Whether v1 needs `muga fmt` is asked when step 7 starts (D-62).
 
 Exit statuses of `muga run` (D-37, D-42). A program cannot choose its
 status.
@@ -637,8 +737,11 @@ form (D-08, D-17). The cases include:
 | `Some(x) if x > 1 => ...`, `A \| B => ...`, `other => ...` | `if` inside the arm, one arm for each variant, `_` |
 | prefix `try expr` | `expr?` |
 | `v.push(1)` with the result discarded | `v = v.push(1)` |
-| `f(x)` for a `self` function, `x.f()` for an ordinary function | the declared call style |
-| `Rect(Float, Float)` variant | `Rect { w: Float, h: Float }` |
+| `len(items)` for an operation, `x.f()` for a function of the program | `items.len()`, `f(x)` |
+| a parameter named `self` | an ordinary function, as in `fn is_adult(user: User): Bool`, and the call `is_adult(user)` |
+| a constant at the top level, as in `let limit = 80` or `const LIMIT = 80` | a function that gives the value, as in `fn limit(): Int { 80 }` |
+| `commands.run(...)` with the result discarded | `let output = commands.run(...)?`, and a use for `output` |
+| a variant that holds a value, as in `Rect(Int, Int)` | the variant alone, and the value in a record beside the enum |
 | `ok(x)`, `Ok(())`, `Err("text")` | `Ok(x)`, `Ok(unit)`, `Err(error("text"))` |
 | `Shape.Circle(r)`, `Shape::Circle(r)` | `Circle(r)` |
 | `Map.new()`, `HashMap::new()`, `dict()`, `[:]` | `{}` |
@@ -675,8 +778,8 @@ form (D-08, D-17). The cases include:
 ## 14. Standard Library
 
 The standard library holds only what the reference solutions of the task
-suite use (D-24, D-39). This list covers all ten tasks. Task 10 uses nothing
-that the others do not (O-1).
+suite use (D-24, D-39). This list covers all ten tasks, and it is the
+library of v1 (D-62). Task 10 uses nothing that the others do not.
 
 The operations of tasks 01, 02, and 05 are settled by D-39. The nine that
 tasks 04, 06, and 08 added are settled by D-46, and each of them cites it
@@ -684,10 +787,10 @@ in the tables. The four that tasks 07 and 09 added are settled by D-51, and
 the type of `env.get` by D-50. The six that task 03 added are settled by
 D-56, and their details by D-58 to D-60.
 
-Operations that appear only in the examples of this draft, such as
-`json.decode`, `map`, `filter`, `join`, and `to_float`, are not part of the
-library. Each joins the list when a task uses it. D-56 chose `json.parse`
-over `json.decode` for task 03.
+`map`, `filter`, `join`, `to_float`, and `json.decode` are not part of the
+library: no task uses them. An operation joins the list by a new decision,
+when the evaluation shows that agents fail without it (D-62). What else
+the library gets after v1 is O-1.
 
 ### 14.1 Capabilities
 
@@ -753,7 +856,7 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 
 | Operation | Meaning |
 |---|---|
-| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). It does not take a `Json` (D-56). |
+| `json.encode(value): String` | JSON text for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). It does not take a `Json` (D-56). |
 | `json.parse(text): Result[Json]` | The value that a JSON text writes (D-56). Fails with the kind `InvalidData` when the text is not JSON. The message names the line and the column of the first problem (D-59). |
 
 What `json.parse` accepts:
@@ -799,31 +902,69 @@ The questions below are still open.
 
 - No task needs them. The ten tasks are written, and every question that a
   task raised is settled.
-- Each is settled when `muga test` or `muga fmt` is built, or at the
-  evaluation. O-21, O-36, O-39, and a part of O-10 are proposed for the
-  time after v1.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
+- The column **When** says when each is decided (D-62). The reasons are in
+  [tasks/after-v1.md](./tasks/after-v1.md).
+  - **after v1**: the question waits with the part that it is about. No
+    reference solution uses that part, and neither `muga test`, `muga fmt`,
+    nor the evaluation needs it.
+  - **step 7**: decided when `muga test` or `muga fmt` is built.
+  - **the maintainer**: no program answers it. The mark names the latest
+    time for the decision.
 
-| ID | Question |
-|---|---|
-| O-1 | The standard library API beyond what the ten tasks use (D-39, D-46, D-51, D-56). Task 10 added no operation. |
-| O-5 | The syntax of function types, such as `fn(Int): Bool`. |
-| O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
-| O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). |
-| O-12 | Formatter rules (indentation, line width, trailing commas). |
-| O-14 | Whether an explicit `panic` or `unwrap` exists. |
-| O-18 | Which expressions top-level constants may use. |
-| O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. |
-| O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. |
-| O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). |
-| O-22 | Which operations are allowed on type parameters, such as `==`. |
-| O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. |
-| O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. |
-| O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. |
-| O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
-| O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
-| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). |
+| ID | Question | When |
+|---|---|---|
+| O-1 | The standard library API beyond what the ten tasks use (D-39, D-46, D-51, D-56). Task 10 added no operation. | after v1 |
+| O-5 | The syntax of function types, such as `fn(Int): Bool`. | after v1 |
+| O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. | after v1 |
+| O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). | after v1 |
+| O-12 | Formatter rules (indentation, line width, trailing commas). | step 7 |
+| O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
+| O-18 | Which expressions top-level constants may use. | after v1 |
+| O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
+| O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. | step 7 |
+| O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
+| O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
+| O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. | the maintainer, before the first trial of step 8 |
+| O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. | the maintainer, before the release |
+| O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
+| O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). | step 7 |
+| O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
+| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
+
+### After v1
+
+These parts are not in v1, because no task of the suite uses them (D-24).
+Each is a compile error in v1. The decision in the last column stays the
+design for the time when the part comes, and the section that is named
+keeps that design in a short note.
+
+| Part | Section | After v1 by | The design stays in |
+|---|---|---|---|
+| Modules and `import` | 1 | D-61 | D-14 |
+| A top-level constant | 1 | D-62 | D-25 |
+| `Float`: the type, numbers such as `1.5`, `to_float()`, and the rules for dividing and printing one | 3 | D-62 | D-13, D-37 |
+| A function type, and an anonymous function in a variable or as an argument of a function that the program declares | 3, 5.4 | D-62 | D-19 |
+| A type on a parameter of an anonymous function | 5.4 | D-62 | none: it is provisional |
+| A `self` function that a program declares | 5.2 | D-62 | D-09 |
+| A function with a type parameter, and a type argument at a call | 5.3 | D-62 | D-06, D-33 |
+| The record update form `u.with(age: 31)` | 6 | D-62 | D-07 |
+| A variant that holds data, and a pattern with fields | 7 | D-57 | D-21 |
+| A form that discards a value | 8 | D-62 | none: O-7 |
+| `panic` and `unwrap` | 9.2 | D-62 | none: O-14 |
+| `commands.only("git")` | 10.1 | D-62 | D-47 |
+| `map`, `filter`, `join`, `to_float`, `json.decode`, and every other operation that is not in section 14 | 14 | D-62 | none: O-1 |
+| Time and randomness | none | D-62 | none: O-36 |
+
+Three notes:
+
+- `test` blocks, `assert`, `assert_eq`, `muga test`, and `muga fmt` are not
+  after v1. They belong to step 7 of PLAN.md.
+- An anonymous function as an argument of `sort_by` is part of v1.
+- What is implemented stays, also where no reference solution uses it
+  (D-62). Examples are `*`, `/`, `%`, a map literal with entries, and
+  `muga check` on a directory.
 
 ### Settled Questions
 
@@ -864,7 +1005,9 @@ The questions below are still open.
 Three questions are settled in part, and stay in the table above for what
 remains:
 
-- O-1 is settled for the slice by D-39, for tasks 04, 06, and 08 by D-46,
-  for tasks 07 and 09 by D-51, and for task 03 by D-56.
+- O-1 is settled for v1 by D-62: the library is the list in section 14.
+  What it gets after v1 stays open. Before that, it was settled for the
+  slice by D-39, for tasks 04, 06, and 08 by D-46, for tasks 07 and 09 by
+  D-51, and for task 03 by D-56.
 - O-26 is settled in its main part by D-27.
 - O-39 is settled by D-52, except for a pattern with fields.

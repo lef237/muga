@@ -7,8 +7,10 @@ On 2026-12-12 the six defaults that tasks 04, 06, and 08 follow were
 accepted and recorded as well, and so were the six that tasks 07 and 09
 follow. On the same day the maintainer chose the type of a JSON value
 (D-56), accepted the three defaults that task 03 follows, and decided that
-a program of v1 is one file (D-61). The rows under
-[Still Proposed](#still-proposed) are not settled.
+a program of v1 is one file (D-61). On the same day the maintainer decided
+when each question that is left is answered, and what comes after v1
+(D-62). The defaults under [Still Proposed](#still-proposed) are not
+settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -122,33 +124,49 @@ were compared are in
 |---|---|
 | O-65: whether v1 has modules | D-61 |
 
+The last item of step 6 asked which open questions no task needs. The
+maintainer accepted the proposal for it as it was written. The proposal is
+kept in [tasks/after-v1.md](./tasks/after-v1.md), with the options that
+were considered.
+
+| What was decided | Decision |
+|---|---|
+| The parts of SPEC.md that no task uses come after v1, and their questions wait with them | D-62 |
+| The standard library of v1 is what the ten tasks use (O-1, for v1) | D-62 |
+| When each open question is decided: the column **When** below | D-62 |
+
 ## Still Proposed
 
-Each row is reviewed when the work that needs it is sketched (PLAN.md step 6
-and step 7), so that the answer rests on a real program.
+No task needs these questions: the ten tasks are written.
 
-The **When** column says what that work is:
+The **When** column says when each is decided. The maintainer accepted it
+on 2026-12-12 (D-62). The reasons are in
+[tasks/after-v1.md](./tasks/after-v1.md). The defaults themselves are
+still proposals: each is reviewed when its time comes.
 
-- **later**: `muga test`, `muga fmt`, or the evaluation. No task needs the
-  question: the ten tasks are written.
-- **after v1**: not part of v1.
+- **after v1**: the question waits with the part that it is about, which
+  is not part of v1. No reference solution uses that part, and neither
+  step 7 nor step 8 needs it.
+- **step 7**: decided when `muga test` or `muga fmt` is built.
+- **the maintainer**: no program answers it. The row names the latest time
+  for the decision.
 
 | ID | Proposed default | When |
 |---|---|---|
-| O-1 | What D-39, D-46, D-51, and D-56 left: an operation is added only when the reference solution of a task uses it. The ten tasks are written, and task 10 added none. | later |
-| O-5 | `fn(Int): Bool`. | later |
-| O-7 | `let _ = expr`. | later |
-| O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. The part about calls across modules waits for modules, after v1 (D-61). | later |
-| O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. | later |
-| O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. | later |
-| O-18 | Literals only. | later |
-| O-19 | The maintainer decides at release time. | later |
-| O-20 | Settle when `muga test` is built. Starting point: a standard module that can be used only inside `test` blocks, as in `fake.files(...)`. | later |
+| O-1 | What D-39, D-46, D-51, and D-56 left: an operation is added only when the reference solution of a task uses it. The ten tasks are written, and task 10 added none. An operation is added after that by a new decision, when the evaluation shows that agents fail without it. | after v1 |
+| O-5 | `fn(Int): Bool`. | after v1 |
+| O-7 | `let _ = expr`. | after v1 |
+| O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. The part about calls across modules waits for modules, after v1 (D-61). The first part waits for `self` functions that a program declares. | after v1 |
+| O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. | step 7 |
+| O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. No task does. | after v1 |
+| O-18 | Literals only. It waits for top-level constants. | after v1 |
+| O-19 | The maintainer decides at release time. | the maintainer, at the release |
+| O-20 | Settle when `muga test` is built. Starting point: a standard module that can be used only inside `test` blocks, as in `fake.files(...)`. | step 7 |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
-| O-22 | None. A value of a type parameter can only be passed, stored, and returned. | later |
-| O-26 | What D-27 left: a trial passes when the final program meets the task's check under the task's grants. A task is solved when at least two of its three trials pass. The model is chosen at evaluation time and recorded with the results. No tasks are held out, and promise 2 has no separate test. | later |
-| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. | later |
+| O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
+| O-26 | What D-27 left: a trial passes when the final program meets the task's check under the task's grants. A task is solved when at least two of its three trials pass. The model is chosen at evaluation time and recorded with the results. No tasks are held out, and promise 2 has no separate test. | the maintainer, before the first trial of step 8 |
+| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. | the maintainer, before the release |
 | O-36 | Absent from v1. | after v1 |
-| O-37 | No. Test fakes get another spelling (O-20). | later |
-| O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | later |
+| O-37 | No. Test fakes get another spelling (O-20). | step 7 |
+| O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |

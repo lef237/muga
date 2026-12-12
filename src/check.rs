@@ -251,10 +251,14 @@ enum Pending {
     },
 }
 
-/// A discarded `v.push(x)`: the fix `v = v.push(x)` applies when the call
-/// returns the type of `v`.
+/// A fix for a discarded value that says more than the general one.
+///
+/// - A discarded `v.push(x)`: the fix `v = v.push(x)` applies when the call
+///   returns the type of `v`, which is `variable_type`.
+/// - A discarded `commands.run(...)`: the fix names a use for the output. It
+///   applies to every type, so `variable_type` is `None`.
 struct Update {
-    variable_type: Type,
+    variable_type: Option<Type>,
     fix: String,
 }
 
@@ -1287,7 +1291,9 @@ impl Checker<'_> {
             (Type::Var(_), _) => return false,
             (Type::Unit | Type::Never | Type::Unknown, _) => return true,
             (_, Some(update))
-                if self.unifier.zonk(&update.variable_type) == self.unifier.zonk(ty) =>
+                if update.variable_type.as_ref().is_none_or(|variable_type| {
+                    self.unifier.zonk(variable_type) == self.unifier.zonk(ty)
+                }) =>
             {
                 diagnostic.with_fix(update.fix.clone())
             }
@@ -1324,8 +1330,25 @@ impl Checker<'_> {
                 ),
             };
             update = Some(Update {
-                variable_type: local.ty.clone(),
+                variable_type: Some(local.ty.clone()),
                 fix,
+            });
+        }
+        // `commands.run(...)` on its own line: the program is run for what
+        // it does. A value cannot be thrown away (D-62), so the fix names a
+        // use for what the program printed.
+        if self.runs_a_command(expr) {
+            let text = self.snippet(expr.span);
+            let mark = if matches!(expr.kind, ast::ExprKind::Try(_)) {
+                ""
+            } else {
+                "?"
+            };
+            update = Some(Update {
+                variable_type: None,
+                fix: format!(
+                    "`run` gives what the program printed: bind it, as in `let output = {text}{mark}`, and use `output`, for example print it when it is not empty"
+                ),
             });
         }
         if !self.check_discard(ty, expr.span, &update) {
@@ -1334,6 +1357,31 @@ impl Checker<'_> {
                 span: expr.span,
                 update,
             });
+        }
+    }
+
+    /// Whether `expr` is `commands.run(...)` on a `Command` that has a name,
+    /// also with `.context(...)` or `?` after the call.
+    fn runs_a_command(&mut self, expr: &ast::Expr) -> bool {
+        let mut inner = expr;
+        loop {
+            match &inner.kind {
+                ast::ExprKind::Try(value) => inner = value,
+                ast::ExprKind::MethodCall { recv, name, .. } if name.name == "context" => {
+                    inner = recv;
+                }
+                ast::ExprKind::MethodCall { recv, name, .. } if name.name == "run" => {
+                    let ast::ExprKind::Name(variable) = &recv.kind else {
+                        return false;
+                    };
+                    let Some(slot) = self.find(variable) else {
+                        return false;
+                    };
+                    let ty = self.context().locals[slot].ty.clone();
+                    return self.resolve(&ty) == Type::Cap(Cap::Command);
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -3533,6 +3581,67 @@ fn work(): Result[Unit] {
             Code::DiscardedValue,
             "`Result[Unit]` is not used",
             "add `?` to pass a failure on: `load(\"a\")?`",
+        );
+    }
+
+    /// A program that runs a command for what it does has a `String` left
+    /// over. The fix names a use for it, because a value cannot be thrown
+    /// away, and binding it alone would be the next error (D-62).
+    #[test]
+    fn a_discarded_command_output_is_answered_with_a_use_for_it() {
+        let program = |statement: &str| {
+            format!(
+                "fn work(commands: Command, out: Stdout): Result[Unit] {{\n  out.println(\"adding\")\n{statement}\n  Ok(unit)\n}}\n"
+            )
+        };
+        let call = "commands.run(\"git\", [\"add\", \".\"])";
+        for (statement, shown, bound) in [
+            (format!("  {call}?"), "`String`", format!("{call}?")),
+            (format!("  {call}"), "`Result[String]`", format!("{call}?")),
+            (
+                format!("  {call}.context(\"cannot add\")?"),
+                "`String`",
+                format!("{call}.context(\"cannot add\")?"),
+            ),
+        ] {
+            let diagnostics = diagnose(&program(&statement));
+            expect_one(
+                &diagnostics,
+                Code::DiscardedValue,
+                &format!("this value of type {shown} is not used"),
+                &format!(
+                    "`run` gives what the program printed: bind it, as in `let output = {bound}`"
+                ),
+            );
+            let fix = diagnostics[0].fix.as_deref().unwrap_or("");
+            assert!(fix.ends_with("print it when it is not empty"), "{fix}");
+
+            // The fix can be followed: the output is bound, and it is used.
+            let followed = program(&format!(
+                "  let output = {bound}\n  if output != \"\" {{\n    out.println(output)\n  }}"
+            ));
+            assert_eq!(diagnose(&followed), Vec::new(), "{followed}");
+        }
+
+        // Another `String` that is left over keeps the general fix.
+        expect_one(
+            &diagnose_body("  name.trim().trim()"),
+            Code::DiscardedValue,
+            "`String` is not used",
+            "bind it with `let`, or remove the expression",
+        );
+        // A `run` that is no operation of a `Command` is not answered this
+        // way.
+        let other = diagnose(&program(
+            "  out.run(\"git\")\n  commands.run(\"git\", [])?.trim()",
+        ));
+        assert!(
+            other.iter().all(|diagnostic| !diagnostic
+                .fix
+                .as_deref()
+                .unwrap_or("")
+                .contains("what the program printed")),
+            "{other:#?}"
         );
     }
 

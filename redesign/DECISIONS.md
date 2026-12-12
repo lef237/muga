@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-61 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-62 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -33,6 +33,9 @@ implementation of task 03 raised (O-62 to O-64). The implementation followed
 them, and the maintainer accepted them as a fifth batch, each as it was
 proposed. D-61 settles O-65. The maintainer chose it from a sketch of task
 10 and a comparison of two ways to finish the task.
+
+D-62 closes step 6 of PLAN.md. With the ten tasks written, the maintainer
+accepted a proposal for what no task uses, as it was proposed.
 
 ## D-01: Safety Is The Top Priority
 
@@ -1564,3 +1567,86 @@ the two ways to finish task 10 is kept as the record of this decision:
     standard ones.
   - `test` blocks stand in the file that they test, so `muga test` needs no
     modules.
+
+## D-62: What No Task Uses Comes After v1
+
+Follows from D-24. Adds to D-06, D-07, D-09, D-13, D-19, D-25, D-37, and
+D-47, which are unchanged. The proposal that the maintainer accepted is
+kept as the record of this decision:
+[tasks/after-v1.md](./tasks/after-v1.md). It names the reason for each
+item, and the options that were considered where "after v1" costs a user
+something.
+
+- **Decision:**
+  - The parts below come after v1. For each, the decision that is named
+    stays the design for the time when it comes.
+
+    | Part | The design stays in |
+    |---|---|
+    | `Float`: the type, numbers such as `1.5`, `to_float()`, and the rules for dividing and printing one | D-13, D-37 |
+    | A function with a type parameter, and a type argument at a call | D-06, D-33 |
+    | A function type, and an anonymous function in a variable or as an argument of a function that the program declares | D-19 |
+    | A type on a parameter of an anonymous function | none: it was provisional |
+    | A `self` function that a program declares | D-09 |
+    | The record update form `u.with(age: 31)` | D-07 |
+    | A top-level constant | D-25 |
+    | `commands.only("git")` | D-47 |
+
+  - The open questions about these parts wait with them: O-5, O-10, O-18,
+    O-22, and O-38. So do a form that discards a value (O-7), and `panic`
+    and `unwrap` (O-14). O-21, O-36, and O-39 were after v1 already.
+  - The standard library of v1 is the list in SPEC.md section 14, which
+    is what the ten reference solutions use. An operation joins the list
+    by a new decision, when the evaluation shows that agents fail without
+    it. What else the library gets is O-1, and it waits. `map`, `filter`,
+    `join`, and `json.decode` appeared in examples only, and they are not
+    part of v1.
+  - In v1, each of these parts is a compile error. `muga` says that it is
+    not supported yet, or that the type has no such operation.
+  - An anonymous function as an argument of `sort_by` is part of v1. The
+    rule of D-09 about the two call styles holds in v1 for the operations
+    of the standard library.
+  - What is implemented stays, also where no reference solution uses it:
+    `*`, `/`, `%`, the prefix `-`, `<=`, `>=`, a map literal with entries,
+    a map with `Int` keys, the escapes `\\`, `\t`, and `\$`, a name from
+    outside in the body of an anonymous function, `json.encode` of every
+    kind of value that SPEC.md lists, and `muga check` on a directory.
+  - Three questions are decided in step 7, with the tool that needs each:
+    the rules of the formatter (O-12), the API of test fakes (O-20), and
+    calls on a type name (O-37). Whether v1 needs `muga fmt` is asked when
+    step 7 starts.
+  - Three questions stay with the maintainer:
+    - the version number (O-19), at the release
+    - the rest of the evaluation protocol (O-26), before the first trial
+      of step 8
+    - whether a record field may hold a capability (O-27), before the
+      release. Until then D-25 holds, and the programs of the evaluation
+      show whether agents bundle capabilities.
+- **Alternatives:**
+  - `let _ = expr` in v1, for a value that is not needed. A program that
+    runs a command for what it does has a `String` left over. The form is
+    about 50 lines, and no task uses it. Chosen instead: the `fix:` line
+    of that error names a use for the output.
+  - Top-level constants with literals only, in v1. About 100 to 150
+    lines, and no task uses one. Chosen instead: the `fix:` line shows a
+    function that gives the value.
+  - `Float` in v1. About 300 to 500 lines, with questions that no program
+    answers: rounding, printing with a fixed number of digits, and
+    comparing a value that is not a number.
+  - Forbidding a capability in a record field now. It needs a reason to
+    change D-25, and nothing shows a problem yet.
+  - Taking out what is implemented and not used. Each is a part of
+    something that the tasks do use, and a feature with a hole in it is
+    harder to explain than a whole one.
+- **Why:** No task needs these parts (D-24). Each fails as a compile
+  error, so nobody gets a program that means something else (D-17).
+- **Consequence:**
+  - A program of v1 has no fraction. A JSON number with a fraction or an
+    exponent is read and kept, and no operation gives it to the program
+    (D-60).
+  - A program of v1 uses every value. What a command printed is used, for
+    example printed when it is not empty.
+  - Allowing a capability in a record field after a release breaks no
+    program, and forbidding it then breaks every program that used it.
+    So O-27 is decided before the release.
+  - Step 6 of PLAN.md is complete.
