@@ -10,10 +10,19 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 5. Try the slice with an agent. It starts with the first
-  draft of the guide.
+- [ ] **NOW:** Step 5. The maintainer decides whether the slice gets more
+  trials before step 6 starts. The choices and what each costs are at the
+  end of [evaluations/2026-12-12-slice.md](./evaluations/2026-12-12-slice.md).
+  The record recommends going on to step 6.
 - [ ] **NEXT:** Step 6. The other seven tasks.
 - Last updated: 2026-12-12.
+  - Step 5 has its first run. [GUIDE.md](./GUIDE.md) has a first draft, and
+    an end-to-end test checks every program in it. One agent tried each of
+    the three tasks with the guide alone, and all three programs passed
+    with the first version. No compile error appeared, so the run says
+    nothing about the diagnostics. The guide now answers the seven points
+    that the agents found unclear. Nothing asks for a change to the
+    language.
   - Step 4 is done. `muga run` and `muga check` work for the slice. The
     three reference solutions pass every case of their task files with the
     minimum grants, and the first tests of promise 3 pass. Both are
@@ -176,17 +185,28 @@ can change without a decision entry.
 
 ## Step 5: Try The Slice With An Agent
 
-- [ ] Write the first draft of the guide (`redesign/GUIDE.md`). It covers
+- [x] Write the first draft of the guide ([GUIDE.md](./GUIDE.md)). It covers
   the syntax and the standard library operations of the slice, and it is
-  short enough to fit in an agent's context.
+  short enough to fit in an agent's context: about 350 lines.
+  `tests/e2e/guide.rs` checks every program in it.
   - It states the order of strings in one line: `<` compares by Unicode
     scalar value, so uppercase names come before lowercase names, and
     `"Zoe" < "adam"` is `true`. Nothing fails when a program expects
     another order (D-41).
-- [ ] Give an agent only the guide and each of the three statements. Record
-  what it gets wrong in `redesign/evaluations/`.
-- [ ] Fix the guide, the diagnostics, or the language. Changing the language
-  needs a new decision entry.
+- [x] Give an agent only the guide and each of the three statements. Record
+  what it gets wrong in `redesign/evaluations/`. One trial for each task ran
+  on 2026-12-12, and all three passed with the first version
+  ([the record](./evaluations/2026-12-12-slice.md)).
+  [evaluations/README.md](./evaluations/README.md) says how a trial runs
+  and how it is graded.
+- [x] Fix the guide, the diagnostics, or the language. Changing the language
+  needs a new decision entry. The guide got the seven points that the
+  agents found unclear. No agent saw a compile error, so no diagnostic was
+  changed: the record lists seven that could show a fix, as candidates.
+  Nothing asks for a change to the language.
+- [ ] Decide whether the slice gets more trials before step 6 (the
+  maintainer). D-27 asks for three trials for each task, and step 8 runs
+  them on all ten tasks.
 
 ## Step 6: The Other Seven Tasks
 

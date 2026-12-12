@@ -1,0 +1,60 @@
+// Converts a CSV file to a JSON array of objects.
+
+fn parse_line(line: String): List[String] {
+  let chars = line.chars()
+  let mut fields = []
+  let mut cur = ""
+  let mut in_quotes = false
+  let mut skip = false
+  for i in 0..chars.len() {
+    let c = chars[i]
+    if skip {
+      skip = false
+    } else if in_quotes {
+      if c == "\"" {
+        if chars.get(i + 1).or("") == "\"" {
+          cur = "${cur}\""
+          skip = true
+        } else {
+          in_quotes = false
+        }
+      } else {
+        cur = "${cur}${c}"
+      }
+    } else if c == "\"" {
+      in_quotes = true
+    } else if c == "," {
+      fields = fields.push(cur)
+      cur = ""
+    } else {
+      cur = "${cur}${c}"
+    }
+  }
+  fields.push(cur)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let paths = args.list()
+  if paths.len() != 2 {
+    return Err(error("usage: solution <input.csv> <output.json>"))
+  }
+  let lines = files.read(paths[0]).context("cannot read ${paths[0]}")?.lines()
+  if lines.len() == 0 {
+    return Err(error("line 1: missing header"))
+  }
+  let header = parse_line(lines[0])
+  let mut rows = []
+  for n in 1..lines.len() {
+    let fields = parse_line(lines[n])
+    if fields.len() != header.len() {
+      return Err(error("line ${n + 1}: expected ${header.len()} fields but found ${fields.len()}"))
+    }
+    let mut row = {}
+    for k in 0..header.len() {
+      row = row.set(header[k], fields[k])
+    }
+    rows = rows.push(row)
+  }
+  out_files.write(paths[1], json.encode(rows))?
+  Ok(unit)
+}
