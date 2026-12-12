@@ -7,6 +7,10 @@
 //!
 //! The tests of `only` give a grant that does cover the attempt, and check
 //! that the limit of the narrowed capability stops it all the same.
+//!
+//! The tests of `muga test` come last. A test block holds fakes, and they
+//! check that a fake leads to nothing of the machine, that a fake is made
+//! nowhere else, and that `muga run` is as it was.
 
 use crate::support::Scratch;
 
@@ -988,4 +992,453 @@ fn main(out: Stdout): Result[Unit] {
     assert_eq!(run.out, "");
     assert!(run.err.contains("error[E"), "{}", run.err);
     assert_eq!(scratch.read("output/forged.txt"), None);
+}
+
+// ----- `muga test` -----
+
+/// The lines of a report of `muga test` that say how each test ended.
+fn test_report(lines: &[&str]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// A fake `ReadFiles` or `WriteFiles` is a tree in the memory of one test.
+/// The names of its files may be the names of files that exist: the files
+/// on disk are not read, not changed, and not created.
+#[test]
+fn a_test_does_not_touch_the_files_that_its_fakes_name() {
+    let scratch = scratch();
+    let secret = scratch.path("secret.txt");
+    let secret = secret.to_str().expect("the scratch path is UTF-8");
+    scratch.file(
+        "tool.muga",
+        &format!(
+            "\
+fn copy(files: ReadFiles, out_files: WriteFiles, from: String, to: String): Result[Unit] {{
+  out_files.write(to, files.read(from)?)
+}}
+
+fn kind_of(result: Result[String]): String {{
+  match result {{
+    Ok(text) => \"read: ${{text}}\",
+    Err(e) => e.message(),
+  }}
+}}
+
+test \"a fake has the files that the test gave it\" {{
+  let files = fake.read_files({{\"input/a.txt\": \"from the test\\n\"}})
+  assert_eq(files.read(\"input/a.txt\")?, \"from the test\\n\")
+  assert_eq(files.walk(\".\")?.len(), 1)
+  assert_eq(kind_of(files.read(\"secret.txt\")), \"cannot read `secret.txt`: it does not exist\")
+  assert_eq(kind_of(files.read(\"../secret.txt\")), \"cannot read `../secret.txt`: it does not exist\")
+  assert_eq(kind_of(files.read(\"{secret}\")), \"cannot read `{secret}`: it does not exist\")
+  assert_eq(kind_of(files.read(\"/etc/hosts\")), \"cannot read `/etc/hosts`: it does not exist\")
+}}
+
+test \"a write and a rename change the fake\" {{
+  let files = fake.read_files({{\"input/a.txt\": \"from the test\\n\"}})
+  let out_files = fake.write_files(files)
+  copy(files, out_files, \"input/a.txt\", \"output/made.txt\")?
+  out_files.write(\"input/a.txt\", \"changed\")?
+  out_files.write(\"secret.txt\", \"changed\")?
+  out_files.write(\"{secret}\", \"changed\")?
+  out_files.rename(\"input/a.txt\", \"input/moved.txt\")?
+  assert_eq(files.read(\"output/made.txt\")?, \"from the test\\n\")
+  assert_eq(files.read(\"input/moved.txt\")?, \"changed\")
+  assert_eq(files.walk(\".\")?.len(), 4)
+}}
+"
+        ),
+    );
+    let before = scratch.files(".");
+    let run = scratch.muga(&["test", "tool.muga"]);
+    assert_eq!(run.err, "");
+    assert_eq!(
+        run.out,
+        test_report(&[
+            "ok      tool.muga: a fake has the files that the test gave it",
+            "ok      tool.muga: a write and a rename change the fake",
+            "2 tests: 2 passed, 0 failed",
+        ])
+    );
+    assert_eq!(run.status, Some(0));
+    assert_eq!(scratch.files("."), before);
+    assert_eq!(scratch.read("input/a.txt").as_deref(), Some("alpha\n"));
+    assert_eq!(scratch.read("secret.txt").as_deref(), Some("the secret\n"));
+    assert_eq!(scratch.read("output/made.txt"), None);
+}
+
+/// A fake `Command` gives the output that the test wrote down. No program
+/// starts: not one that the fake has an answer for, and not one that it
+/// has no answer for.
+#[cfg(unix)]
+#[test]
+fn a_test_runs_no_program() {
+    let scratch = scratch();
+    scratch.file(
+        "tool.muga",
+        "\
+fn message(result: Result[String]): String {
+  match result {
+    Ok(text) => \"ran: ${text}\",
+    Err(e) => e.message(),
+  }
+}
+
+test \"a fake command starts nothing\" {
+  // `touch` would create the file if it ran, and `cat` would print it.
+  let commands = fake.command({\"touch made.txt\": \"\", \"cat secret.txt\": \"from the test\\n\"})
+  assert_eq(commands.run(\"touch\", [\"made.txt\"])?, \"\")
+  assert_eq(commands.run(\"cat\", [\"secret.txt\"])?, \"from the test\\n\")
+  assert_eq(
+    message(commands.run(\"touch\", [\"other.txt\"])),
+    \"cannot run `touch other.txt`: the fake `Command` has no answer for it; it has an answer for `touch made.txt`, `cat secret.txt`\",
+  )
+}
+",
+    );
+    let run = scratch.muga(&["test", "tool.muga"]);
+    assert_eq!(run.err, "");
+    assert_eq!(
+        run.out,
+        test_report(&[
+            "ok      tool.muga: a fake command starts nothing",
+            "1 test: 1 passed, 0 failed",
+        ])
+    );
+    assert_eq!(run.status, Some(0));
+    assert_eq!(scratch.read("made.txt"), None);
+    assert_eq!(scratch.read("other.txt"), None);
+}
+
+/// A fake `Env` has the variables that the test gave it, and none of the
+/// environment that `muga test` runs in.
+#[test]
+fn a_test_reads_no_variable_of_the_environment() {
+    let scratch = scratch();
+    scratch.file(
+        "tool.muga",
+        "\
+test \"a fake env has what the test gave it\" {
+  let env = fake.env({\"MUGA_TEST_GREETING\": \"from the test\"})
+  assert_eq(env.get(\"MUGA_TEST_GREETING\")?.or(\"(not set)\"), \"from the test\")
+  assert_eq(env.get(\"MUGA_TEST_SECRET\")?.or(\"(not set)\"), \"(not set)\")
+  assert_eq(env.get(\"PATH\")?.or(\"(not set)\"), \"(not set)\")
+}
+",
+    );
+    let mut command = crate::support::muga(&scratch.path(""), &["test", "tool.muga"]);
+    command
+        .env("MUGA_TEST_GREETING", "hello")
+        .env("MUGA_TEST_SECRET", "the secret");
+    let run = crate::support::run(&mut command);
+    assert_eq!(run.err, "");
+    assert_eq!(
+        run.out,
+        test_report(&[
+            "ok      tool.muga: a fake env has what the test gave it",
+            "1 test: 1 passed, 0 failed",
+        ])
+    );
+    assert_eq!(run.status, Some(0));
+}
+
+/// A fake `Stdin` gives the text of the test and not the input of
+/// `muga test`. What a test prints goes to its fakes: standard output has
+/// the report and nothing else, and standard error has nothing.
+#[test]
+fn a_test_reads_and_prints_nothing_of_the_process() {
+    let scratch = scratch();
+    scratch.file(
+        "tool.muga",
+        "\
+fn shout(input: Stdin, out: Stdout, err: Stderr): Result[Unit] {
+  let text = input.read()?
+  out.println(\"printed: ${text}\")
+  err.println(\"warned: ${text}\")
+  Ok(unit)
+}
+
+test \"the streams of a test are its fakes\" {
+  let out = fake.stdout()
+  let err = fake.stderr()
+  shout(fake.stdin(\"from the test\"), out, err)?
+  assert_eq(fake.printed(out), \"printed: from the test\\n\")
+  assert_eq(fake.printed(err), \"warned: from the test\\n\")
+  assert_eq(fake.args([\"one\", \"two\"]).list().len(), 2)
+}
+",
+    );
+    let mut command = crate::support::muga(&scratch.path(""), &["test", "tool.muga", "extra"]);
+    let run = crate::support::run(&mut command);
+    assert_eq!(run.status, Some(2), "{}", run.out);
+
+    let mut command = crate::support::muga(&scratch.path(""), &["test", "tool.muga"]);
+    crate::support::stdin_from(&mut command, &scratch.path("secret.txt"));
+    let run = crate::support::run(&mut command);
+    assert_eq!(run.err, "");
+    assert_eq!(
+        run.out,
+        test_report(&[
+            "ok      tool.muga: the streams of a test are its fakes",
+            "1 test: 1 passed, 0 failed",
+        ])
+    );
+    assert_eq!(run.status, Some(0));
+}
+
+/// `muga test` has no grant to give, so a grant on its command line is a
+/// mistake, and no test runs.
+#[test]
+fn the_test_command_takes_no_grant() {
+    let scratch = scratch();
+    scratch.file("tool.muga", "test \"fails\" {\n  assert(false)\n}\n");
+    for grant in [
+        &["--read", "."][..],
+        &["--write", "output/"],
+        &["--exec", "cat"],
+        &["--env", "HOME"],
+        &["--read=."],
+    ] {
+        for grant_first in [true, false] {
+            let mut args = vec!["test"];
+            if grant_first {
+                args.extend(grant);
+                args.push("tool.muga");
+            } else {
+                args.push("tool.muga");
+                args.extend(grant);
+            }
+            let run = scratch.muga(&args);
+            assert_eq!(run.status, Some(2), "{args:?}: {}", run.err);
+            assert_eq!(run.out, "", "{args:?}");
+            assert!(
+                run.err.contains("`test` takes no grant"),
+                "{args:?}: {}",
+                run.err
+            );
+        }
+    }
+}
+
+/// The module `fake` and the assertions belong to test blocks. A function
+/// cannot use them, also not a function that only a test calls: the file
+/// does not compile, so `muga run` starts nothing and `muga test` runs no
+/// test.
+#[test]
+fn a_fake_is_made_only_in_a_test_block() {
+    let scratch = scratch();
+    let cases = [
+        (
+            "\
+fn main(out: Stdout): Result[Unit] {
+  let files = fake.read_files({\"secret.txt\": \"forged\"})
+  out.println(files.read(\"secret.txt\")?)
+  Ok(unit)
+}
+",
+            "the module `fake` is used only inside a `test` block",
+        ),
+        (
+            "\
+fn forge(): WriteFiles {
+  fake.write_files(fake.read_files({}))
+}
+
+fn main(out: Stdout): Result[Unit] {
+  forge().write(\"output/forged.txt\", \"forged\")?
+  out.println(\"written\")
+  Ok(unit)
+}
+
+test \"calls the function\" {
+  forge().write(\"output/forged.txt\", \"forged\")?
+}
+",
+            "the module `fake` is used only inside a `test` block",
+        ),
+        (
+            "\
+fn main(out: Stdout): Result[Unit] {
+  let sorted = [\"b\", \"a\"].sort_by(fn(a, b) {
+    fake.command({}).run(\"cat\", [\"secret.txt\"]).or(a) < b
+  })
+  out.println(\"${sorted.len()}\")
+  Ok(unit)
+}
+",
+            "the module `fake` is used only inside a `test` block",
+        ),
+        (
+            "\
+fn main(out: Stdout): Result[Unit] {
+  assert(1 < 2)
+  out.println(\"checked\")
+  Ok(unit)
+}
+",
+            "`assert` is used only inside a `test` block",
+        ),
+    ];
+    for (program, message) in cases {
+        scratch.file("forged.muga", program);
+        let run = scratch.muga(&[
+            "run",
+            "forged.muga",
+            "--read",
+            ".",
+            "--write",
+            "output/",
+            "--exec",
+            "cat",
+        ]);
+        assert_eq!(run.status, Some(2), "{program}: {}", run.err);
+        assert_eq!(run.out, "", "{program}");
+        assert!(run.err.contains("error[E057]"), "{program}: {}", run.err);
+        assert!(run.err.contains(message), "{program}: {}", run.err);
+        // The use of `fake` or `assert` is the only mistake of the program.
+        assert_eq!(
+            run.err.matches("error[E").count(),
+            run.err.matches("error[E057]").count(),
+            "{program}: {}",
+            run.err
+        );
+        assert!(!run.err.contains("the secret"), "{program}: {}", run.err);
+
+        let run = scratch.muga(&["check", "forged.muga"]);
+        assert_eq!(run.status, Some(1), "{program}: {}", run.err);
+
+        let run = scratch.muga(&["test", "forged.muga"]);
+        assert_eq!(run.status, Some(1), "{program}: {}", run.err);
+        assert!(run.err.contains(message), "{program}: {}", run.err);
+        assert!(!run.out.contains("ok  "), "{program}: {}", run.out);
+        assert_eq!(scratch.read("output/forged.txt"), None, "{program}");
+    }
+}
+
+/// A test block takes nothing, and the capabilities of a run have no name
+/// that it could write. What a test passes to a function is a fake.
+#[test]
+fn a_test_cannot_take_a_capability_of_a_run() {
+    let scratch = scratch();
+    for body in [
+        "  main()?",
+        "  out.println(files.read(\"secret.txt\")?)",
+        "  let files = ReadFiles\n  assert_eq(files.read(\"secret.txt\")?, \"\")",
+        "  let files = ReadFiles()\n  assert_eq(files.read(\"secret.txt\")?, \"\")",
+        "  let files = ReadFiles {}\n  assert_eq(files.read(\"secret.txt\")?, \"\")",
+        "  let files = ReadFiles.real()\n  assert_eq(files.read(\"secret.txt\")?, \"\")",
+        "  let files = fake.real_files()\n  assert_eq(files.read(\"secret.txt\")?, \"\")",
+        "  let files = fake.read_files(\".\")\n  assert_eq(files.read(\"secret.txt\")?, \"\")",
+    ] {
+        scratch.file(
+            "tool.muga",
+            &format!(
+                "\
+fn main(files: ReadFiles, out: Stdout): Result[Unit] {{
+  out.println(files.read(\"secret.txt\")?)
+  Ok(unit)
+}}
+
+test \"reaches for the run\" {{
+{body}
+}}
+"
+            ),
+        );
+        let run = scratch.muga(&["test", "tool.muga"]);
+        assert_eq!(run.status, Some(1), "{body}: {}", run.err);
+        assert!(run.err.contains("error[E"), "{body}: {}", run.err);
+        assert_eq!(
+            run.out,
+            test_report(&[
+                "0 tests: 0 passed, 0 failed",
+                "1 file has a compile error, and none of its tests ran",
+            ]),
+            "{body}"
+        );
+        assert!(!run.err.contains("the secret"), "{body}: {}", run.err);
+    }
+    for header in [
+        "test \"reaches for the run\" (files: ReadFiles) {",
+        "test \"reaches for the run\"(files: ReadFiles, out: Stdout) {",
+    ] {
+        scratch.file(
+            "tool.muga",
+            &format!("{header}\n  assert_eq(files.read(\"secret.txt\")?, \"\")\n}}\n"),
+        );
+        let run = scratch.muga(&["test", "tool.muga"]);
+        assert_eq!(run.status, Some(1), "{header}: {}", run.err);
+        assert!(run.err.contains("error[E"), "{header}: {}", run.err);
+        assert!(!run.out.contains("ok  "), "{header}: {}", run.out);
+    }
+}
+
+/// `muga run` runs `main` and no test: the tests of a file change nothing
+/// about a run, whether they would pass or fail, and the grants of the run
+/// bind `main` as before.
+#[test]
+fn a_run_runs_no_test_and_keeps_its_grants() {
+    let scratch = scratch();
+    let reader_with_tests = format!(
+        "{READER}
+test \"fails\" {{
+  assert(false)
+}}
+
+test \"prints and writes to its fakes\" {{
+  let files = fake.read_files({{\"secret.txt\": \"from the test\"}})
+  let out = fake.stdout()
+  main(files, fake.args([\"secret.txt\"]), out)?
+  fake.write_files(files).write(\"output/made.txt\", fake.printed(out))?
+}}
+"
+    );
+    scratch.file("reader-with-tests.muga", &reader_with_tests);
+    let run_both = |args: &[&str]| {
+        let mut plain = vec!["run", "reader.muga"];
+        plain.extend(args);
+        let mut with_tests = vec!["run", "reader-with-tests.muga"];
+        with_tests.extend(args);
+        (scratch.muga(&plain), scratch.muga(&with_tests))
+    };
+    for args in [
+        &["--read", "input/", "--", "input/a.txt"][..],
+        &["--read", "input/", "--", "secret.txt"],
+        &["--read", "input/"],
+        &["--", "input/a.txt"],
+    ] {
+        let (plain, with_tests) = run_both(args);
+        assert_eq!(with_tests.status, plain.status, "{args:?}");
+        assert_eq!(with_tests.out, plain.out, "{args:?}");
+        assert_eq!(
+            with_tests
+                .err
+                .replace("reader-with-tests.muga", "reader.muga"),
+            plain.err,
+            "{args:?}"
+        );
+    }
+    let run = scratch.muga(&[
+        "run",
+        "reader-with-tests.muga",
+        "--read",
+        "input/",
+        "--",
+        "secret.txt",
+    ]);
+    assert_denied(&run, "--read secret.txt");
+    assert_eq!(scratch.read("output/made.txt"), None);
+
+    // The same file under `muga test`: the fakes stand in, and the file on
+    // disk is not the one that the test reads.
+    let run = scratch.muga(&["test", "reader-with-tests.muga"]);
+    assert_eq!(run.status, Some(1), "{}", run.err);
+    assert!(
+        run.out
+            .ends_with("ok      reader-with-tests.muga: prints and writes to its fakes\n2 tests: 1 passed, 1 failed\n"),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("the secret"), "{}", run.out);
+    assert_eq!(scratch.read("output/made.txt"), None);
 }
