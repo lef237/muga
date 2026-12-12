@@ -64,6 +64,7 @@ muga run tool.muga --read data/ --write out/ --exec git -- arg1 arg2
 
 `muga check` reports every compile error without running the program. Each
 error shows the line, and most have a `fix:` line that shows the Muga form.
+When it finds no error, it prints nothing.
 
 | Parameter type of `main` | Grant flag | Operations |
 |---|---|---|
@@ -75,7 +76,8 @@ error shows the line, and most have a `fix:` line that shows the Muga form.
 
 - Every parameter of `main` has one of these types. The names and the order
   are free, and each type appears at most once.
-- A grant for a directory covers every path under it. A flag can be given
+- A grant for a directory covers the directory and every path under it.
+  `--read data` and `--read data/` mean the same. A flag can be given
   several times.
 - When a grant that `main` needs is missing, the program does not start. An
   access outside the grants is an `Err`.
@@ -134,9 +136,10 @@ Functions:
 Control flow:
 
 - `if cond { ... } else if cond { ... } else { ... }`. A condition is a
-  `Bool`, with no parentheses needed.
-- `if` is an expression: `let label = if n == 1 { "line" } else { "lines" }`.
-  `else` may be left out only when the block gives no value.
+  `Bool`, with no parentheses needed. `else` may be left out when the
+  blocks give no value, as in a block that only assigns or prints.
+- `if` is also an expression:
+  `let label = if n == 1 { "line" } else { "lines" }`.
 - The loops are `for x in list`, `for i in 0..n` (which leaves out `n`),
   `for entry in map`, and `while cond`.
 - There is no `break` and no `continue`. Put the condition into `while`, or
@@ -174,9 +177,11 @@ Control flow:
   compare `Int` and `String`. No other type can be compared.
 - `<` orders strings by Unicode scalar value, so uppercase names come before
   lowercase names: `"Zoe" < "adam"` is `true`.
-- `&&`, `||`, and `!` work on `Bool`. Operators bind in this order, loosest
-  first: `||`, `&&`, the comparisons, `+ -`, `* / %`, then `!` and `-` in
-  front of a value.
+- `&&`, `||`, and `!` work on `Bool`. `&&` and `||` evaluate their right
+  side only when it decides the result, so `i < xs.len() && xs[i] == x`
+  never reads past the end of the list.
+- Operators bind in this order, loosest first: `||`, `&&`, the comparisons,
+  `+ -`, `* / %`, then `!` and `-` in front of a value.
 
 ## Errors And Missing Values
 
@@ -188,6 +193,9 @@ Control flow:
 - `result.context("message")` adds a line to a failure. It goes before the
   `?`.
 - A failure cannot be caught or inspected. It can only be passed up.
+- A failure of `read`, `walk`, `write`, or `run` already says what went
+  wrong. Its message names the path or the program, and for a program that
+  failed, the exit status and what the program wrote to standard error.
 - A value comes out of an `Option` in two ways: `option.or(default)`, and
   `option.or_err("message")?`. `?` does not work on an `Option` itself, and
   an `Option` cannot be compared with `None`.
@@ -201,7 +209,7 @@ This is the whole list.
 | `args.list(): List[String]` | The arguments after `--`. |
 | `out.println(text): Unit` | Writes the `String` and a line break to standard output. |
 | `files.read(path): Result[String]` | The whole file as text. Fails when the file is not UTF-8. |
-| `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, sorted in the order of `<`. Each path starts with `dir` as given: `walk("data")` gives `data/a.txt` and `data/sub/b.txt`. |
+| `files.walk(dir): Result[List[String]]` | Every regular file under `dir`, at any depth, sorted in the order of `<`. Each path starts with `dir` as given: `walk("data")` gives `data/a.txt` and `data/sub/b.txt`. Fails when `dir` is not a directory. |
 | `out_files.write(path, text): Result[Unit]` | Creates or replaces the whole file. The directory must exist. |
 | `commands.run(program, args): Result[String]` | Runs the program with a `List[String]` of arguments, and returns its standard output. Fails when the program cannot start or exits with a status other than 0. |
 | `text.lines(): List[String]` | The pieces between line breaks. A line break at the very end starts no further piece: `"a\nb\n"` has 2 lines, and `""` has 0. |
@@ -213,7 +221,7 @@ This is the whole list.
 | `list.push(x): List[T]` | A list with `x` added at the end. |
 | `list.sort_by(before): List[T]` | A sorted list. `before(a, b)` returns `true` when `a` must come before `b`. Elements that neither puts first keep their order. |
 | `map.get(key): Option[V]` | The value for `key`, or `None`. There is no `map[key]`. |
-| `map.set(key, value): Map[K, V]` | A map with `key` set to `value`. |
+| `map.set(key, value): Map[K, V]` | A map with `key` set to `value`. A key that is already in the map gets the new value and keeps its place. |
 | `for entry in map` | The entries in the order in which their keys were first set, as `entry.key` and `entry.value`. |
 | `option.or(default): T` | The value, or `default` for `None`. |
 | `option.or_err(message): Result[T]` | The value, or a failure with the message. |
