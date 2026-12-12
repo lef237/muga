@@ -10,14 +10,24 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Step 6, the second batch: tasks 07 and 09.
-- [ ] **NEXT:** Step 6, the third batch: tasks 03 and 10.
+- [ ] **NOW:** The maintainer reviews the six defaults that the second batch
+  followed: O-1, O-24, O-39, and O-58 to O-60 (DEFAULTS.md, "Followed By The
+  Implementation"). Record what is accepted in DECISIONS.md.
+- [ ] **NEXT:** Step 6, the third batch: tasks 03 and 10. Three points are
+  best decided before it starts. They are under
+  [Before The Third Batch](#before-the-third-batch).
 - Last updated: 2026-12-12.
+  - Step 6 has its second batch. Tasks 07 and 09 are written and run, in
+    the form of the slice. They brought in `enum` with variants that hold no
+    data, `match` on an enum, an `Option`, or a `Result`, the capabilities
+    `Stdin`, `Stderr`, and `Env` with the `--env` flag, and `e.message()`.
+    `env.get` has the type of D-50.
+  - Eight of the ten tasks run. The release gate passes.
   - The maintainer accepted the six defaults that the first batch followed,
     each as it was proposed. They are recorded as D-45 to D-49 and folded
     into SPEC.md. The implementation needed no change.
   - The maintainer also decided the type of `env.get`, which task 09 needs:
-    `Result[Option[String]]` (D-50). It is not implemented yet.
+    `Result[Option[String]]` (D-50).
   - The maintainer decided on 2026-12-12 that the slice gets no more trials
     now. The three trials of D-27 run in step 8, on all ten tasks.
   - Step 6 has its first batch. Tasks 04, 06, and 08 are written and run,
@@ -27,7 +37,6 @@ Update this section at the end of every working session.
     string operations, `size`, `rename`, and `only` on the two file
     capabilities. The plan for the other four tasks is under
     [Step 6](#step-6-the-other-seven-tasks).
-  - Six of the ten tasks run. The release gate passes.
   - Step 5 has its first run. [GUIDE.md](./GUIDE.md) has a first draft, and
     an end-to-end test checks every program in it. One agent tried each of
     the three tasks with the guide alone, and all three programs passed
@@ -128,13 +137,15 @@ the promise 3 tests.
 
 Each of these is a compile error today, most with a message that says so. A
 later task brings each one in (step 6). The first batch of step 6 has
-brought in `break`, `continue`, and `only` on the two file capabilities, so
-they are no longer in this list.
+brought in `break`, `continue`, and `only` on the two file capabilities. The
+second has brought in `enum`, `match`, and the capabilities `Env`, `Stdin`,
+and `Stderr`. So they are no longer in this list.
 
-- `enum`, `match`, `self` functions, generic functions declared by the user,
-  `import`, `test` blocks, `assert`, and `assert_eq`.
-- `Float`, and the capabilities `Env`, `Stdin`, and `Stderr`. `--env` is
-  refused on the command line.
+- A variant that holds a value or fields in an enum that a program declares,
+  and a pattern with fields.
+- `self` functions, generic functions declared by the user, `import`, `test`
+  blocks, `assert`, and `assert_eq`.
+- `Float`.
 - `commands.only(program)`.
 - Function values other than an anonymous function written directly as an
   argument: a function cannot be bound to a variable, stored in a list or a
@@ -223,7 +234,7 @@ can change without a decision entry.
 
 ## Step 6: The Other Seven Tasks
 
-Candidate tasks (adjust freely). Tasks 1, 2, 4, 5, 6, and 8 are written.
+Candidate tasks (adjust freely). Tasks 1, 2, and 4 to 9 are written.
 
 1. Count lines and words in every file under a directory (`--read`).
 2. Convert a CSV file to JSON (`--read`, `--write`).
@@ -233,7 +244,7 @@ Candidate tasks (adjust freely). Tasks 1, 2, 4, 5, 6, and 8 are written.
 5. Summarize `git log` by author (`--exec git`).
 6. Rename files that match a pattern, with a dry-run mode (`--read`,
    `--write`).
-7. Search files for a pattern and print matches with line numbers
+7. Search files for a text and print matches with line numbers
    (`--read`, standard input).
 8. Collect `TODO` comments into a Markdown report (`--read`, `--write`).
 9. Read settings from environment variables with defaults (`--env`).
@@ -247,14 +258,15 @@ what they need in the implementation, the end-to-end checks, and the guide.
 | Batch | Tasks | What it brings in | Open questions |
 |---|---|---|---|
 | 1. Files and text | 04, 06, 08 | `break`, `continue`; `split`, `trim`, `contains`, `replace`, `to_int`; `files.size`, `out_files.rename`; `only` on `ReadFiles` and `WriteFiles` | O-1 in part, O-9, and the new O-54 to O-57: settled by D-45 to D-49 |
-| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` and `match`, at least on `Option` and `Result`; a way to read what an `Error` says | O-39, O-24, more of O-1. The type of `env.get` is settled by D-50 |
+| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` with variants that hold no data; `match` on an enum, an `Option`, or a `Result`; `e.message()` | O-1 in part, O-24, O-39, and the new O-58 to O-60: followed by default, not settled. The type of `env.get` is settled by D-50 |
 | 3. JSON in, and more than one file | 03, 10 | reading JSON; `import` of a module that the task provides; `self` functions; a record that contains itself, if JSON values are a type of the language | O-10, O-21, more of O-1; one new question, on the type of a JSON value |
 
 For each batch:
 
 - [x] Batch 1 (2026-12-12). The maintainer accepted the six defaults that
   it followed (D-45 to D-49).
-- [ ] Batch 2.
+- [x] Batch 2 (2026-12-12). It follows the proposed defaults of six open
+  questions, which wait for the maintainer.
 - [ ] Batch 3.
 - [ ] Settle the open questions that the batches followed (D-28). Mark the
   open questions that no task needs as "after v1".
@@ -279,7 +291,8 @@ These are plans, and each is reviewed when its batch is sketched.
   built-in `Json` enum that `match` takes apart, or `json.decode` fills a
   record that the program declares, which needs a type argument or an
   expected type. The first needs a type that contains itself, which the
-  implementation leaves out so far.
+  implementation leaves out so far. See
+  [Before The Third Batch](#before-the-third-batch).
 - **What no task seems to need.** `Float`, generic functions declared by the
   user, function types (O-5), a discard form (O-7), operations on type
   parameters (O-22), `commands.only`, and top-level constants (O-18). If the
@@ -322,6 +335,78 @@ These are plans, and each is reviewed when its batch is sketched.
   fails, because something exists at the new path.
 - **Size.** `src/` has about 12,100 lines, and about 8,600 of them are not
   tests. The first batch added about 450 lines that are not tests.
+
+### Seen In The Second Batch
+
+- **No settled decision had to change.** The two reference solutions follow
+  SPEC.md, D-50, and the proposed defaults of O-1, O-24, O-39, and O-58 to
+  O-60.
+- **Three new capabilities, and a new way to take a value apart.** The
+  review for ways around the grants started from the type checker again. It
+  found none. What it rests on:
+  - `Stdin`, `Stderr`, and `Env` come from `main` only. No operation returns
+    one of them, and no literal builds one.
+  - A name in a pattern gets the type of what the variant holds, and
+    nothing else. `Some(x)` on an `Option[ReadFiles]` gives a `ReadFiles`
+    that the program already had. A test tries to get a capability out of a
+    `match` on a value that holds none.
+  - The host looks a variable up only after it found a grant with that
+    exact name. For a variable without a grant, nothing is read, so the
+    failure does not show whether the variable is set.
+  - A grant that `main` does not take allows nothing, as before: `--env` is
+    dropped when `main` has no `Env` parameter.
+  - Each new operation of the host checks at run time that its receiver is
+    the right capability, as the older ones do.
+  - A child process still inherits the whole environment (D-38). So
+    `--exec` reaches variables that no `--env` flag names, which is the
+    wide grant that D-26 describes.
+- **The enum of this batch is the smallest part of D-21.** Variants hold no
+  data, because neither task needs more. A variant with a value or with
+  fields is "not supported yet", and its fix says to keep the value in a
+  record beside the enum.
+- **A `--read` grant for a run that reads no file.** Task 07 reads standard
+  input when it gets no path, and the run still needs the flag (D-35). It
+  is in the statement, and it is the kind of thing that an agent may trip
+  over in step 8.
+- **The last two diagnostics without a `fix:` line are gone.** `match` and a
+  `Stderr` parameter exist now. The record of the slice trial listed seven,
+  and the first batch answered five.
+- **Chosen for now, and in no decision.** `--env=HOME` is refused, and the
+  message says to write the value after a space, as the other grant flags
+  do. An empty name given to `env.get` is an `Err` of kind `Other`.
+- **Size.** `src/` has about 14,500 lines, and about 9,800 of them are not
+  tests. The second batch added about 1,200 lines that are not tests. About
+  850 of them are in the parser and the checker, for `enum`, `match`, and
+  their diagnostics.
+
+### Before The Third Batch
+
+Tasks 03 and 10 both read JSON. Three points decide how much the batch
+builds, so they are best decided before it starts. Each gets its options
+when the batch is sketched. This is the short form.
+
+- **The type of a JSON value.** It decides the largest part of the batch.
+  - A. `json.parse(text): Result[Json]`, with a built-in enum `Json` whose
+    variants hold values, as in `JsonObject(map)` and `JsonNumber(n)`. The
+    program takes it apart with `match`. This needs built-in variants that
+    hold data, a type that contains itself, and an answer for numbers with
+    a fraction, since nothing uses `Float` yet.
+  - B. `json.decode[Config](text)` fills a record that the program
+    declares. This needs a type argument at a call, and a rule for what a
+    record may hold. A program then cannot report every problem of a file,
+    which task 03 asks for, because decoding stops at the first one.
+  - C. Operations on an opaque `Json` value, as in
+    `value.get("port")?.as_int()`. This needs no new part of the language,
+    and each operation is one more entry of the standard library.
+  - A is what the plan assumed. C is the smallest. The reference solution of
+    task 03, sketched in two of the forms, would show the cost.
+- **Whether enums of a program get variants that hold data.** Option A needs
+  them for the built-in `Json`, and then the same form for the enums of a
+  program costs little more. With B or C, no task needs them, and D-24 puts
+  them after v1. D-21 stays as it is either way.
+- **`import`.** The plan gives batch 3 a module that the task provides. Task
+  10 can do without one. If no task needs `import`, D-24 puts modules after
+  v1, which is a large cut from SPEC.md and needs the maintainer's word.
 
 ## Step 7: `muga test` And `muga fmt`
 

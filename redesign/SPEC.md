@@ -3,7 +3,10 @@
 Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
 Updated on 2026-12-11 with D-26 to D-44. D-41 to D-44 settle the questions
 that the implementation of the slice raised. Updated on 2026-12-12 with D-45
-to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`.
+to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
+on the same day with what tasks 07 and 09 use. Those parts cite an open
+question (O-nn): the implementation follows the proposed default, and the
+question is not settled.
 
 How to read this draft:
 
@@ -255,6 +258,35 @@ fn area(s: Shape): Float {
   matched, and it is never qualified by its enum: `Circle(r)`, not
   `Shape.Circle(r)`. Variant names are unique within a module (D-29).
 
+What tasks 07 and 09 use follows proposed defaults that are not settled
+(DEFAULTS.md):
+
+- `match` takes a value of an enum, an `Option`, or a `Result`. A pattern is
+  a variant, with a name or `_` for the value that the variant holds, or `_`
+  alone for every other value. A number, a text, or a `Bool` as a pattern is
+  an error that suggests `if`. A pattern holds no other pattern, and a
+  lowercase name alone is not a pattern (O-39). There are no guards (O-24).
+- An arm is `pattern => expr`, or `pattern => { ... }` with a block. A comma
+  ends each arm, also an arm with a block, and the last arm may go without
+  it. After `=>`, a `{` starts a block and never a map (O-59).
+- The name that a pattern gives a value is visible in its arm only. It
+  follows the rules of names: it cannot take a name that is visible
+  (D-32), it cannot be reassigned, and it must be used (O-60).
+- An arm that can never run is an error: a second arm for a variant, an arm
+  after the arm for `_`, and an arm for `_` after arms for every variant
+  (O-60).
+- The arms give values of one type, which is the type of the `match`. An arm
+  that ends with `return`, `break`, or `continue` fits every type (D-36,
+  D-45).
+- A value of an enum is not compared with `==` (D-41), not interpolated
+  (D-36), and not encoded by `json.encode`. A `match` tells its variants
+  apart.
+- A variant that holds data in an enum that a program declares, and with it
+  a pattern with fields, is not implemented yet: no task uses one (D-24).
+  The variants of `Option` and `Result` hold their values.
+- A variant cannot take the name of a built-in type or variant, of an enum,
+  or of a record of the same file.
+
 ## 8. Expressions And Control Flow
 
 - `if cond { a } else { b }` is an expression. `cond` must be a `Bool`;
@@ -325,6 +357,10 @@ fn load(files: ReadFiles): Result[Config] {
 - `.context("message")` adds a context entry to a failing `Result`.
 - An `Error` has a message, a kind, and a context chain. The kinds are
   `NotFound`, `PermissionDenied`, `InvalidData`, and `Other` (Provisional).
+- A function that goes on after a failure takes the `Result` apart with
+  `match` (section 7). `e.message()` gives what an `Error` says as one
+  `String`: its context entries, the last one first, and then its message,
+  joined by `: `. A program cannot read the kind (O-58).
 
 ### 9.2 Stopping On Bugs
 
@@ -424,6 +460,9 @@ $ muga run tool.muga --read data/ --write out/ --exec git --env HOME -- arg1 arg
 - An access outside a grant is an `Err` of kind `PermissionDenied`. Its
   message names the flag that would allow the access (D-35).
 - Arguments after `--` reach the program through `Args`.
+- A program whose `main` takes a capability needs its grant in every run,
+  also in a run that does not use the capability. Task 07 searches standard
+  input when it gets no path, and that run still has a `--read` grant.
 - `--exec <program>` is the widest grant. It lets the Muga program run that
   program with any arguments, and the granted program is trusted in full.
   What it does on the Muga program's behalf, such as reading other files or
@@ -474,6 +513,23 @@ Environment variables (D-38, D-50):
     `PermissionDenied`. Its message names the flag, `--env NAME`.
   - For a variable that was granted, `Ok(Some(value))` when it is set, and
     `Ok(None)` when it is not.
+- The details below follow a proposed default (O-1):
+  - A grant names one variable by its exact name. A variable that was not
+    granted is not looked up, so the answer does not depend on whether it
+    is set.
+  - `--env NAME=value` is an error of the command line. A grant does not
+    set a variable.
+  - A variable that is set to the empty text gives `Ok(Some(""))`.
+  - A value that is not valid UTF-8 is an `Err` of kind `InvalidData`, and
+    an empty name is an `Err`.
+  - No operation lists or changes the environment.
+
+Standard input (O-1):
+
+- `input.read()` returns all of standard input as text. It is read once,
+  and every call gives the same text. There is no operation that reads a
+  part of it, as there is none for a file (D-39).
+- Input that is not valid UTF-8 is an `Err` of kind `InvalidData`.
 
 Output (D-37, D-42):
 
@@ -481,6 +537,10 @@ Output (D-37, D-42):
 - When the reader has closed the pipe, as in `tool | head`, the program ends
   quietly, with status 0 (D-42).
 - Any other write failure ends the program with a message and status 1.
+- A line on `Stderr` is written at once, and what the program wrote to
+  `Stdout` before it is written out first. So the two keep the order of the
+  program where they lead to one place. The two rules above hold for
+  `Stderr` as well (O-1).
 
 ## 11. Tests
 
@@ -560,6 +620,9 @@ form (D-08, D-17). The cases include:
 | `(a, b)` tuple | a record |
 | `x => ...`, `\|x\| ...` | `fn(x) { ... }` |
 | `if let` | `match` |
+| `match n { 1 => ... }`, `match text { "a" => ... }` | an `if` chain |
+| `Ok(Some(x)) => ...`, `Some(1) => ...` | a name for the value, and `match` or `if` inside the arm |
+| `Some(x) if x > 1 => ...`, `A \| B => ...`, `other => ...` | `if` inside the arm, one arm for each variant, `_` |
 | prefix `try expr` | `expr?` |
 | `v.push(1)` with the result discarded | `v = v.push(1)` |
 | `f(x)` for a `self` function, `x.f()` for an ordinary function | the declared call style |
@@ -599,12 +662,14 @@ form (D-08, D-17). The cases include:
 ## 14. Standard Library
 
 The standard library holds only what the reference solutions of the task
-suite use (D-24, D-39). This list covers tasks 01, 02, 04, 05, 06, and 08.
-Later tasks extend it (O-1).
+suite use (D-24, D-39). This list covers tasks 01, 02, and 04 to 09. Later
+tasks extend it (O-1).
 
 The operations of tasks 01, 02, and 05 are settled by D-39. The nine that
 tasks 04, 06, and 08 added are settled by D-46, and each of them cites it
-in the tables.
+in the tables. Tasks 07 and 09 added four, which cite O-1: they follow a
+proposed default and are not settled. The type of `env.get` is settled by
+D-50.
 
 Operations that appear only in the examples of this draft, such as
 `json.decode`, `map`, `filter`, `join`, and `to_float`, are not part of the
@@ -613,7 +678,8 @@ library. Each joins the list when a task uses it.
 ### 14.1 Capabilities
 
 The receiver names show the types: `args: Args`, `files: ReadFiles`,
-`out_files: WriteFiles`, `commands: Command`, and `out: Stdout`.
+`out_files: WriteFiles`, `commands: Command`, `out: Stdout`, `err: Stderr`,
+`input: Stdin`, and `env: Env`.
 
 | Operation | Meaning |
 |---|---|
@@ -627,6 +693,9 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `out_files.only(path): WriteFiles` | The capability, limited to `path` and everything under it (section 10.1; D-46, D-47). |
 | `commands.run(program, args): Result[String]` | Runs the program and returns its standard output. Fails when the program cannot be started or exits with a status other than 0. The error carries the status and the standard error. Fails with the kind `InvalidData` when the output is not valid UTF-8. The standard error of a program that exits with status 0 is dropped (D-44). |
 | `out.println(text): Unit` | Writes the text and a line break. |
+| `err.println(text): Unit` | Writes the text and a line break to standard error, at once (section 10.4; O-1). |
+| `input.read(): Result[String]` | All of standard input as text. Every call gives the same text. Fails with the kind `InvalidData` when the input is not valid UTF-8 (section 10.4; O-1). |
+| `env.get(name): Result[Option[String]]` | The value of an environment variable, or `None` when it is not set. Fails when no `--env` grant names the variable (section 10.4; D-50, O-1). |
 
 ### 14.2 Strings
 
@@ -664,6 +733,7 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `option.or_err(message): Result[T]` | The value, or a failure with `message` (D-25). |
 | `result.context(message): Result[T]` | Adds a context entry to a failure (D-12). |
 | `error(message): Error` | A new error value (D-29). |
+| `e.message(): String` | What an `Error` says: its context entries, the last one first, and then its message, joined by `: ` (O-1, O-58). |
 
 ### 14.5 Standard Modules
 
@@ -679,14 +749,17 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- No task that is written needs them. Each is settled when the task that
-  needs it is sketched, or when `muga test` or `muga fmt` is built.
+- Tasks 07 and 09 need six of them: O-1, O-24, O-39, and O-58 to O-60. The
+  implementation follows the proposed default of each, and the text above
+  cites them. None is settled until the maintainer accepts it.
+- No task that is written needs the others. Each is settled when the task
+  that needs it is sketched, or when `muga test` or `muga fmt` is built.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
 | ID | Question |
 |---|---|
-| O-1 | The standard library API beyond the six tasks that are written (D-39, D-46). The other four tasks add the rest. |
+| O-1 | The standard library API beyond what D-39 and D-46 settled. Tasks 07 and 09 added four operations, and the other two tasks add the rest. |
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
 | O-10 | Where `self` functions may be declared (only for the project's own types?) and how dot calls resolve across modules. |
@@ -704,6 +777,9 @@ The questions below are still open.
 | O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
 | O-39 | `match` on values that are not enums, such as `match cmd { "add" => ..., _ => ... }`, which overlaps with `if` chains (promise 1). Also the pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. |
+| O-58 | What a program can read from an `Error`: its message, its context entries, its kind. With `match` on a `Result`, a program holds an `Error` for the first time. |
+| O-59 | The form of an arm of a `match`: whether its body may be a block, and whether a comma follows an arm with a block. |
+| O-60 | Whether a name in a pattern must be used, and whether an arm that can never run is an error. |
 
 ### Settled Questions
 

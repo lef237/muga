@@ -7,12 +7,13 @@ keeps safe. It is meant for command-line and automation tools.
 
 ## Project Status
 
-Muga is being rebuilt from a new design. **Six of the ten tasks run.**
+Muga is being rebuilt from a new design. **Eight of the ten tasks run.**
 `muga run` and `muga check` work for the part of the language that these
 tasks of the suite need: counting lines and words, converting CSV to JSON,
-listing the largest files, summarizing a git log, renaming files, and
-collecting `TODO` comments. The rest of the language, `muga test`, and
-`muga fmt` are not built yet.
+listing the largest files, summarizing a git log, renaming files, searching
+files and standard input, collecting `TODO` comments, and reading settings
+from the environment. The rest of the language, `muga test`, and `muga fmt`
+are not built yet.
 
 - The design lives in [redesign/](./redesign/README.md). Start there.
 - [redesign/PLAN.md](./redesign/PLAN.md) names the current step.
