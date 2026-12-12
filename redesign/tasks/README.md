@@ -55,6 +55,13 @@ NN-short-name/
   the statements.
 - The fixtures are compared byte for byte, and task 04 counts their bytes.
   `.gitattributes` keeps Git from changing their line endings.
+- Six reference solutions end with `test` blocks, 16 tests in all: tasks
+  01, 02, 05, 06, 07, and 09. They were written in step 7, to try the test
+  blocks and the fakes of `muga test` on programs that exist, one task for
+  each kind of capability. Their form is settled by D-63 to D-66. No
+  task statement asks for tests, and a program of an evaluation need not
+  have any.
+  `tests/e2e/testing.rs` runs `muga test` on each of the six.
 
 ## Tasks
 
@@ -87,13 +94,11 @@ Task 10 added none. An operation that no task uses is not part of v1
 ## What The Ten Tasks Do Not Cover
 
 The ten reference solutions use no `self` function, no generic function
-declared by the user, no `import`, no `test` block, no `Float`, and no
-variant that holds a value in an enum of their own. The implementation
-leaves these out.
+declared by the user, no `import`, no `Float`, and no variant that holds a
+value in an enum of their own. The implementation leaves these out.
 
 - Variants that hold a value come after v1 (D-57).
 - `import` comes after v1: a program of v1 is one file (D-61).
-- `test` blocks belong to `muga test`, which is step 7 of the plan.
 - The others come after v1 as well (D-62). [after-v1.md](./after-v1.md) is
   the proposal that the maintainer accepted. It also lists what is
   implemented and used by no reference solution, all of which stays.

@@ -14,7 +14,8 @@ JSON configuration file, listing the largest files, summarizing a git log,
 renaming files, searching files and standard input, collecting `TODO`
 comments, reading settings from the environment, and fetching JSON with
 `curl`. What no task uses comes after the first release of the new design.
-`muga test` and `muga fmt` are not built yet.
+`muga test` runs the `test` blocks of a file, with fakes in place of files,
+commands, and the environment. `muga fmt` is not built.
 
 - The design lives in [redesign/](./redesign/README.md). Start there.
 - [redesign/PLAN.md](./redesign/PLAN.md) names the current step.
@@ -39,8 +40,8 @@ leaves out.
 
 ## What A Program Looks Like
 
-This is a reference solution from the task suite. It counts the lines and
-words of every file under a directory.
+This is the program of a reference solution from the task suite. It counts
+the lines and words of every file under a directory.
 
 ```muga
 fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
@@ -69,6 +70,22 @@ muga run solution.muga --read input/ -- input
 Without `--read`, the program does not start, and `muga` lists what `main`
 asks for. With `--read input/`, an attempt to read a file outside `input/`
 fails.
+
+A test stands in the same file, and gives `main` fakes in place of the
+files and the output. `muga test solution.muga` runs it, and it touches no
+real file:
+
+```muga
+test "counts the lines and words of each file, and the total" {
+  let files = fake.read_files({
+    "notes/a.txt": "one two\nthree\n",
+    "notes/sub/b.txt": "four\n",
+  })
+  let out = fake.stdout()
+  main(files, fake.args(["notes"]), out)?
+  assert_eq(fake.printed(out), "2 3 notes/a.txt\n1 1 notes/sub/b.txt\n3 4 total\n")
+}
+```
 
 ## Repository Map
 

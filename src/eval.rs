@@ -9,13 +9,15 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use crate::host::{Host, OutputError};
+use crate::fake;
+use crate::host::{Host, OutputError, Scope};
 use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
 use crate::json;
 use crate::source::Span;
 use crate::types::Cap;
 use crate::value::{
-    Capability, Closure, ErrorKind, ErrorValue, Json, Key, MapValue, RecordValue, Value, owned,
+    Capability, Closure, ErrorKind, ErrorValue, Json, Key, MapValue, Reach, RecordValue, Value,
+    owned,
 };
 
 /// How deeply evaluation may nest, counting each expression and each loop
@@ -77,19 +79,35 @@ pub struct StackEntry {
     pub span: Span,
 }
 
+/// How a test ended (section 11).
+pub enum TestOutcome {
+    /// The body reached its end.
+    Passed,
+    /// The body passed a failure on with the `?` at this place.
+    Failed(Rc<ErrorValue>, Span),
+    /// An assertion did not hold.
+    Refuted(Refuted),
+    /// The test stopped on a bug.
+    Stopped(Bug),
+}
+
+/// An assertion that did not hold.
+pub struct Refuted {
+    /// Where the assertion is written.
+    pub span: Span,
+    /// For `assert_eq`: the actual value and the expected one, each as a
+    /// program writes it.
+    pub values: Option<(String, String)>,
+}
+
 /// Runs `main`. `stack_bytes` is the size of the stack of this thread.
 pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Outcome {
-    let usable = stack_bytes - stack_bytes / STACK_RESERVE_FRACTION;
-    let mut machine = Machine {
-        program,
-        host,
-        depth: 0,
-        stack_floor: stack_mark().saturating_sub(usable),
-        calls: Vec::new(),
-    };
+    let mut machine = Machine::new(program, host, stack_bytes, false);
     let nowhere = Span::new(0, 0);
     let Some(main) = &program.main else {
-        return Outcome::Stopped(machine.defect(nowhere, "the program has no `main`"));
+        return Outcome::Stopped(Stop::Bug(
+            machine.defect(nowhere, "the program has no `main`"),
+        ));
     };
     let args = main
         .params
@@ -97,17 +115,46 @@ pub fn run(program: &ir::Program, host: &mut Host<'_>, stack_bytes: usize) -> Ou
         .map(|param| {
             Value::Cap(Rc::new(Capability {
                 cap: param.cap,
-                limits: Vec::new(),
+                reach: Reach::Run(Vec::new()),
             }))
         })
         .collect();
     match machine.call_function(main.function, args, nowhere) {
         Ok(Value::Ok(_)) => Outcome::Finished,
         Ok(Value::Err(error)) => Outcome::Failed(error),
-        Ok(_) | Err(Flow::Return(_) | Flow::Break | Flow::Continue) => {
-            Outcome::Stopped(machine.defect(nowhere, "`main` did not return a `Result`"))
+        Ok(_) | Err(Flow::Return(_) | Flow::Break | Flow::Continue | Flow::Refuted(_)) => {
+            Outcome::Stopped(Stop::Bug(
+                machine.defect(nowhere, "`main` did not return a `Result`"),
+            ))
         }
         Err(Flow::Stop(stop)) => Outcome::Stopped(*stop),
+    }
+}
+
+/// Runs one test, with fakes of its own. The test gets no capability of
+/// the run: every capability value that it holds is a fake, and a fake
+/// never leads to the host.
+pub fn run_test(
+    program: &ir::Program,
+    test: &ir::Test,
+    host: &mut Host<'_>,
+    stack_bytes: usize,
+) -> TestOutcome {
+    let mut machine = Machine::new(program, host, stack_bytes, true);
+    match machine.call_function(test.function, Vec::new(), test.span) {
+        Ok(Value::Ok(_)) => TestOutcome::Passed,
+        Ok(Value::Err(error)) => TestOutcome::Failed(error, machine.left_at.unwrap_or(test.span)),
+        Err(Flow::Refuted(refuted)) => TestOutcome::Refuted(*refuted),
+        Err(Flow::Stop(stop)) => TestOutcome::Stopped(match *stop {
+            Stop::Bug(bug) => bug,
+            // A test prints to a fake, so no output of the process fails.
+            Stop::OutputClosed | Stop::OutputFailed(_) => {
+                machine.defect(test.span, "a test wrote to the output of the process")
+            }
+        }),
+        Ok(_) | Err(Flow::Return(_) | Flow::Break | Flow::Continue) => {
+            TestOutcome::Stopped(machine.defect(test.span, "a test did not give a `Result`"))
+        }
     }
 }
 
@@ -120,6 +167,8 @@ enum Flow {
     /// `continue`: the innermost loop goes on with its next round.
     Continue,
     Stop(Box<Stop>),
+    /// An assertion did not hold: the test ends.
+    Refuted(Box<Refuted>),
 }
 
 type Eval<T> = Result<T, Flow>;
@@ -147,6 +196,36 @@ struct Machine<'p, 'h, 'o> {
     /// The lowest address that a level of nesting may start at.
     stack_floor: usize,
     calls: Vec<Call>,
+    /// Whether a test is running. Only then are fakes made and used, and
+    /// assertions run. The type checker allows them only in a `test` block,
+    /// and this is checked again here, so that a defect of the checker
+    /// cannot give a run a capability that the command line did not grant.
+    testing: bool,
+    /// The fakes of the test that is running. It stays empty in a run.
+    world: fake::World,
+    /// Where the `?` of the test itself passed a failure on.
+    left_at: Option<Span>,
+}
+
+impl<'p, 'h, 'o> Machine<'p, 'h, 'o> {
+    fn new(
+        program: &'p ir::Program,
+        host: &'h mut Host<'o>,
+        stack_bytes: usize,
+        testing: bool,
+    ) -> Machine<'p, 'h, 'o> {
+        let usable = stack_bytes - stack_bytes / STACK_RESERVE_FRACTION;
+        Machine {
+            program,
+            host,
+            depth: 0,
+            stack_floor: stack_mark().saturating_sub(usable),
+            calls: Vec::new(),
+            testing,
+            world: fake::World::default(),
+            left_at: None,
+        }
+    }
 }
 
 impl Machine<'_, '_, '_> {
@@ -154,24 +233,24 @@ impl Machine<'_, '_, '_> {
 
     /// A stop on a bug in the program.
     fn bug(&self, span: Span, message: impl Into<String>) -> Flow {
-        Flow::Stop(Box::new(self.stop_at(span, message.into())))
+        Flow::Stop(Box::new(Stop::Bug(self.stop_at(span, message.into()))))
     }
 
     /// A stop on a defect in muga itself: the typed IR promised something
     /// that does not hold. The program stops instead of going on with a
     /// wrong value.
     fn broken(&self, span: Span, what: &str) -> Flow {
-        Flow::Stop(Box::new(self.defect(span, what)))
+        Flow::Stop(Box::new(Stop::Bug(self.defect(span, what))))
     }
 
-    fn defect(&self, span: Span, what: &str) -> Stop {
+    fn defect(&self, span: Span, what: &str) -> Bug {
         self.stop_at(
             span,
             format!("muga failed while it ran this program ({what}); please report this"),
         )
     }
 
-    fn stop_at(&self, span: Span, message: String) -> Stop {
+    fn stop_at(&self, span: Span, message: String) -> Bug {
         let mut stack = Vec::with_capacity(self.calls.len());
         let mut at = span;
         for call in self.calls.iter().rev() {
@@ -185,11 +264,11 @@ impl Machine<'_, '_, '_> {
             stack.push(StackEntry { function, span: at });
             at = call.site;
         }
-        Stop::Bug(Bug {
+        Bug {
             message,
             span,
             stack,
-        })
+        }
     }
 
     // ----- values of a known type -----
@@ -465,9 +544,47 @@ impl Machine<'_, '_, '_> {
             },
             K::Try(inner) => match self.expr(frame, inner)? {
                 Value::Ok(value) => Ok(owned(value)),
-                failure @ Value::Err(_) => Err(Flow::Return(failure)),
+                failure @ Value::Err(_) => {
+                    // The `?` of a test itself ends the test, and the
+                    // report shows where.
+                    if self.testing && self.calls.len() == 1 {
+                        self.left_at = Some(span);
+                    }
+                    Err(Flow::Return(failure))
+                }
                 _ => Err(self.broken(span, "`?` follows a value that is not a `Result`")),
             },
+            K::Assert(condition) => {
+                self.world(span)?;
+                if self.condition(frame, condition)? {
+                    Ok(Value::Unit)
+                } else {
+                    Err(Flow::Refuted(Box::new(Refuted { span, values: None })))
+                }
+            }
+            K::AssertEq(actual, expected) => {
+                self.world(span)?;
+                let actual = self.expr(frame, actual)?;
+                let expected = self.expr(frame, expected)?;
+                let same = match (&actual, &expected) {
+                    (Value::Int(a), Value::Int(b)) => a == b,
+                    (Value::Bool(a), Value::Bool(b)) => a == b,
+                    (Value::Str(a), Value::Str(b)) => a == b,
+                    _ => return Err(self.broken(span, "`assert_eq` got values of another type")),
+                };
+                if same {
+                    Ok(Value::Unit)
+                } else {
+                    let values = Some((literal(&actual), literal(&expected)));
+                    Err(Flow::Refuted(Box::new(Refuted { span, values })))
+                }
+            }
+            K::Fake(function, args) => {
+                // Refused before the arguments run, as an assertion is.
+                self.world(span)?;
+                let args = self.values(frame, args)?;
+                self.make_fake(*function, args, span)
+            }
             K::If {
                 cond,
                 then,
@@ -829,29 +946,237 @@ impl Machine<'_, '_, '_> {
         self.apply(method, value, args, span)
     }
 
-    /// Requires the capability that an operation of the host acts through.
-    /// The type checker has already required it. This check is here so that
-    /// a defect of the checker cannot turn another value into authority.
-    fn capability<'v>(&self, recv: &'v Value, cap: Cap, span: Span) -> Eval<&'v Capability> {
+    /// Requires the capability that an operation of the host acts through,
+    /// and gives the limits that `only` added to it. The type checker has
+    /// already required it. This check is here so that a defect of the
+    /// checker cannot turn another value into authority. A fake is not
+    /// such a capability: it never leads to the host.
+    fn capability<'v>(&self, recv: &'v Value, cap: Cap, span: Span) -> Eval<&'v [Scope]> {
         match recv {
-            Value::Cap(held) if held.cap == cap => Ok(held),
+            Value::Cap(held) if held.cap == cap => match &held.reach {
+                Reach::Run(limits) => Ok(limits),
+                Reach::Fake(_) => Err(self.broken(span, "a fake is used as a capability of a run")),
+            },
             _ => Err(self.broken(span, "an operation is used without its capability")),
         }
     }
 
-    /// `only(path)`: the capability with one more limit. Nothing but this
-    /// and the start of `main` makes a capability, and this one can do no
-    /// more than the capability it comes from.
+    /// `only(path)`: the capability with one more limit. In a run, nothing
+    /// but this and the start of `main` makes a capability, and this one
+    /// can do no more than the capability it comes from.
     fn narrowed(&self, recv: &Value, cap: Cap, args: Vec<Value>, span: Span) -> Eval<Value> {
-        let held = self.capability(recv, cap, span)?;
+        let mut limits = self.capability(recv, cap, span)?.to_vec();
         let path = self.one(args, span)?;
         let path = self.text(path, span)?;
-        let mut limits = held.limits.clone();
         limits.push(self.host.scope(&path));
-        Ok(Value::Cap(Rc::new(Capability { cap, limits })))
+        let reach = Reach::Run(limits);
+        Ok(Value::Cap(Rc::new(Capability { cap, reach })))
+    }
+
+    // ----- tests -----
+
+    /// The fakes of the test that is running. Outside a test there are
+    /// none, and whatever asks for them is a defect.
+    fn world(&mut self, span: Span) -> Eval<&mut fake::World> {
+        if !self.testing {
+            return Err(self.broken(span, "a part of a test is used in a run"));
+        }
+        Ok(&mut self.world)
+    }
+
+    /// The entries of a `Map[String, String]`.
+    fn texts(&self, args: Vec<Value>, span: Span) -> Eval<fake::Texts> {
+        let map = self.one(args, span)?;
+        let map = self.map(map, span)?;
+        let mut texts = Vec::with_capacity(map.len());
+        for position in 0..map.len() {
+            let Some((Key::Str(key), value)) = map.entry(position) else {
+                return Err(self.broken(span, "a key of a fake is not a `String`"));
+            };
+            texts.push((Rc::clone(key), self.text(value.clone(), span)?));
+        }
+        Ok(texts)
+    }
+
+    /// A function of the module `fake` (section 11).
+    fn make_fake(&mut self, function: ir::Fake, args: Vec<Value>, span: Span) -> Eval<Value> {
+        let made = |cap: Cap, handle: fake::Handle| {
+            let reach = Reach::Fake(handle);
+            Ok(Value::Cap(Rc::new(Capability { cap, reach })))
+        };
+        match function {
+            ir::Fake::Args => {
+                let list = self.one(args, span)?;
+                self.items(list.clone(), span)?;
+                made(Cap::Args, self.world(span)?.args(list))
+            }
+            ir::Fake::Stdin => {
+                let text = self.one(args, span)?;
+                let text = self.text(text, span)?;
+                made(Cap::Stdin, self.world(span)?.stdin(text))
+            }
+            ir::Fake::Stdout => made(Cap::Stdout, self.world(span)?.stream()),
+            ir::Fake::Stderr => made(Cap::Stderr, self.world(span)?.stream()),
+            ir::Fake::ReadFiles => {
+                let files = self.texts(args, span)?;
+                match self.world(span)?.files(files) {
+                    Ok(handle) => made(Cap::ReadFiles, handle),
+                    Err(message) => Err(self.bug(span, message)),
+                }
+            }
+            // The fake writes into the tree of the `ReadFiles` that it is
+            // made from, within the limits of that one.
+            ir::Fake::WriteFiles => {
+                self.world(span)?;
+                match self.one(args, span)? {
+                    Value::Cap(held) if held.cap == Cap::ReadFiles => match &held.reach {
+                        Reach::Fake(handle) => made(Cap::WriteFiles, handle.clone()),
+                        Reach::Run(_) => {
+                            Err(self.broken(span, "a fake is made from a capability of a run"))
+                        }
+                    },
+                    _ => Err(self.broken(span, "a fake is made from another value")),
+                }
+            }
+            ir::Fake::Command => {
+                let answers = self.texts(args, span)?;
+                made(Cap::Command, self.world(span)?.command(answers))
+            }
+            ir::Fake::Env => {
+                let variables = self.texts(args, span)?;
+                made(Cap::Env, self.world(span)?.env(variables))
+            }
+            ir::Fake::Printed => {
+                let stream = self.one(args, span)?;
+                let printed = match &stream {
+                    Value::Cap(held) if matches!(held.cap, Cap::Stdout | Cap::Stderr) => {
+                        match &held.reach {
+                            Reach::Fake(handle) => {
+                                self.world(span)?.printed(handle).map(Value::string)
+                            }
+                            Reach::Run(_) => None,
+                        }
+                    }
+                    _ => None,
+                };
+                printed.ok_or_else(|| {
+                    self.broken(span, "`fake.printed` got a value that is not a fake")
+                })
+            }
+        }
+    }
+
+    /// An operation on a fake capability. It works on the fakes of the
+    /// test, and it never calls the host.
+    fn apply_to_fake(
+        &mut self,
+        method: Method,
+        cap: Cap,
+        handle: &fake::Handle,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Eval<Value> {
+        let done = match (method, cap) {
+            (Method::ArgsList, Cap::Args) => self.world(span)?.list(handle),
+            (Method::StdoutPrintln, Cap::Stdout) | (Method::StderrPrintln, Cap::Stderr) => {
+                let text = self.one(args, span)?;
+                let text = self.text(text, span)?;
+                self.world(span)?
+                    .println(handle, &text)
+                    .map(|()| Value::Unit)
+            }
+            (Method::StdinRead, Cap::Stdin) => self
+                .world(span)?
+                .input(handle)
+                .map(|text| Value::ok(Value::Str(text))),
+            (Method::EnvGet, Cap::Env) => {
+                let name = self.one(args, span)?;
+                let name = self.text(name, span)?;
+                self.world(span)?.get(handle, &name).map(|value| {
+                    result(value.map(|value| match value {
+                        Some(text) => Value::some(Value::Str(text)),
+                        None => Value::None,
+                    }))
+                })
+            }
+            (Method::FilesRead, Cap::ReadFiles) => {
+                let path = self.one(args, span)?;
+                let path = self.text(path, span)?;
+                self.world(span)?
+                    .read(handle, &path)
+                    .map(|text| result(text.map(Value::Str)))
+            }
+            (Method::FilesWalk, Cap::ReadFiles) => {
+                let dir = self.one(args, span)?;
+                let dir = self.text(dir, span)?;
+                self.world(span)?.walk(handle, &dir).map(|found| {
+                    result(
+                        found.map(|found| {
+                            Value::list(found.into_iter().map(Value::string).collect())
+                        }),
+                    )
+                })
+            }
+            (Method::FilesSize, Cap::ReadFiles) => {
+                let path = self.one(args, span)?;
+                let path = self.text(path, span)?;
+                self.world(span)?
+                    .size(handle, &path)
+                    .map(|size| result(size.map(Value::Int)))
+            }
+            (Method::ReadFilesOnly, Cap::ReadFiles) | (Method::WriteFilesOnly, Cap::WriteFiles) => {
+                self.world(span)?;
+                let path = self.one(args, span)?;
+                let path = self.text(path, span)?;
+                let reach = Reach::Fake(handle.only(&path));
+                Some(Value::Cap(Rc::new(Capability { cap, reach })))
+            }
+            (Method::FilesWrite, Cap::WriteFiles) => {
+                let (path, text) = self.two(args, span)?;
+                let path = self.text(path, span)?;
+                let text = self.text(text, span)?;
+                self.world(span)?
+                    .write(handle, &path, text)
+                    .map(|written| result(written.map(|()| Value::Unit)))
+            }
+            (Method::FilesRename, Cap::WriteFiles) => {
+                let (from, to) = self.two(args, span)?;
+                let from = self.text(from, span)?;
+                let to = self.text(to, span)?;
+                self.world(span)?
+                    .rename(handle, &from, &to)
+                    .map(|renamed| result(renamed.map(|()| Value::Unit)))
+            }
+            (Method::CommandRun, Cap::Command) => {
+                let (program, strings) = self.command_line(args, span)?;
+                self.world(span)?
+                    .run(handle, &program, &strings)
+                    .map(|output| result(output.map(Value::Str)))
+            }
+            _ => None,
+        };
+        done.ok_or_else(|| self.broken(span, "an operation is used on a fake of another kind"))
+    }
+
+    /// The arguments of `commands.run`: the program, and its arguments.
+    fn command_line(&self, args: Vec<Value>, span: Span) -> Eval<(Rc<String>, Vec<String>)> {
+        let (program, program_args) = self.two(args, span)?;
+        let program = self.text(program, span)?;
+        let mut strings = Vec::new();
+        for arg in self.items(program_args, span)?.iter() {
+            strings.push(owned(self.text(arg.clone(), span)?));
+        }
+        Ok((program, strings))
     }
 
     fn apply(&mut self, method: Method, recv: Value, args: Vec<Value>, span: Span) -> Eval<Value> {
+        // A fake takes every operation of its type, and none of them
+        // reaches the code below, which calls the host.
+        if let Value::Cap(held) = &recv
+            && let Reach::Fake(handle) = &held.reach
+        {
+            return self.apply_to_fake(method, held.cap, handle, args, span);
+        }
         match method {
             Method::ArgsList => {
                 self.capability(&recv, Cap::Args, span)?;
@@ -890,14 +1215,14 @@ impl Machine<'_, '_, '_> {
                 let files = self.capability(&recv, Cap::ReadFiles, span)?;
                 let path = self.one(args, span)?;
                 let path = self.text(path, span)?;
-                let text = self.host.read(&files.limits, &path);
+                let text = self.host.read(files, &path);
                 Ok(result(text.map(Value::string)))
             }
             Method::FilesWalk => {
                 let files = self.capability(&recv, Cap::ReadFiles, span)?;
                 let dir = self.one(args, span)?;
                 let dir = self.text(dir, span)?;
-                let found = self.host.walk(&files.limits, &dir);
+                let found = self.host.walk(files, &dir);
                 Ok(result(found.map(|found| {
                     Value::list(found.into_iter().map(Value::string).collect())
                 })))
@@ -906,7 +1231,7 @@ impl Machine<'_, '_, '_> {
                 let files = self.capability(&recv, Cap::ReadFiles, span)?;
                 let path = self.one(args, span)?;
                 let path = self.text(path, span)?;
-                let size = self.host.size(&files.limits, &path).and_then(|bytes| {
+                let size = self.host.size(files, &path).and_then(|bytes| {
                     i64::try_from(bytes).map_err(|_| {
                         ErrorValue::new(format!(
                             "cannot read the size of `{path}`: it does not fit in an `Int`"
@@ -921,7 +1246,7 @@ impl Machine<'_, '_, '_> {
                 let (path, text) = self.two(args, span)?;
                 let path = self.text(path, span)?;
                 let text = self.text(text, span)?;
-                let written = self.host.write(&files.limits, &path, &text);
+                let written = self.host.write(files, &path, &text);
                 Ok(result(written.map(|()| Value::Unit)))
             }
             Method::FilesRename => {
@@ -929,18 +1254,13 @@ impl Machine<'_, '_, '_> {
                 let (from, to) = self.two(args, span)?;
                 let from = self.text(from, span)?;
                 let to = self.text(to, span)?;
-                let renamed = self.host.rename(&files.limits, &from, &to);
+                let renamed = self.host.rename(files, &from, &to);
                 Ok(result(renamed.map(|()| Value::Unit)))
             }
             Method::WriteFilesOnly => self.narrowed(&recv, Cap::WriteFiles, args, span),
             Method::CommandRun => {
                 self.capability(&recv, Cap::Command, span)?;
-                let (program, program_args) = self.two(args, span)?;
-                let program = self.text(program, span)?;
-                let mut strings = Vec::new();
-                for arg in self.items(program_args, span)?.iter() {
-                    strings.push(owned(self.text(arg.clone(), span)?));
-                }
+                let (program, strings) = self.command_line(args, span)?;
                 Ok(result(self.host.run(&program, &strings).map(Value::string)))
             }
             Method::StringLines => {
@@ -1161,6 +1481,40 @@ fn result(outcome: Result<Value, ErrorValue>) -> Value {
     }
 }
 
+/// A value as a program writes it, for the report of a failed `assert_eq`.
+///
+/// A character that moves the cursor of a terminal has no escape in Muga.
+/// It is shown by its number, as in `\u{1b}`, so that a value cannot draw
+/// over the lines of the report.
+fn literal(value: &Value) -> String {
+    match value {
+        Value::Int(number) => number.to_string(),
+        Value::Bool(truth) => truth.to_string(),
+        Value::Str(text) => {
+            let mut literal = String::with_capacity(text.len() + 2);
+            literal.push('"');
+            let mut chars = text.chars().peekable();
+            while let Some(ch) = chars.next() {
+                match ch {
+                    '"' => literal.push_str("\\\""),
+                    '\\' => literal.push_str("\\\\"),
+                    '\n' => literal.push_str("\\n"),
+                    '\t' => literal.push_str("\\t"),
+                    '$' if chars.peek() == Some(&'{') => literal.push_str("\\$"),
+                    other if other.is_control() => {
+                        literal.push_str(&format!("\\u{{{:x}}}", u32::from(other)));
+                    }
+                    other => literal.push(other),
+                }
+            }
+            literal.push('"');
+            literal
+        }
+        // `assert_eq` takes no other type.
+        _ => "a value of another type".to_string(),
+    }
+}
+
 /// `1 element`, `3 elements`.
 fn counted(count: usize, noun: &str) -> String {
     if count == 1 {
@@ -1192,6 +1546,13 @@ mod tests {
             recv: Box::new(expr(recv)),
             args: vec![expr(K::Str(Rc::new("secret.txt".to_string())))],
         };
+        main_with(call, vec![method])
+    }
+
+    /// A program whose `main` takes `Stdout`, evaluates `first`, and
+    /// returns `Ok(unit)`.
+    fn main_with(first: K, method_sites: Vec<Method>) -> ir::Program {
+        let call = first;
         let body = ir::Block {
             stmts: vec![ir::Stmt::Expr(expr(call))],
             tail: Some(Box::new(expr(K::Ok(Box::new(expr(K::Unit)))))),
@@ -1204,7 +1565,7 @@ mod tests {
             }],
             records: Vec::new(),
             field_sites: Vec::new(),
-            method_sites: vec![method],
+            method_sites,
             main: Some(ir::Main {
                 function: 0,
                 params: vec![ir::MainParam {
@@ -1212,6 +1573,7 @@ mod tests {
                     cap: Cap::Stdout,
                 }],
             }),
+            tests: Vec::new(),
         }
     }
 
@@ -1272,6 +1634,39 @@ mod tests {
                     stop_message(&program)
                 );
             }
+        }
+    }
+
+    /// A run makes no fake and runs no assertion, whatever the type checker
+    /// let through: a fake would be a capability that the command line did
+    /// not grant.
+    #[test]
+    fn a_part_of_a_test_does_not_work_in_a_run() {
+        let text = |text: &str| expr(K::Str(Rc::new(text.to_string())));
+        let files = || K::Fake(ir::Fake::ReadFiles, vec![expr(K::Map(Vec::new()))]);
+        let parts = [
+            files(),
+            K::Fake(ir::Fake::WriteFiles, vec![expr(files())]),
+            K::Fake(ir::Fake::Args, vec![expr(K::List(Vec::new()))]),
+            K::Fake(ir::Fake::Stdin, vec![text("input")]),
+            K::Fake(ir::Fake::Stdout, Vec::new()),
+            K::Fake(ir::Fake::Stderr, Vec::new()),
+            K::Fake(ir::Fake::Command, vec![expr(K::Map(Vec::new()))]),
+            K::Fake(ir::Fake::Env, vec![expr(K::Map(Vec::new()))]),
+            // `main` holds the `Stdout` of the run in slot 0.
+            K::Fake(ir::Fake::Printed, vec![expr(K::Local(0))]),
+            K::Assert(Box::new(expr(K::Bool(true)))),
+            K::AssertEq(Box::new(expr(K::Int(1))), Box::new(expr(K::Int(1)))),
+        ];
+        // Each is refused before its arguments run: the `Stdout` of the
+        // run is never looked at as the argument of `fake.printed`.
+        for part in parts {
+            let program = main_with(part, Vec::new());
+            let message = stop_message(&program);
+            assert!(
+                message.contains("a part of a test is used in a run"),
+                "{message}"
+            );
         }
     }
 }

@@ -16,3 +16,22 @@ fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
   out.println("${total_lines} ${total_words} total")
   Ok(unit)
 }
+
+test "counts the lines and words of each file, and the total" {
+  let files = fake.read_files({
+    "notes/a.txt": "one two\nthree\n",
+    "notes/sub/b.txt": "four\n",
+  })
+  let out = fake.stdout()
+  main(files, fake.args(["notes"]), out)?
+  assert_eq(fake.printed(out), "2 3 notes/a.txt\n1 1 notes/sub/b.txt\n3 4 total\n")
+}
+
+test "a run without a directory fails with the usage" {
+  let out = fake.stdout()
+  match main(fake.read_files({}), fake.args([]), out) {
+    Ok(_) => assert(false),
+    Err(e) => assert_eq(e.message(), "usage: solution <directory>"),
+  }
+  assert_eq(fake.printed(out), "")
+}

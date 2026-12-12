@@ -66,3 +66,36 @@ fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Resul
   }
   Ok(unit)
 }
+
+test "only the name of the file changes" {
+  assert_eq(renamed("IMG_trip/IMG_1.jpg", "IMG_", "trip_"), "IMG_trip/trip_1.jpg")
+}
+
+test "a dry run prints the renames and renames nothing" {
+  let files = fake.read_files({"photos/IMG_1.jpg": "one", "photos/note.txt": "two"})
+  let out = fake.stdout()
+  let argv = fake.args(["photos", "IMG_", "trip_", "--dry-run"])
+  main(files, fake.write_files(files), argv, out)?
+  assert_eq(fake.printed(out), "photos/IMG_1.jpg -> photos/trip_1.jpg\n")
+  assert_eq(files.read("photos/IMG_1.jpg")?, "one")
+}
+
+test "a run renames the files" {
+  let files = fake.read_files({"photos/IMG_1.jpg": "one", "photos/sub/IMG_2.jpg": "two"})
+  let out = fake.stdout()
+  main(files, fake.write_files(files), fake.args(["photos", "IMG_", "trip_"]), out)?
+  let after = files.walk("photos")?
+  assert_eq(after.len(), 2)
+  assert_eq(after[0], "photos/sub/trip_2.jpg")
+  assert_eq(after[1], "photos/trip_1.jpg")
+}
+
+test "a new name that is taken renames nothing" {
+  let files = fake.read_files({"photos/IMG_1.jpg": "one", "photos/trip_1.jpg": "two"})
+  let out = fake.stdout()
+  match main(files, fake.write_files(files), fake.args(["photos", "IMG_", "trip_"]), out) {
+    Ok(_) => assert(false),
+    Err(e) => assert(e.message().contains("the new name is taken")),
+  }
+  assert_eq(files.read("photos/IMG_1.jpg")?, "one")
+}

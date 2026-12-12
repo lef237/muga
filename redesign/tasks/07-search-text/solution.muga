@@ -38,3 +38,24 @@ fn main(files: ReadFiles, input: Stdin, args: Args, out: Stdout, err: Stderr): R
   }
   Ok(unit)
 }
+
+test "lines from standard input are printed with their numbers" {
+  let out = fake.stdout()
+  let err = fake.stderr()
+  main(fake.read_files({}), fake.stdin("a TODO\nb\nc TODO\n"), fake.args(["TODO"]), out, err)?
+  assert_eq(fake.printed(out), "1:a TODO\n3:c TODO\n")
+  assert_eq(fake.printed(err), "")
+}
+
+test "a file that cannot be read is reported, and the search goes on" {
+  let files = fake.read_files({"notes/a.txt": "x\nTODO y\n"})
+  let out = fake.stdout()
+  let err = fake.stderr()
+  let argv = fake.args(["TODO", "notes/gone.txt", "notes/a.txt"])
+  match main(files, fake.stdin(""), argv, out, err) {
+    Ok(_) => assert(false),
+    Err(e) => assert_eq(e.message(), "1 of 2 files could not be read"),
+  }
+  assert_eq(fake.printed(out), "notes/a.txt:2:TODO y\n")
+  assert_eq(fake.printed(err), "notes/gone.txt: cannot read `notes/gone.txt`: it does not exist\n")
+}

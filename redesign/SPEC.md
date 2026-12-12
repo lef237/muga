@@ -7,7 +7,9 @@ to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
 on the same day with D-51 to D-55: what tasks 07 and 09 use. Updated on the
 same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
 program of one file. Updated on the same day with D-62: what no task uses
-comes after v1.
+comes after v1. Updated on the same day with `muga test`, which is built,
+and with D-63 to D-66, which settle its fakes, its `test` blocks, its
+assertions, and the command.
 
 How to read this draft:
 
@@ -43,9 +45,10 @@ fn main(args: Args, out: Stdout): Result[Unit] {
 - Lowercase names share one namespace in each scope: standard modules,
   functions, parameters, and local variables. Types and variants share a
   second namespace (D-32). So a local cannot be named `json`, because that
-  is a standard module.
+  is a standard module. `fake` is the second standard module (section 11;
+  D-63), and its name is taken in the same way.
 - The only functions outside modules are `error`, `assert`, and `assert_eq`
-  (D-32).
+  (D-32). The last two are used only inside a `test` block (D-64).
 - Standard modules such as `json` are available without `import`.
   `import json` is an error that says so (D-36).
 - There are no external packages, manifests, or lockfiles in v1.
@@ -650,8 +653,11 @@ Output (D-37, D-42):
 
 ## 11. Tests
 
-`muga test` is built in step 7 of PLAN.md. Nothing of this section is
-implemented yet, and O-20 and O-37 are decided there (D-62).
+`muga test` is built (step 7 of PLAN.md). D-16 settles that tests are
+built in, that a `test` block is a top-level item, and that fakes are made
+only inside one. The rest of this section is settled by three decisions:
+what a `test` block is (D-64), what the assertions take (D-65), and the
+fakes (D-63).
 
 ```muga
 fn count_lines(files: ReadFiles, path: String): Result[Int] {
@@ -659,19 +665,127 @@ fn count_lines(files: ReadFiles, path: String): Result[Int] {
   Ok(text.lines().len())
 }
 
-test "counts lines" {
-  let files = ReadFiles.memory(...)   // Provisional, O-20
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: count <file>")?
+  out.println("${count_lines(files, path)?} ${path}")
+  Ok(unit)
+}
+
+test "counts the lines of a file" {
+  let files = fake.read_files({"a.txt": "one\ntwo\n"})
   assert_eq(count_lines(files, "a.txt")?, 2)
+}
+
+test "prints the count and the path" {
+  let out = fake.stdout()
+  main(fake.read_files({"a.txt": "one\n"}), fake.args(["a.txt"]), out)?
+  assert_eq(fake.printed(out), "1 a.txt\n")
+}
+
+test "fails for a file that does not exist" {
+  match count_lines(fake.read_files({}), "a.txt") {
+    Ok(_) => assert(false),
+    Err(e) => assert_eq(e.message(), "cannot read `a.txt`: it does not exist"),
+  }
 }
 ```
 
-- `test "name" { ... }` is a top-level item in any file (D-16).
-- A test body behaves like a function that returns `Result[Unit]`, so `?`
-  works, and a failure fails the test (Provisional).
-- `assert(cond)` and `assert_eq(actual, expected)` check results
-  (Provisional).
-- Fake capabilities, such as in-memory files or captured output, can only be
-  created inside test blocks (D-16). Their API is Open (O-20).
+A `test` block (D-64):
+
+- `test "name" { ... }` is a top-level item in any file (D-16). The name is
+  a string without `${...}`, on the line of `test`. It is not empty, it
+  holds no line break and no tab, and a file has it once.
+- A test takes nothing. It calls the functions of the file, also `main`.
+- The body is a block that gives no value. It does not end with
+  `Ok(unit)`, and a last expression that is not `Unit` is a value that is
+  not used (D-36).
+- `expr?` works in the body. A failure that it passes on ends the test,
+  and the test has failed.
+- `return` is a compile error in a `test` block. `break` and `continue`
+  act on a loop of the block. The rules of names hold as in a function
+  (D-32, D-36).
+- `assert`, `assert_eq`, and the module `fake` are used only inside a
+  `test` block: in its body, and in an anonymous function that is written
+  there. Anywhere else each is a compile error with a fix. So a function
+  cannot make a fake, also not a function that only a test calls.
+- `muga check` and `muga run` check the `test` blocks of a file as they
+  check its functions. `muga run` never runs one.
+
+Assertions (D-65):
+
+- `assert(condition)` takes a `Bool`, and fails the test when it is
+  `false`.
+- `assert_eq(actual, expected)` takes two values of one type, and fails
+  the test when they differ. The types are those of `==`: `Int`, `Bool`,
+  and `String` (D-41). For another type the fix names the parts to
+  compare, such as the length and an element of a list.
+- Neither takes a message. A failed assertion ends its test, and nothing
+  catches it.
+- `assert(a == b)` is a compile error whose fix is `assert_eq(a, b)`, so
+  the check has one spelling (D-08). There is no `assert_ne`:
+  `assert(a != b)` is the form.
+- A test that expects a failure takes the `Result` apart with `match`, and
+  writes `assert(false)` in the arm that must not run.
+
+Fakes (D-63). The module `fake` makes a value of each capability type, and
+reads back what was printed:
+
+| Function | What it gives |
+|---|---|
+| `fake.args(list): Args` | The arguments are the `List[String]`. |
+| `fake.stdin(text): Stdin` | `read()` gives the text. |
+| `fake.stdout(): Stdout` | It keeps what is printed. |
+| `fake.stderr(): Stderr` | It keeps what is printed. |
+| `fake.printed(out): String` | Everything that was printed so far to a fake `Stdout` or `Stderr`, each line with its line break. |
+| `fake.read_files(files): ReadFiles` | A tree of files in memory. `files` is a `Map[String, String]` from each path to the text of the file. |
+| `fake.write_files(files): WriteFiles` | It writes into the tree of the fake `ReadFiles` that it is given, within the limits that `only` put on that one. A test reads what was written through the `ReadFiles`. |
+| `fake.command(answers): Command` | `answers` is a `Map[String, String]` from a command line to what the command prints. |
+| `fake.env(variables): Env` | `variables` is a `Map[String, String]` from each name to its value. |
+
+- A fake is a value of its capability type, and every operation of the
+  type works on it (section 14.1). A test passes it to the functions of
+  the program as `main` passes a capability of a run.
+- A fake reaches nothing outside the test: no file, no program, no
+  variable of the environment, and no stream of the process. Each test has
+  fakes of its own.
+- Nothing is called through the name of a type (D-63), so D-09 keeps its
+  two call styles. `ReadFiles.memory(...)` is a compile error whose fix
+  shows `fake.read_files(...)`.
+- The tree of files:
+  - A path is read from one root, with `.` and `..` resolved. So `a.txt`,
+    `./a.txt`, and `/a.txt` are one file.
+  - The tree has no directories of its own. A directory is there while a
+    file is under it. `write` and `rename` take every path whose
+    directories are not files, and `walk` of a directory without a file is
+    an `Err` of kind `NotFound`.
+  - A file holds text. The tree has no links.
+  - `only` limits a fake as it limits a capability of a run (section
+    10.1), by the path as written.
+  - A failure has the kind of the same failure in a run. It has the same
+    message where the runtime words the failure itself, as in
+    ``cannot read `a.txt`: it does not exist``. Where a run passes on the
+    words of the operating system, as for a `read` of a directory, the
+    fake has words of its own.
+  - A map that does not make a tree stops the test as a bug does (section
+    9.2): a path that names no file, one file under two spellings, and a
+    path that is a file and also the directory of another file.
+- A fake `Command` runs nothing. The key of an answer is the program and
+  its arguments, joined by one space each, as in `git log --format=%an`.
+  A command line without an answer is an `Err` of kind `NotFound`, and its
+  message lists the command lines that have one. A program whose name
+  holds a space has no answer: `run("git status", [])` fails in a test, as
+  it finds no program in a run.
+- A fake `Env` grants every variable. A variable that the map does not
+  have is not set, so `get` gives `Ok(None)` for it.
+
+Promise 3 holds for a test in two ways, and each is checked by
+`tests/e2e/permissions.rs`:
+
+- A test holds no capability of a run. A `test` block takes nothing, no
+  expression makes a capability (D-25), and a fake never leads to the host.
+- `muga test` gives no grant (section 12). The runtime of a test has no
+  argument, no variable, and no stream of the process, so a defect in the
+  first point would still reach nothing.
 
 ## 12. Tools
 
@@ -679,11 +793,11 @@ test "counts lines" {
 |---|---|
 | `muga run <file> [grants] [-- args]` | Check and run a program (D-04, D-15). |
 | `muga check <file or dir>` | Report diagnostics without running. |
-| `muga test [file or dir]` | Run `test` blocks. |
+| `muga test [file or dir]` | Run `test` blocks (section 11; D-16, D-66). |
 | `muga fmt [file or dir]` | Format source files. The formatting rules are Open (O-12). |
 
-`muga test` and `muga fmt` are step 7 of PLAN.md, and neither is built yet.
-Whether v1 needs `muga fmt` is asked when step 7 starts (D-62).
+`muga fmt` is not built. Whether v1 needs it is the maintainer's call, now
+that `muga test` is built (D-62).
 
 Exit statuses of `muga run` (D-37, D-42). A program cannot choose its
 status.
@@ -705,6 +819,66 @@ Exit statuses of `muga check` (D-42).
 
 Given a directory, `muga check` checks every `.muga` file under it
 (Provisional).
+
+`muga test` (D-66):
+
+- It runs every `test` block of a file, or of every `.muga` file under a
+  directory. Without a path it takes the working directory.
+- It takes one path at most, no grant flag, no other option, and no
+  arguments after `--`. A test starts with no capability and gets
+  everything from its fakes.
+- The tests of a file run in the order of the file, each one alone. A test
+  that fails does not stop the others.
+- A test fails when an assertion fails, when `?` passes a failure on, and
+  when the code stops on a bug (section 9.2). A stop fails the test that
+  it happens in, and the status is that of a failed test, not 3.
+- A file with a compile error runs no test. Its diagnostics go to standard
+  error, as with `muga check`, and the other files are still tested.
+- The report goes to standard output: one line for each test, the reason
+  and the place under a test that failed, and a last line with the counts.
+
+| Status | Meaning |
+|---|---|
+| 0 | Every test passed. This includes a path without a `test` block. |
+| 1 | A test failed, or a file has a compile error. |
+| 2 | The command did not start: a path that cannot be read, a directory with no `.muga` file, or a bad command line. |
+
+A file under a directory that cannot be read, such as one that is not
+UTF-8, gives status 2 as well, as with `muga check`. The tests of the
+other files still run.
+
+The layout of the report is Provisional:
+
+```text
+FAILED  count.muga: prints one line for each file
+error: the assertion failed: the two values differ
+  --> count.muga:20:3
+    |
+ 20 |   assert_eq(fake.printed(out), "2 notes/a.txt\n")
+    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  actual:   "2 notes/a.txt\n1 notes/sub/b.txt\n"
+  expected: "2 notes/a.txt\n"
+
+ok      count.muga: fails without an argument, and prints nothing
+2 tests: 1 passed, 1 failed
+```
+
+- The two values of an `assert_eq` are shown as a program writes them: a
+  `String` with its quotes and its escapes.
+- A program cannot write a line of the report. The name of a test is one
+  line. Under `FAILED`, only the line `error:` and the line `call stack:`
+  start at the left edge, where the line of a test starts: a second line
+  of a message is moved in by two spaces. A character that steers a
+  terminal is never written as it is: a value shows it by its number, as
+  in `\u{1b}`, and a message, a line of the source, or the name of a file
+  shows a mark in its place. Muga has no such escape: the form is that of
+  the report only.
+- A failure that `?` passed on shows what `muga run` shows for an `Err`
+  from `main`, and the place of the `?`. A stop on a bug shows the report
+  of section 9.2, with "the test stopped".
+- A path without a `test` block prints `no tests in <path>`. When a file
+  has a compile error, a line after the counts says how many files ran no
+  test.
 
 Each diagnostic is text in English with a code, a location, the source line,
 an explanation, and, when a fix exists, a `fix:` line (D-15, D-37). Codes are
@@ -751,6 +925,16 @@ form (D-08, D-17). The cases include:
 | `import json` for a standard module | no `import` |
 | `import config` for another file | the functions in the same file: a program of v1 is one file (D-61) |
 | a name in the wrong case, as in `fn LoadConfig` or `record user` | `load_config`, `User` |
+| `#[test]`, `@Test`, `def test_adds():`, `fn test_adds() {`, `describe(...)`, `it "adds" { ... }` | `test "adds" { ... }` at the top level |
+| `assert x == y`, `assert!(x == y)`, `assert(x == y)`, `assertEquals(x, y)`, `assert_eq!(x, y)` | `assert_eq(x, y)` |
+| `assert x > 0`, `assertTrue(x > 0)`, `expect(x > 0)`, `assert_ne(x, y)` | `assert(x > 0)`, `assert(x != y)` |
+| a message in an assertion, as in `assert_eq(x, y, "the sum")` | the assertion without it: the report shows the line and both values |
+| `assert_eq` on two lists, maps, options, or records | the parts, as in `assert_eq(items.len(), 2)` and `assert_eq(items[0], "a")` |
+| `fail("...")`, `panic("...")` in a test | `assert(false)` |
+| `Ok(unit)` at the end of a test, `return` in a test | nothing: a test gives no value |
+| `ReadFiles.memory(...)`, `Stdout::capture()`, `fake.files(...)` | `fake.read_files(...)`, `fake.stdout()` |
+| `out.text()`, `out.lines()` on a fake `Stdout` | `fake.printed(out)` |
+| `assert(...)` or `fake.stdout()` in a function | an `Err` that the function returns; a capability as a parameter, and the fake in the `test` block |
 
 ## 13. Implementation Constraints
 
@@ -859,6 +1043,9 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 | `json.encode(value): String` | JSON text for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). It does not take a `Json` (D-56). |
 | `json.parse(text): Result[Json]` | The value that a JSON text writes (D-56). Fails with the kind `InvalidData` when the text is not JSON. The message names the line and the column of the first problem (D-59). |
 
+The module `fake` holds the nine functions of section 11. It is used only
+inside a `test` block (D-63, D-64).
+
 What `json.parse` accepts:
 
 - The text is JSON as RFC 8259 defines it, and nothing more. A comment, a
@@ -902,6 +1089,8 @@ The questions below are still open.
 
 - No task needs them. The ten tasks are written, and every question that a
   task raised is settled.
+- `muga test` needs none of them. Its five questions are settled (D-63 to
+  D-66).
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -909,7 +1098,7 @@ The questions below are still open.
   - **after v1**: the question waits with the part that it is about. No
     reference solution uses that part, and neither `muga test`, `muga fmt`,
     nor the evaluation needs it.
-  - **step 7**: decided when `muga test` or `muga fmt` is built.
+  - **step 7**: decided when `muga fmt` is built.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
 
@@ -923,13 +1112,11 @@ The questions below are still open.
 | O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
 | O-18 | Which expressions top-level constants may use. | after v1 |
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
-| O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. | step 7 |
 | O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
 | O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
 | O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. | the maintainer, before the first trial of step 8 |
 | O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. | the maintainer, before the release |
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
-| O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). | step 7 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
 
@@ -959,8 +1146,9 @@ keeps that design in a short note.
 
 Three notes:
 
-- `test` blocks, `assert`, `assert_eq`, `muga test`, and `muga fmt` are not
-  after v1. They belong to step 7 of PLAN.md.
+- `test` blocks, `assert`, `assert_eq`, and `muga test` are part of v1
+  (section 11). `muga fmt` is not built: whether v1 has it is the
+  maintainer's call, now that `muga test` is built (D-62).
 - An anonymous function as an argument of `sort_by` is part of v1.
 - What is implemented stays, also where no reference solution uses it
   (D-62). Examples are `*`, `/`, `%`, a map literal with entries, and
@@ -1001,6 +1189,10 @@ Three notes:
 | O-63 | D-59 |
 | O-64 | D-60 |
 | O-65 | D-61 |
+| O-20, O-37 | D-63 |
+| O-66 | D-64 |
+| O-67 | D-65 |
+| O-68 | D-66 |
 
 Three questions are settled in part, and stay in the table above for what
 remains:

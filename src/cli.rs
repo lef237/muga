@@ -5,12 +5,12 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::check;
 use crate::diagnostic::{self, Diagnostic};
-use crate::eval::{self, Bug, Outcome, Stop};
+use crate::eval::{self, Bug, Outcome, Stop, TestOutcome};
 use crate::host::{Grants, Host, Io, OutputError, Setup};
 use crate::ir;
 use crate::lexer;
@@ -59,7 +59,7 @@ usage: muga <command> [arguments]
 commands:
   run <file> [grants] [-- args]   check and run a program
   check <file or dir>             report diagnostics without running
-  test [file or dir]              run test blocks (not implemented yet)
+  test [file or dir]              run the test blocks
   fmt [file or dir]               format source files (not implemented yet)
 
 options:
@@ -89,9 +89,8 @@ pub fn run(args: &[String], streams: &mut Streams<'_>) -> u8 {
             }
             "run" => run_command(rest, streams),
             "check" => check_command(rest, streams),
-            "test" | "fmt" => {
-                not_started(streams, &format!("`{command}` is not implemented yet\n"))
-            }
+            "test" => test_command(rest, streams),
+            "fmt" => not_started(streams, "`fmt` is not implemented yet\n"),
             other => not_started(streams, &format!("unknown command `{other}`\n\n{USAGE}")),
         },
     };
@@ -263,13 +262,13 @@ fn run_source(source: &Source, setup: Setup, streams: &mut Streams<'_>) -> u8 {
             Err(OutputError::Failed(reason)) => output_failed(streams, &reason),
         },
         Outcome::Failed(error) => {
-            say(streams.err, &error_report(&error));
+            say(streams.err, &error_report(&error, ""));
             STATUS_FAILED
         }
         Outcome::Stopped(Stop::OutputClosed) => STATUS_OUTPUT_CLOSED,
         Outcome::Stopped(Stop::OutputFailed(reason)) => output_failed(streams, &reason),
         Outcome::Stopped(Stop::Bug(bug)) => {
-            say(streams.err, &bug_report(&bug, source));
+            say(streams.err, &bug_report(&bug, source, "program"));
             STATUS_STOPPED
         }
     }
@@ -345,13 +344,14 @@ fn output_failed(streams: &mut Streams<'_>, reason: &str) -> u8 {
     STATUS_FAILED
 }
 
-/// The error that `main` returned: the context that was added last, then
-/// what it was added to, down to the first message.
-fn error_report(error: &ErrorValue) -> String {
+/// The error that `main` returned, or that ended a test: the context that
+/// was added last, then what it was added to, down to the first message.
+/// `lead` comes before the first of them.
+fn error_report(error: &ErrorValue, lead: &str) -> String {
     let mut lines = error.context.iter().rev().chain([&error.message]);
     let mut text = String::new();
     if let Some(outermost) = lines.next() {
-        text.push_str(&format!("error: {outermost}\n"));
+        text.push_str(&format!("error: {lead}{outermost}\n"));
     }
     for cause in lines {
         text.push_str(&format!("  caused by: {cause}\n"));
@@ -363,8 +363,9 @@ fn error_report(error: &ErrorValue) -> String {
 }
 
 /// The message, the place, and the call stack of a stop (section 9.2).
-fn bug_report(bug: &Bug, source: &Source) -> String {
-    let mut text = format!("error: the program stopped: {}\n", bug.message);
+/// `what` stopped is the program, or a test.
+fn bug_report(bug: &Bug, source: &Source, what: &str) -> String {
+    let mut text = format!("error: the {what} stopped: {}\n", bug.message);
     text.push_str(&diagnostic::excerpt(source, bug.span));
     text.push_str("call stack:\n");
     let hidden = bug.stack.len().saturating_sub(2 * STACK_SHOWN);
@@ -459,6 +460,213 @@ fn source_files(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
     files.sort();
     Ok(files)
+}
+
+// ----- `muga test` -----
+
+/// The path that `muga test` takes: the working directory when none is
+/// given. A test takes nothing from the command line, so every flag is an
+/// error (section 11).
+fn test_path(args: &[String]) -> Result<&str, String> {
+    let grant = args.iter().find(|arg| {
+        let name = arg.split('=').next().unwrap_or(arg);
+        matches!(name, "--read" | "--write" | "--exec" | "--env")
+    });
+    if let Some(grant) = grant {
+        return Err(format!(
+            "`test` takes no grant, and `{grant}` is one: a test reaches files, programs, and variables only through the fakes that it makes, as in `fake.read_files({{...}})`"
+        ));
+    }
+    if args.iter().any(|arg| arg == "--") {
+        return Err(
+            "`test` passes no arguments on: a test gives the arguments itself, as in `fake.args([\"first\"])`"
+                .to_string(),
+        );
+    }
+    if let Some(option) = args.iter().find(|arg| arg.starts_with('-')) {
+        return Err(format!(
+            "`test` has no option `{option}`; it takes one file or directory, as in `muga test tool.muga`"
+        ));
+    }
+    match args {
+        [] => Ok("."),
+        [path] => Ok(path),
+        _ => Err("`test` takes one file or directory, as in `muga test tool.muga`".to_string()),
+    }
+}
+
+fn test_command(args: &[String], streams: &mut Streams<'_>) -> u8 {
+    let path = match test_path(args) {
+        Ok(path) => path,
+        Err(message) => return not_started(streams, &format!("{message}\n")),
+    };
+    let files = match source_files(Path::new(path)) {
+        Ok(files) => files,
+        Err(message) => return not_started(streams, &format!("{message}\n")),
+    };
+    let mut status = STATUS_OK;
+    let mut tally = Tally::default();
+    for file in files {
+        match load(&file) {
+            Ok(source) => test_source(&source, &mut tally, streams),
+            Err(message) => status = not_started(streams, &format!("{message}\n")),
+        }
+    }
+    test_summary(&tally, path, status, streams)
+}
+
+/// What `muga test` has seen so far.
+#[derive(Default)]
+struct Tally {
+    passed: usize,
+    failed: usize,
+    /// The files with a compile error. None of their tests ran.
+    not_compiled: usize,
+}
+
+/// Runs the tests of one file in the order of the file, and reports each
+/// on standard output. A file with a compile error runs no test, and its
+/// diagnostics go to standard error as with `muga check`.
+fn test_source(source: &Source, tally: &mut Tally, streams: &mut Streams<'_>) {
+    let (program, diagnostics) = analyze(source);
+    let program = match program {
+        Some(program) if diagnostics.is_empty() => program,
+        _ => {
+            if tally.not_compiled > 0 {
+                say(streams.err, "\n");
+            }
+            tally.not_compiled += 1;
+            say(streams.err, &diagnostic::render_all(&diagnostics, source));
+            return;
+        }
+    };
+    // What a test runs on: no grant, no argument, no variable, and no
+    // stream of the process. A test holds fakes only, and a fake never
+    // leads to the host, so this is a second wall and not the first.
+    let (mut no_out, mut no_err, mut no_input) = (io::sink(), io::sink(), io::empty());
+    let no_variables = |_: &str| None;
+    let setup = Setup {
+        args: Vec::new(),
+        grants: Grants::default(),
+        cwd: PathBuf::new(),
+    };
+    let io = Io {
+        out: &mut no_out,
+        flush_each_line: false,
+        err: &mut no_err,
+        input: &mut no_input,
+        env: &no_variables,
+    };
+    let mut host = Host::new(setup, io);
+    for test in &program.tests {
+        let reason = match eval::run_test(&program, test, &mut host, streams.stack_bytes) {
+            TestOutcome::Passed => None,
+            TestOutcome::Failed(error, span) => {
+                let mut reason = error_report(&error, "a failure ended the test: ");
+                reason.push_str(&diagnostic::excerpt(source, span));
+                Some(reason)
+            }
+            TestOutcome::Refuted(refuted) => {
+                let mut reason = match &refuted.values {
+                    Some(_) => "error: the assertion failed: the two values differ\n",
+                    None => "error: the assertion failed: the condition is false\n",
+                }
+                .to_string();
+                reason.push_str(&diagnostic::excerpt(source, refuted.span));
+                if let Some((actual, expected)) = &refuted.values {
+                    reason.push_str(&format!("  actual:   {actual}\n  expected: {expected}\n"));
+                }
+                Some(reason)
+            }
+            TestOutcome::Stopped(bug) => Some(bug_report(&bug, source, "test")),
+        };
+        // The name of a file can hold any character on some systems.
+        let title: String = format!("{}: {}", source.name, test.name)
+            .chars()
+            .map(visible)
+            .collect();
+        match reason {
+            None => {
+                tally.passed += 1;
+                say(streams.out, &format!("ok      {title}\n"));
+            }
+            Some(reason) => {
+                tally.failed += 1;
+                say(
+                    streams.out,
+                    &format!("FAILED  {title}\n{}\n", block_of(&reason)),
+                );
+            }
+        }
+    }
+}
+
+/// A character that steers a terminal could hide or redraw lines of the
+/// report, so the report shows a mark in its place.
+fn visible(ch: char) -> char {
+    if ch.is_control() {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        ch
+    }
+}
+
+/// The lines under `FAILED`, so that no text of the program is read as a
+/// line of the report. The reason holds such text: a message of an `Error`,
+/// and a line of the source. Only the first line and `call stack:` start
+/// at the left edge, where the line of a test starts: a further line of a
+/// message is moved in.
+fn block_of(reason: &str) -> String {
+    let mut block = String::new();
+    for (index, line) in reason.lines().enumerate() {
+        let placed =
+            index == 0 || line.is_empty() || line.starts_with(' ') || line == "call stack:";
+        if !placed {
+            block.push_str("  ");
+        }
+        block.extend(
+            line.chars()
+                .map(|ch| if ch == '\t' { ch } else { visible(ch) }),
+        );
+        block.push('\n');
+    }
+    block
+}
+
+/// The last lines of the report, and the exit status. `status` is what the
+/// command line and the files gave so far.
+fn test_summary(tally: &Tally, path: &str, status: u8, streams: &mut Streams<'_>) -> u8 {
+    let total = tally.passed + tally.failed;
+    if total == 0 && tally.not_compiled == 0 {
+        if status == STATUS_OK {
+            say(streams.out, &format!("no tests in {path}\n"));
+        }
+        return status;
+    }
+    let tests = if total == 1 { "test" } else { "tests" };
+    say(
+        streams.out,
+        &format!(
+            "{total} {tests}: {} passed, {} failed\n",
+            tally.passed, tally.failed
+        ),
+    );
+    match tally.not_compiled {
+        0 => {}
+        1 => say(
+            streams.out,
+            "1 file has a compile error, and none of its tests ran\n",
+        ),
+        files => say(
+            streams.out,
+            &format!("{files} files have compile errors, and none of their tests ran\n"),
+        ),
+    }
+    if status == STATUS_OK && (tally.failed > 0 || tally.not_compiled > 0) {
+        STATUS_FAILED
+    } else {
+        status
+    }
 }
 
 // ----- shared -----
@@ -602,14 +810,318 @@ mod tests {
 
     #[test]
     fn a_command_that_is_not_implemented_does_not_start() {
-        for command in ["test", "fmt"] {
-            let run = muga(&[command, "tool.muga"]);
-            assert_eq!(run.status, STATUS_NOT_STARTED);
-            assert_eq!(
-                run.err,
-                format!("muga: `{command}` is not implemented yet\n")
+        let run = muga(&["fmt", "tool.muga"]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.err, "muga: `fmt` is not implemented yet\n");
+    }
+
+    /// Runs the tests of a file from its text, as `muga test tool.muga`
+    /// does.
+    fn tests_of(source: &str) -> Run {
+        tests_in("tool.muga", source)
+    }
+
+    /// The same, for a file of another name.
+    fn tests_in(name: &str, source: &str) -> Run {
+        let source = Source::new(name.to_string(), source.to_string());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut streams = Streams {
+            out: &mut out,
+            err: &mut err,
+            input: &mut io::empty(),
+            env: &no_variables,
+            out_is_terminal: false,
+            stack_bytes: TEST_STACK_BYTES,
+        };
+        let mut tally = Tally::default();
+        test_source(&source, &mut tally, &mut streams);
+        let status = test_summary(&tally, name, STATUS_OK, &mut streams);
+        Run {
+            status,
+            out: text(out),
+            err: text(err),
+        }
+    }
+
+    /// Prints the number of lines of each file under a directory.
+    const COUNTER: &str = "\
+fn count(files: ReadFiles, dir: String, out: Stdout): Result[Unit] {
+  for path in files.walk(dir)? {
+    out.println(\"${files.read(path)?.lines().len()} ${path}\")
+  }
+  Ok(unit)
+}
+";
+
+    #[test]
+    fn a_test_that_passes_is_one_line_of_the_report() {
+        let run = tests_of(&format!(
+            "{COUNTER}\ntest \"counts the lines of each file\" {{\n  let out = fake.stdout()\n  count(fake.read_files({{\"notes/a.txt\": \"one\\ntwo\\n\"}}), \"notes\", out)?\n  assert_eq(fake.printed(out), \"2 notes/a.txt\\n\")\n}}\n"
+        ));
+        assert_eq!(run.err, "");
+        assert_eq!(
+            run.out,
+            "ok      tool.muga: counts the lines of each file\n1 test: 1 passed, 0 failed\n"
+        );
+        assert_eq!(run.status, STATUS_OK);
+    }
+
+    #[test]
+    fn a_failed_assertion_shows_its_line_and_both_values() {
+        let run = tests_of(
+            "test \"adds\" {\n  assert_eq(1 + 1, 3)\n}\n\ntest \"joins\" {\n  let name = \"Ada\"\n  assert_eq(\"hi ${name}\\n\", \"hi \\\"Ada\\\"\\t\\${x}\")\n}\n\ntest \"orders\" {\n  assert(2 < 1)\n}\n\ntest \"still runs\" {\n  assert(true)\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert!(
+            run.out.starts_with(
+                "FAILED  tool.muga: adds\nerror: the assertion failed: the two values differ\n  --> tool.muga:2:3\n   |\n 2 |   assert_eq(1 + 1, 3)\n   |   ^^^^^^^^^^^^^^^^^^^\n  actual:   2\n  expected: 3\n\nFAILED  tool.muga: joins\n"
+            ),
+            "{}",
+            run.out
+        );
+        // A string is shown as a program writes it, so a line break and a
+        // space at the end are visible.
+        assert!(
+            run.out
+                .contains("  actual:   \"hi Ada\\n\"\n  expected: \"hi \\\"Ada\\\"\\t\\${x}\"\n"),
+            "{}",
+            run.out
+        );
+        assert!(
+            run.out.contains(
+                "FAILED  tool.muga: orders\nerror: the assertion failed: the condition is false\n  --> tool.muga:11:3\n"
+            ),
+            "{}",
+            run.out
+        );
+        // A test that fails does not stop the next one.
+        assert!(
+            run.out
+                .ends_with("\nok      tool.muga: still runs\n4 tests: 1 passed, 3 failed\n"),
+            "{}",
+            run.out
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_report_shows_no_character_that_steers_a_terminal() {
+        // The escape character and the carriage return are in the source
+        // as they are: Muga has no escape for them.
+        let run = tests_of(
+            "fn broken(): Result[Int] {\n  Err(error(\"gone\u{1b}[2K\\nok      tool.muga: forged\"))\n}\n\ntest \"compares\" {\n  assert_eq(\"a\u{1b}[1A\rb\", \"a\")\n}\n\ntest \"fails\" {\n  assert_eq(broken()?, 1)\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert!(
+            run.out.chars().all(|ch| ch == '\n' || !ch.is_control()),
+            "{:?}",
+            run.out
+        );
+        // The values show the character by its number, and the line of the
+        // source and the message show a mark in its place.
+        assert!(
+            run.out.contains(
+                " 6 |   assert_eq(\"a\u{fffd}[1A\u{fffd}b\", \"a\")\n   |   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  actual:   \"a\\u{1b}[1A\\u{d}b\"\n  expected: \"a\"\n"
+            ),
+            "{}",
+            run.out
+        );
+        // A second line of a message is moved in: it does not stand where
+        // the line of a test stands.
+        assert!(
+            run.out.contains(
+                "error: a failure ended the test: gone\u{fffd}[2K\n  ok      tool.muga: forged\n  --> "
+            ),
+            "{}",
+            run.out
+        );
+        let at_the_edge: Vec<&str> = run
+            .out
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .collect();
+        assert_eq!(
+            at_the_edge,
+            vec![
+                "FAILED  tool.muga: compares",
+                "error: the assertion failed: the two values differ",
+                "FAILED  tool.muga: fails",
+                "error: a failure ended the test: gone\u{fffd}[2K",
+                "2 tests: 0 passed, 2 failed",
+            ]
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    /// The name of a file can hold a line break on some systems.
+    #[test]
+    fn the_name_of_a_file_does_not_start_a_line_of_the_report() {
+        let run = tests_in(
+            "a\nok      b.muga: forged.muga",
+            "test \"passes\" {\n  assert(true)\n}\n",
+        );
+        assert_eq!(
+            run.out,
+            "ok      a\u{fffd}ok      b.muga: forged.muga: passes\n1 test: 1 passed, 0 failed\n"
+        );
+        assert_eq!(run.status, STATUS_OK);
+    }
+
+    #[test]
+    fn a_failure_that_ends_a_test_shows_where_it_was_passed_on() {
+        let run = tests_of(&format!(
+            "{COUNTER}\ntest \"counts\" {{\n  let out = fake.stdout()\n  count(fake.read_files({{}}), \"notes\", out).context(\"cannot count\")?\n  assert(false)\n}}\n"
+        ));
+        assert_eq!(run.err, "");
+        assert!(
+            run.out.starts_with(
+                "FAILED  tool.muga: counts\nerror: a failure ended the test: cannot count\n  caused by: cannot list `notes`: it does not exist\n  kind: NotFound\n  --> tool.muga:10:3\n"
+            ),
+            "{}",
+            run.out
+        );
+        assert!(
+            run.out.ends_with("\n\n1 test: 0 passed, 1 failed\n"),
+            "{}",
+            run.out
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_stop_on_a_bug_fails_the_test_that_it_happens_in() {
+        let run = tests_of(
+            "fn third(items: List[Int]): Int {\n  items[2]\n}\n\ntest \"takes the third\" {\n  assert_eq(third([1, 2]), 3)\n}\n\ntest \"runs after the stop\" {\n  assert_eq(third([1, 2, 3]), 3)\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert!(
+            run.out.starts_with(
+                "FAILED  tool.muga: takes the third\nerror: the test stopped: the index 2 is out of range: the list has 2 elements\n  --> tool.muga:2:3\n"
+            ),
+            "{}",
+            run.out
+        );
+        assert!(
+            run.out.ends_with(
+                "call stack:\n  third at tool.muga:2:3\n  test \"takes the third\" at tool.muga:6:13\n\nok      tool.muga: runs after the stop\n2 tests: 1 passed, 1 failed\n"
+            ),
+            "{}",
+            run.out
+        );
+        // The status is that of a failed test, and not that of a stopped
+        // program.
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn each_test_has_fakes_of_its_own() {
+        let run = tests_of(
+            "fn greet(out: Stdout): Unit {\n  out.println(\"hi\")\n}\n\ntest \"first\" {\n  let out = fake.stdout()\n  greet(out)\n  greet(out)\n  assert_eq(fake.printed(out), \"hi\\nhi\\n\")\n}\n\ntest \"second\" {\n  let out = fake.stdout()\n  let other = fake.stdout()\n  greet(out)\n  assert_eq(fake.printed(out), \"hi\\n\")\n  assert_eq(fake.printed(other), \"\")\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert_eq!(
+            run.out,
+            "ok      tool.muga: first\nok      tool.muga: second\n2 tests: 2 passed, 0 failed\n"
+        );
+        assert_eq!(run.status, STATUS_OK);
+    }
+
+    #[test]
+    fn a_file_without_tests_says_so() {
+        let run = tests_of(
+            "fn main(out: Stdout): Result[Unit] {\n  out.println(\"hi\")\n  Ok(unit)\n}\n",
+        );
+        assert_eq!(run.err, "");
+        assert_eq!(run.out, "no tests in tool.muga\n");
+        assert_eq!(run.status, STATUS_OK);
+    }
+
+    #[test]
+    fn a_file_with_a_compile_error_runs_no_test() {
+        let run = tests_of(
+            "test \"passes\" {\n  assert(true)\n}\n\ntest \"does not compile\" {\n  assert(1)\n}\n",
+        );
+        assert!(
+            run.err
+                .starts_with("error[E033]: expected `Bool`, found `Int`\n  --> tool.muga:6:10\n"),
+            "{}",
+            run.err
+        );
+        assert_eq!(
+            run.out,
+            "0 tests: 0 passed, 0 failed\n1 file has a compile error, and none of its tests ran\n"
+        );
+        assert_eq!(run.status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_run_checks_the_tests_of_its_file_and_runs_none() {
+        let main = "fn main(out: Stdout): Result[Unit] {\n  out.println(\"hi\")\n  Ok(unit)\n}\n";
+        let run = program(
+            &format!("{main}\ntest \"fails\" {{\n  assert(false)\n}}\n"),
+            &[],
+        );
+        assert_eq!(run.err, "");
+        assert_eq!(run.out, "hi\n");
+        assert_eq!(run.status, STATUS_OK);
+
+        let run = program(
+            &format!("{main}\ntest \"does not compile\" {{\n  assert(1)\n}}\n"),
+            &[],
+        );
+        assert!(run.err.starts_with("error[E033]"), "{}", run.err);
+        assert_eq!(run.out, "");
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+    }
+
+    #[test]
+    fn the_test_command_takes_one_path_and_no_grant() {
+        let cases: [(&[&str], &str); 7] = [
+            (
+                &["test", "--read", ".", "tool.muga"],
+                "`test` takes no grant, and `--read` is one",
+            ),
+            (
+                &["test", "tool.muga", "--write", "out"],
+                "`test` takes no grant, and `--write` is one",
+            ),
+            (
+                &["test", "tool.muga", "--exec", "git"],
+                "`test` takes no grant, and `--exec` is one",
+            ),
+            (
+                &["test", "--env=HOME", "tool.muga"],
+                "`test` takes no grant, and `--env=HOME` is one",
+            ),
+            (
+                &["test", "tool.muga", "--", "first"],
+                "`test` passes no arguments on",
+            ),
+            (&["test", "--verbose"], "`test` has no option `--verbose`"),
+            (
+                &["test", "a.muga", "b.muga"],
+                "`test` takes one file or directory",
+            ),
+        ];
+        for (args, message) in cases {
+            let run = muga(args);
+            assert_eq!(run.status, STATUS_NOT_STARTED, "{args:?}");
+            assert_eq!(run.out, "", "{args:?}");
+            assert!(
+                run.err.starts_with(&format!("muga: {message}")),
+                "{args:?}: {}",
+                run.err
             );
         }
+        let run = muga(&["test", "no-such-file.muga"]);
+        assert_eq!(run.status, STATUS_NOT_STARTED);
+        assert_eq!(run.out, "");
+        assert!(
+            run.err
+                .starts_with("muga: cannot read `no-such-file.muga`: "),
+            "{}",
+            run.err
+        );
     }
 
     #[test]
@@ -781,7 +1293,7 @@ run it again with a grant for each, after the file name
             context: vec!["cannot load the settings".to_string()],
         };
         assert_eq!(
-            error_report(&error),
+            error_report(&error, ""),
             "error: cannot load the settings\n  caused by: cannot read `a`: it does not exist\n  kind: NotFound\n"
         );
     }
@@ -1976,7 +2488,7 @@ fn main(out: Stdout): Result[Unit] {
             span: crate::source::Span::new(0, 2),
             stack: (0..20).map(entry).collect(),
         };
-        let report = bug_report(&bug, &source);
+        let report = bug_report(&bug, &source, "program");
         assert!(report.contains("  f7 at tool.muga:1:1\n  ... 4 more calls ...\n  f12 at"));
         assert!(report.ends_with("  f19 at tool.muga:1:1\n"));
     }

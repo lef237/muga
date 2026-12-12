@@ -2,11 +2,12 @@
 //! built-in functions, and the methods of the built-in types
 //! (`redesign/SPEC.md`, section 14).
 
-use crate::ir::Method;
+use crate::ir::{Fake, Method};
 use crate::types::{Cap, Type};
 
-/// Modules that are available without `import` (D-36).
-pub const STANDARD_MODULES: [&str; 1] = ["json"];
+/// Modules that are available without `import` (D-36). `fake` is used only
+/// inside a `test` block.
+pub const STANDARD_MODULES: [&str; 2] = ["json", "fake"];
 
 /// The functions outside modules (D-32).
 pub const FUNCTIONS: [&str; 3] = ["error", "assert", "assert_eq"];
@@ -69,6 +70,89 @@ pub fn similar_json_function(name: &str) -> Option<&'static str> {
         | "deserialize" | "unmarshal" | "read" => Some("parse"),
         _ => None,
     }
+}
+
+/// The functions of the standard module `fake` (section 11): one for each
+/// capability type, named as the type, and `printed`.
+pub const FAKE_FUNCTIONS: [&str; 9] = [
+    "args",
+    "stdin",
+    "stdout",
+    "stderr",
+    "read_files",
+    "write_files",
+    "command",
+    "env",
+    "printed",
+];
+
+pub struct FakeSig {
+    pub fake: Fake,
+    pub params: Vec<Type>,
+    pub ret: Type,
+}
+
+/// The function `name` of the module `fake`. `printed` takes a `Stdout` or
+/// a `Stderr`, which the checker requires itself: its one parameter is
+/// listed here as a `Stdout`.
+pub fn fake_function(name: &str) -> Option<FakeSig> {
+    let texts = || Type::map(Type::String, Type::String);
+    let (fake, params, ret) = match name {
+        "args" => (Fake::Args, vec![Type::list(Type::String)], Cap::Args),
+        "stdin" => (Fake::Stdin, vec![Type::String], Cap::Stdin),
+        "stdout" => (Fake::Stdout, vec![], Cap::Stdout),
+        "stderr" => (Fake::Stderr, vec![], Cap::Stderr),
+        "read_files" => (Fake::ReadFiles, vec![texts()], Cap::ReadFiles),
+        "write_files" => (
+            Fake::WriteFiles,
+            vec![Type::Cap(Cap::ReadFiles)],
+            Cap::WriteFiles,
+        ),
+        "command" => (Fake::Command, vec![texts()], Cap::Command),
+        "env" => (Fake::Env, vec![texts()], Cap::Env),
+        "printed" => {
+            return Some(FakeSig {
+                fake: Fake::Printed,
+                params: vec![Type::Cap(Cap::Stdout)],
+                ret: Type::String,
+            });
+        }
+        _ => return None,
+    };
+    Some(FakeSig {
+        fake,
+        params,
+        ret: Type::Cap(ret),
+    })
+}
+
+/// The function of `fake` that makes a value of the capability type with
+/// this name.
+pub fn fake_for_type(type_name: &str) -> Option<&'static str> {
+    FAKE_FUNCTIONS.into_iter().find(|function| {
+        fake_function(function).is_some_and(
+            |signature| matches!(signature.ret, Type::Cap(cap) if cap.name() == type_name),
+        )
+    })
+}
+
+/// The function of `fake` that a name from another language, or the name
+/// of a parameter, most likely stands for.
+pub fn similar_fake_function(name: &str) -> Option<&'static str> {
+    let similar = match name {
+        "files" | "file" | "fs" | "file_system" | "filesystem" | "memory" | "dir" | "tree"
+        | "reader" | "readfiles" => "read_files",
+        "out_files" | "writer" | "writefiles" | "write" | "output_files" => "write_files",
+        "commands" | "cmd" | "exec" | "process" | "shell" | "run" => "command",
+        "environment" | "environ" | "vars" | "variables" => "env",
+        "argv" | "arguments" => "args",
+        "input" | "in" => "stdin",
+        "out" | "capture" | "buffer" => "stdout",
+        "err" => "stderr",
+        "output" | "captured" | "text" | "written" | "lines" | "contents" | "read" => "printed",
+        _ => return None,
+    };
+    Some(similar)
 }
 
 /// The method `name` of a value of type `recv`.
@@ -312,6 +396,14 @@ pub fn habit_fix(recv_type: &Type, name: &str, recv: Option<&str>) -> Option<Str
         (Type::Cap(Cap::Env), "get_or" | "get_or_default" | "or" | "unwrap_or") => Some(format!(
             "write `{}.get(name)?.or(default)`",
             recv.unwrap_or("env")
+        )),
+        (
+            Type::Cap(Cap::Stdout | Cap::Stderr),
+            "text" | "output" | "lines" | "captured" | "contents" | "printed" | "read" | "buffer"
+            | "to_string" | "get",
+        ) => Some(format!(
+            "nothing reads a `Stdout` or a `Stderr` of a run; inside a `test` block, `fake.printed({})` gives what was printed to a fake",
+            recv.unwrap_or("out")
         )),
         (Type::Error, "kind" | "code" | "is") => Some(
             "an `Error` gives only its message, with `.message()`; a function whose caller must tell failures apart returns an enum of its own"

@@ -6,6 +6,7 @@ mod check;
 mod cli;
 mod diagnostic;
 mod eval;
+mod fake;
 mod host;
 mod ir;
 mod json;

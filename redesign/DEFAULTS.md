@@ -9,8 +9,9 @@ follow. On the same day the maintainer chose the type of a JSON value
 (D-56), accepted the three defaults that task 03 follows, and decided that
 a program of v1 is one file (D-61). On the same day the maintainer decided
 when each question that is left is answered, and what comes after v1
-(D-62). The defaults under [Still Proposed](#still-proposed) are not
-settled.
+(D-62). `muga test` was built after that. On the same day the maintainer
+accepted the five defaults that it follows (D-63 to D-66). The rows under
+[Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -135,9 +136,33 @@ were considered.
 | The standard library of v1 is what the ten tasks use (O-1, for v1) | D-62 |
 | When each open question is decided: the column **When** below | D-62 |
 
+`muga test` is the first part of step 7 of PLAN.md. It needed the two
+questions that waited for it, O-20 and O-37, and three more that came up
+while it was built, O-66 to O-68. Before anything was built, `test` blocks
+were drafted for the reference solutions of tasks 01, 02, 05, 06, 07, and
+09, and what a fake must do comes from those drafts. The implementation
+followed the default that was proposed for each question, and the
+maintainer accepted all five as proposed on 2026-12-12. Four of them had
+real trade-offs: O-20 in four parts, O-66, O-67, and O-68 in two parts.
+The options that were considered are recorded with the decisions.
+
+| Questions | Decision |
+|---|---|
+| O-20, O-37: the fakes of a test, and how they are spelled | D-63 |
+| O-66: what a `test` block is | D-64 |
+| O-67: what `assert` and `assert_eq` take | D-65 |
+| O-68: the command `muga test` | D-66 |
+
+The layout of the report of `muga test` is in no decision. It stays
+Provisional in SPEC.md.
+
+`muga fmt` is not started, and O-12 stays under
+[Still Proposed](#still-proposed).
+
 ## Still Proposed
 
-No task needs these questions: the ten tasks are written.
+No task needs these questions: the ten tasks are written. O-20 and O-37
+are no longer in this table: they are settled (D-63).
 
 The **When** column says when each is decided. The maintainer accepted it
 on 2026-12-12 (D-62). The reasons are in
@@ -147,7 +172,7 @@ still proposals: each is reviewed when its time comes.
 - **after v1**: the question waits with the part that it is about, which
   is not part of v1. No reference solution uses that part, and neither
   step 7 nor step 8 needs it.
-- **step 7**: decided when `muga test` or `muga fmt` is built.
+- **step 7**: decided when `muga fmt` is built.
 - **the maintainer**: no program answers it. The row names the latest time
   for the decision.
 
@@ -161,12 +186,10 @@ still proposals: each is reviewed when its time comes.
 | O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. No task does. | after v1 |
 | O-18 | Literals only. It waits for top-level constants. | after v1 |
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |
-| O-20 | Settle when `muga test` is built. Starting point: a standard module that can be used only inside `test` blocks, as in `fake.files(...)`. | step 7 |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
 | O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
 | O-26 | What D-27 left: a trial passes when the final program meets the task's check under the task's grants. A task is solved when at least two of its three trials pass. The model is chosen at evaluation time and recorded with the results. No tasks are held out, and promise 2 has no separate test. | the maintainer, before the first trial of step 8 |
 | O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. | the maintainer, before the release |
 | O-36 | Absent from v1. | after v1 |
-| O-37 | No. Test fakes get another spelling (O-20). | step 7 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |

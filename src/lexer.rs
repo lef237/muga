@@ -381,12 +381,58 @@ impl Lexer<'_> {
         Some(kind)
     }
 
+    /// Whether a name starts here.
+    fn at_name_start(&self) -> bool {
+        self.peek()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+    }
+
     fn unexpected_character(&mut self) {
         let start = self.pos;
         let ch = self.peek_char().unwrap_or('\u{fffd}');
         self.pos += ch.len_utf8();
         let span = Span::new(start, self.pos);
-        if ch == '&' {
+        let attribute = ch == '#' && self.peek() == Some(b'[');
+        let annotation = ch == '@' && self.at_name_start();
+        if attribute || annotation {
+            // `#[test]` and `@Test`: the mark of another language on the
+            // item that follows. The whole mark is one mistake.
+            while let Some(byte) = self.peek() {
+                let part_of_name = byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.';
+                if byte == b'\n' || (annotation && !part_of_name) {
+                    break;
+                }
+                self.pos += 1;
+                if attribute && byte == b']' {
+                    break;
+                }
+            }
+            let span = Span::new(start, self.pos);
+            let mark = self.text.get(start..self.pos).unwrap_or_default();
+            let diagnostic = Diagnostic::new(
+                Code::UnexpectedCharacter,
+                span,
+                format!("Muga has no marks such as `{mark}` on an item"),
+            );
+            // `#[test]`, `#[tokio::test]`, `@Test`, `@ParameterizedTest`,
+            // `@pytest.fixture`: a word of the mark is about tests.
+            // `@latest` has no such word.
+            let about_tests = mark
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .any(|word| {
+                    matches!(word, "test" | "tests" | "pytest" | "unittest")
+                        || word.starts_with("test_")
+                        || word.starts_with("Test")
+                        || word.ends_with("Test")
+                });
+            self.diagnostics.push(if about_tests {
+                diagnostic.with_fix(
+                    "a test is written `test \"what it checks\" { ... }` at the top level",
+                )
+            } else {
+                diagnostic.with_fix("remove it")
+            });
+        } else if ch == '&' {
             self.report(
                 Code::UnexpectedCharacter,
                 span,
@@ -671,6 +717,92 @@ mod tests {
                 ("unexpected character `#`", Span::new(17, 18)),
             ]
         );
+    }
+
+    /// `#[test]` and `@Test`: the mark of another language is one report,
+    /// and the one that marks a test is answered with the `test` block.
+    #[test]
+    fn a_mark_is_about_tests_when_a_word_of_it_is() {
+        let fix_of = |text: &str| {
+            let mut diagnostics = Vec::new();
+            lex(text, &mut diagnostics);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {text}, found {diagnostics:#?}");
+            };
+            diagnostic.fix.clone().unwrap_or_default()
+        };
+        for mark in [
+            "#[test]",
+            "#[tokio::test]",
+            "#[cfg(test)]",
+            "@Test",
+            "@ParameterizedTest",
+            "@test_case",
+            "@pytest.mark.parametrize",
+        ] {
+            assert!(
+                fix_of(&format!("{mark}\nfn f(): Int {{\n  1\n}}\n"))
+                    .contains("test \"what it checks\""),
+                "{mark}"
+            );
+        }
+        for mark in ["@latest", "@attested", "#[derive(Debug)]", "@Override"] {
+            assert_eq!(
+                fix_of(&format!("{mark}\nfn f(): Int {{\n  1\n}}\n")),
+                "remove it",
+                "{mark}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_on_an_item_is_one_report() {
+        for (text, mark, fix) in [
+            (
+                "#[test]\nfn f(): Int {\n  1\n}\n",
+                "#[test]",
+                "test \"what it checks\"",
+            ),
+            (
+                "#[cfg(test)]\nfn f(): Int {\n  1\n}\n",
+                "#[cfg(test)]",
+                "test \"what it checks\"",
+            ),
+            (
+                "@Test\nfn f(): Int {\n  1\n}\n",
+                "@Test",
+                "test \"what it checks\"",
+            ),
+            (
+                "@pytest.fixture\nfn f(): Int {\n  1\n}\n",
+                "@pytest.fixture",
+                "test \"what it checks\"",
+            ),
+            (
+                "#[derive(Debug)]\nrecord P { x: Int }\n",
+                "#[derive(Debug)]",
+                "remove it",
+            ),
+            (
+                "@Override\nfn f(): Int {\n  1\n}\n",
+                "@Override",
+                "remove it",
+            ),
+        ] {
+            let mut diagnostics = Vec::new();
+            lex(text, &mut diagnostics);
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic, found {diagnostics:#?}");
+            };
+            assert_eq!(diagnostic.code, Code::UnexpectedCharacter);
+            assert_eq!(diagnostic.span, Span::new(0, mark.len()), "{text}");
+            assert!(
+                diagnostic.message.contains(&format!("`{mark}`")),
+                "{diagnostic:#?}"
+            );
+            let shown = diagnostic.fix.as_deref().unwrap_or_default();
+            assert!(shown.contains(fix), "{diagnostic:#?}");
+        }
     }
 
     #[test]
