@@ -8,7 +8,7 @@ use std::str::Chars;
 use crate::value::{Json, Key, MapValue, Value};
 
 /// How deep the lists and objects of a text may nest. A deeper text is a
-/// failure, so that reading and freeing a value cannot use up the stack.
+/// failure, so that freeing a value cannot use up the stack.
 pub const MAX_DEPTH: usize = 100;
 
 /// The JSON text for a value. `records` holds the field names of each
@@ -110,13 +110,93 @@ pub fn parse(text: &str) -> Result<Value, String> {
         line: 1,
         column: 1,
     };
-    reader.skip_space();
-    let value = reader.value(0)?;
-    reader.skip_space();
-    match reader.chars.peek() {
-        None => Ok(value),
-        Some(_) => Err(reader.wrong("the end of the text")),
+    // The lists and objects around the value that is read next, the
+    // outermost first. They are kept here and not in calls of this
+    // function, so reading a deep text uses memory and no stack.
+    let mut open: Vec<Open> = Vec::new();
+    loop {
+        reader.skip_space();
+        // One value, or the start of a list or an object with elements.
+        let mut value = match reader.chars.peek().copied() {
+            Some('[') => {
+                reader.enter(open.len())?;
+                reader.skip_space();
+                if reader.next_if(']') {
+                    Json::List(Rc::new(Vec::new()))
+                } else {
+                    open.push(Open::List(Vec::new()));
+                    continue;
+                }
+            }
+            Some('{') => {
+                reader.enter(open.len())?;
+                reader.skip_space();
+                let entries = MapValue::default();
+                if reader.next_if('}') {
+                    Json::Object(Rc::new(entries))
+                } else {
+                    let key = reader.key(&entries)?;
+                    open.push(Open::Object(entries, key));
+                    continue;
+                }
+            }
+            Some('"') => Json::Str(Rc::new(reader.string()?)),
+            Some('-' | '0'..='9') => reader.number()?,
+            Some('a'..='z' | 'A'..='Z') => reader.word()?,
+            _ => return Err(reader.wrong("a value")),
+        };
+        // The value goes into the list or the object around it. When that
+        // one ends here, it is a value in turn.
+        loop {
+            reader.skip_space();
+            match open.pop() {
+                None => {
+                    return match reader.chars.peek() {
+                        None => Ok(Value::Json(value)),
+                        Some(_) => Err(reader.wrong("the end of the text")),
+                    };
+                }
+                Some(Open::List(mut items)) => {
+                    items.push(Value::Json(value));
+                    if reader.next_if(']') {
+                        value = Json::List(Rc::new(items));
+                        continue;
+                    }
+                    if !reader.next_if(',') {
+                        return Err(reader.wrong("`,` or `]` after an element of a list"));
+                    }
+                    reader.skip_space();
+                    if reader.chars.peek() == Some(&']') {
+                        return Err(
+                            reader.fail("a `,` is followed by another element, and not by `]`")
+                        );
+                    }
+                    open.push(Open::List(items));
+                    break;
+                }
+                Some(Open::Object(mut entries, key)) => {
+                    entries.set(key, Value::Json(value));
+                    if reader.next_if('}') {
+                        value = Json::Object(Rc::new(entries));
+                        continue;
+                    }
+                    if !reader.next_if(',') {
+                        return Err(reader.wrong("`,` or `}` after a value of an object"));
+                    }
+                    let key = reader.key(&entries)?;
+                    open.push(Open::Object(entries, key));
+                    break;
+                }
+            }
+        }
     }
+}
+
+/// A list or an object that the text has opened and not closed yet.
+enum Open {
+    List(Vec<Value>),
+    /// The entries so far, and the key whose value is read next.
+    Object(MapValue, Key),
 }
 
 struct Reader<'a> {
@@ -183,18 +263,6 @@ impl Reader<'_> {
         }
     }
 
-    fn value(&mut self, depth: usize) -> Result<Value, String> {
-        let json = match self.chars.peek().copied() {
-            Some('{') => self.object(depth)?,
-            Some('[') => self.list(depth)?,
-            Some('"') => Json::Str(Rc::new(self.string()?)),
-            Some('-' | '0'..='9') => self.number()?,
-            Some('a'..='z' | 'A'..='Z') => self.word()?,
-            _ => return Err(self.wrong("a value")),
-        };
-        Ok(Value::Json(json))
-    }
-
     /// `true`, `false`, or `null`.
     fn word(&mut self) -> Result<Json, String> {
         let at = self.fail("");
@@ -215,79 +283,41 @@ impl Reader<'_> {
         }
     }
 
-    fn deeper(&self, depth: usize) -> Result<usize, String> {
+    /// Reads the bracket that opens a list or an object, inside `depth`
+    /// others. Freeing a value still nests as the value does, so a text
+    /// that nests too deep is a failure.
+    fn enter(&mut self, depth: usize) -> Result<(), String> {
         if depth >= MAX_DEPTH {
             return Err(self.fail(format!(
                 "the text nests deeper than {MAX_DEPTH} lists and objects"
             )));
         }
-        Ok(depth + 1)
+        self.next();
+        Ok(())
     }
 
-    fn list(&mut self, depth: usize) -> Result<Json, String> {
-        let depth = self.deeper(depth)?;
-        self.next();
-        let mut items = Vec::new();
+    /// The next key of an object, and the `:` after it. A key that the
+    /// object has already is a failure.
+    fn key(&mut self, entries: &MapValue) -> Result<Key, String> {
         self.skip_space();
-        if self.next_if(']') {
-            return Ok(Json::List(Rc::new(items)));
+        match self.chars.peek() {
+            Some('"') => {}
+            Some('}') => {
+                return Err(self.fail("a `,` is followed by another key, and not by `}`"));
+            }
+            _ => return Err(self.wrong("a key, which is a string")),
         }
-        loop {
-            self.skip_space();
-            if self.chars.peek() == Some(&']') {
-                return Err(self.fail("a `,` is followed by another element, and not by `]`"));
-            }
-            items.push(self.value(depth)?);
-            self.skip_space();
-            if self.next_if(']') {
-                return Ok(Json::List(Rc::new(items)));
-            }
-            if !self.next_if(',') {
-                return Err(self.wrong("`,` or `]` after an element of a list"));
-            }
+        let at = self.fail("");
+        let name = Rc::new(self.string()?);
+        let key = Key::Str(Rc::clone(&name));
+        if entries.get(&key).is_some() {
+            return Err(format!("{at}the key `{name}` is in the object twice"));
         }
-    }
-
-    fn object(&mut self, depth: usize) -> Result<Json, String> {
-        let depth = self.deeper(depth)?;
-        self.next();
-        let mut entries = MapValue::default();
         self.skip_space();
-        if self.next_if('}') {
-            return Ok(Json::Object(Rc::new(entries)));
+        if !self.next_if(':') {
+            return Err(self.wrong("`:` after a key"));
         }
-        loop {
-            self.skip_space();
-            match self.chars.peek() {
-                Some('"') => {}
-                Some('}') => {
-                    return Err(self.fail("a `,` is followed by another key, and not by `}`"));
-                }
-                _ => return Err(self.wrong("a key, which is a string")),
-            }
-            let at = self.fail("");
-            let key = Key::Str(Rc::new(self.string()?));
-            if entries.get(&key).is_some() {
-                let Key::Str(key) = key else {
-                    return Err(at);
-                };
-                return Err(format!("{at}the key `{key}` is in the object twice"));
-            }
-            self.skip_space();
-            if !self.next_if(':') {
-                return Err(self.wrong("`:` after a key"));
-            }
-            self.skip_space();
-            let value = self.value(depth)?;
-            entries.set(key, value);
-            self.skip_space();
-            if self.next_if('}') {
-                return Ok(Json::Object(Rc::new(entries)));
-            }
-            if !self.next_if(',') {
-                return Err(self.wrong("`,` or `}` after a value of an object"));
-            }
-        }
+        Ok(key)
     }
 
     /// A string. The next character is its opening `"`.
@@ -751,9 +781,9 @@ mod tests {
     }
 
     /// A text that only opens lists fails at the limit, however long it
-    /// is. Reading it, and freeing what was read, stays inside a small
-    /// stack: far less than the part of its stack that the evaluator keeps
-    /// free for one operation of the standard library.
+    /// is. Reading the deepest value that there is, and freeing it, stays
+    /// inside a small stack: far less than the part of its stack that the
+    /// evaluator keeps free for one operation of the standard library.
     #[test]
     fn deep_nesting_is_a_failure_and_never_a_crash() {
         const SMALL_STACK_BYTES: usize = 256 * 1024;

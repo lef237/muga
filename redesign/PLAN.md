@@ -464,8 +464,10 @@ This is the state after task 03. Task 10 adds to it.
 - **A `Json` is the first value that nests deeper than its type.** Step 4
   noted that this needs a limit, or a way to free values without recursion.
   `json.parse` has a limit of 100 lists and objects, and a deeper text is
-  an `Err` (O-63). A test reads a text of a million `[` on a stack of 256
-  KiB, and it reads and frees the deepest value that there is.
+  an `Err` (O-63). The reader does not call itself, so only freeing a value
+  nests as the value does. A test reads a text of a million `[` on a stack
+  of 256 KiB, and it reads and frees the deepest value that there is. That
+  takes less than 64 KiB in a debug build.
 - **The review for ways around the grants found none.** It started from the
   type checker again. What it rests on:
   - `json.parse` takes a text. Given a path, it fails on the path as a
@@ -496,7 +498,7 @@ This is the state after task 03. Task 10 adds to it.
   `json.parse`. A character that does not show is named by its number, as
   in `U+00A0`.
 - **Size.** `src/` has about 15,800 lines, and about 10,400 of them are not
-  tests. Task 03 added about 600 lines that are not tests. About 340 of
+  tests. Task 03 added about 600 lines that are not tests. About 370 of
   them read JSON, and about 200 are diagnostics for the habits above.
 
 ## Step 7: `muga test` And `muga fmt`

@@ -166,16 +166,18 @@ loud.
 - A program adds what the text was with `.context(...)`, as task 03 does
   with the path.
 
-The part with a trade-off is how deep lists and objects may nest. Reading a
-nested text uses the stack of the evaluator, and so does freeing the value.
+The part with a trade-off is how deep lists and objects may nest. Freeing a
+nested value uses the stack of the evaluator, one level after the other.
 PLAN.md noted in step 4 that a value never nests deeper than its type, and
-that JSON needs a limit or another way to free values.
+that JSON needs a limit or another way to free values. Reading is not the
+problem: the reader keeps the lists and objects that are open in memory,
+and it does not call itself.
 
 | Option | A text of 100,000 `[` | Cost |
 |---|---|---|
 | A. A limit of 100, and a failure beyond it | `Err`: the text nests deeper than 100 lists and objects | A text that nests deeper cannot be read. |
 | B. A larger limit, such as 10,000 | `Err` | The evaluator must keep more of its stack free for one operation, on every run. |
-| C. No limit | A value | Reading and freeing must work without recursion, which is more code for a case no task has. |
+| C. No limit | A value | Freeing must work without recursion as well, which is more code for a case no task has. |
 
 **Proposed: A.** A text that a person or a service writes nests a few
 levels deep. Task 03 nests three. The limit is a constant, so it is the
