@@ -30,9 +30,8 @@ NN-short-name/
   what they need. The maintainer accepted those defaults afterwards, each
   as it was proposed (D-45 to D-49).
 - The reference solutions of tasks 07 and 09 were written by hand against
-  SPEC.md and the proposed defaults of six open questions: O-1, O-24, O-39,
-  and O-58 to O-60 ([../DEFAULTS.md](../DEFAULTS.md)). Those are not
-  settled. If the maintainer changes one, the two solutions follow.
+  SPEC.md and the proposed defaults. The maintainer accepted those defaults
+  afterwards, each as it was proposed (D-51 to D-55).
 - `tests/e2e/tasks.rs` runs every case of the eight task files with the
   minimum grants. Task 08 has one more run with wider grants (D-49).
 - The expected outputs were checked against independent programs: on
@@ -65,8 +64,8 @@ The operations that the eight reference solutions use are listed in
 [SPEC.md section 14](../SPEC.md#14-standard-library). The part that tasks
 01, 02, and 05 use is the standard library of the slice (D-39). Tasks 04,
 06, and 08 added nine operations (D-46). Tasks 07 and 09 added four:
-`input.read`, `err.println`, `env.get` (D-50), and `e.message` (O-1, not
-settled). An operation that no task uses is not part of v1 (D-24).
+`input.read`, `err.println`, `env.get`, and `e.message` (D-50, D-51). An
+operation that no task uses is not part of v1 (D-24).
 
 ## What The Eight Tasks Do Not Cover
 
@@ -174,12 +173,12 @@ settled the question afterwards.
 ## Findings From The Second Batch
 
 Tasks 07 and 09 needed no change to a settled decision (D-01 to D-50).
-Each point that belongs to an open question names it. The questions are in
-[../DEFAULTS.md](../DEFAULTS.md), and none of them is settled.
+Where a point belonged to an open question, it names the decision that
+settled the question afterwards.
 
 1. **Going on after a failure.** Task 07 reports a file that cannot be read
    and searches the others. That needs three things at once: `match` on a
-   `Result` (O-39), a way to say what the `Error` says (O-58), and `Stderr`.
+   `Result` (D-52), a way to say what the `Error` says (D-53), and `Stderr`.
    Point 8 of the first batch expected the kind of an `Error` here. The
    task needs the message only, and nothing reads the kind.
 2. **The run that reads standard input still has a `--read` grant.** The
@@ -195,9 +194,9 @@ Each point that belongs to an open question names it. The questions are in
    standard output and its reports to standard error. The checks compare
    each stream alone. For someone who reads both in one terminal, a line on
    standard error is written after everything that the program printed
-   before it (O-1).
+   before it (D-51).
 5. **An arm with two steps.** The arm of task 07 that reports a failure also
-   counts it. An arm is therefore an expression or a block (O-59). The
+   counts it. An arm is therefore an expression or a block (D-54). The
    reference solution did not need a second function for it.
 6. **An enum of three names.** Task 09 keeps the mode as
    `enum Mode { Dev, Test, Prod }`. Two defaults depend on the mode, and the
@@ -205,14 +204,14 @@ Each point that belongs to an open question names it. The questions are in
    implementation has only that part of D-21 (D-24).
 7. **A `Result` of an `Option`.** `env.get(name)?` handles the missing
    grant, and the `match` handles the variable that is not set (D-50). The
-   reference solution never writes a nested pattern (O-39).
+   reference solution never writes a nested pattern (D-52).
 8. **A value of an enum has no text.** Task 09 prints the mode, so it has a
    function `mode_name` with a `match`. An enum cannot be interpolated or
    compared. Watch whether agents reach for `"${mode}"` or `mode == Prod`.
    Both are compile errors that show the `match`.
 9. **The empty text is a value.** `APP_NAME=` sets the variable. Task 09
    states that this is not valid, and `env.get` gives `Some("")`, so the
-   program tells it apart from a variable that is not set (O-1).
+   program tells it apart from a variable that is not set (D-51).
 10. **A missing `--env` flag is a failure at run time.** The check for a
     grant of a capability happens before the program starts, and the check
     for one variable happens at the access (D-35). Task 09 has a run for

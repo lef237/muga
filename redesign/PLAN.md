@@ -10,13 +10,17 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer reviews the six defaults that the second batch
-  followed: O-1, O-24, O-39, and O-58 to O-60 (DEFAULTS.md, "Followed By The
-  Implementation"). Record what is accepted in DECISIONS.md.
-- [ ] **NEXT:** Step 6, the third batch: tasks 03 and 10. Three points are
-  best decided before it starts. They are under
+- [ ] **NOW:** Step 6, the third batch: tasks 03 and 10. It starts with the
+  reference solution of task 03, sketched in two forms of a JSON value and
+  compared, as documents only. The maintainer chooses the form from that
+  comparison, and the implementation starts after it. See
   [Before The Third Batch](#before-the-third-batch).
+- [ ] **NEXT:** Step 6, the last item: mark the open questions that no task
+  needs as "after v1". Then step 7, `muga test` and `muga fmt`.
 - Last updated: 2026-12-12.
+  - The maintainer accepted the six defaults that the second batch
+    followed, each as it was proposed. They are recorded as D-51 to D-55 and
+    folded into SPEC.md. The implementation needed no change.
   - Step 6 has its second batch. Tasks 07 and 09 are written and run, in
     the form of the slice. They brought in `enum` with variants that hold no
     data, `match` on an enum, an `Option`, or a `Result`, the capabilities
@@ -68,7 +72,7 @@ Update this section at the end of every working session.
     followed the proposed default of each. The maintainer accepted all eight
     as proposed. They are recorded as D-41 to D-44 and folded into SPEC.md.
     The implementation needed no change.
-  - 18 questions are open. Each waits until the task that needs it is
+  - 17 questions are open. Each waits until the task that needs it is
     sketched (step 6), or until `muga test` or `muga fmt` is built (step 7).
 
 ## Step 1: The Slice Tasks (done)
@@ -258,15 +262,15 @@ what they need in the implementation, the end-to-end checks, and the guide.
 | Batch | Tasks | What it brings in | Open questions |
 |---|---|---|---|
 | 1. Files and text | 04, 06, 08 | `break`, `continue`; `split`, `trim`, `contains`, `replace`, `to_int`; `files.size`, `out_files.rename`; `only` on `ReadFiles` and `WriteFiles` | O-1 in part, O-9, and the new O-54 to O-57: settled by D-45 to D-49 |
-| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` with variants that hold no data; `match` on an enum, an `Option`, or a `Result`; `e.message()` | O-1 in part, O-24, O-39, and the new O-58 to O-60: followed by default, not settled. The type of `env.get` is settled by D-50 |
+| 2. The other capabilities, and `match` | 07, 09 | `Stdin`, `Stderr`, `Env` and `--env`; `enum` with variants that hold no data; `match` on an enum, an `Option`, or a `Result`; `e.message()` | O-1 in part, O-24, O-39 in part, and the new O-58 to O-60: settled by D-51 to D-55. The type of `env.get` is settled by D-50 |
 | 3. JSON in, and more than one file | 03, 10 | reading JSON; `import` of a module that the task provides; `self` functions; a record that contains itself, if JSON values are a type of the language | O-10, O-21, more of O-1; one new question, on the type of a JSON value |
 
 For each batch:
 
 - [x] Batch 1 (2026-12-12). The maintainer accepted the six defaults that
   it followed (D-45 to D-49).
-- [x] Batch 2 (2026-12-12). It follows the proposed defaults of six open
-  questions, which wait for the maintainer.
+- [x] Batch 2 (2026-12-12). The maintainer accepted the six defaults that
+  it followed (D-51 to D-55).
 - [ ] Batch 3.
 - [ ] Settle the open questions that the batches followed (D-28). Mark the
   open questions that no task needs as "after v1".
@@ -339,8 +343,8 @@ These are plans, and each is reviewed when its batch is sketched.
 ### Seen In The Second Batch
 
 - **No settled decision had to change.** The two reference solutions follow
-  SPEC.md, D-50, and the proposed defaults of O-1, O-24, O-39, and O-58 to
-  O-60.
+  SPEC.md, D-50, and the proposed defaults, which the maintainer accepted
+  afterwards (D-51 to D-55).
 - **Three new capabilities, and a new way to take a value apart.** The
   review for ways around the grants started from the type checker again. It
   found none. What it rests on:
@@ -352,7 +356,7 @@ These are plans, and each is reviewed when its batch is sketched.
     `match` on a value that holds none.
   - The host looks a variable up only after it found a grant with that
     exact name. For a variable without a grant, nothing is read, so the
-    failure does not show whether the variable is set.
+    failure does not show whether the variable is set (D-51).
   - A grant that `main` does not take allows nothing, as before: `--env` is
     dropped when `main` has no `Env` parameter.
   - Each new operation of the host checks at run time that its receiver is
@@ -361,9 +365,9 @@ These are plans, and each is reviewed when its batch is sketched.
     `--exec` reaches variables that no `--env` flag names, which is the
     wide grant that D-26 describes.
 - **The enum of this batch is the smallest part of D-21.** Variants hold no
-  data, because neither task needs more. A variant with a value or with
-  fields is "not supported yet", and its fix says to keep the value in a
-  record beside the enum.
+  data, because neither task needs more (D-52). A variant with a value or
+  with fields is "not supported yet", and its fix says to keep the value in
+  a record beside the enum.
 - **A `--read` grant for a run that reads no file.** Task 07 reads standard
   input when it gets no path, and the run still needs the flag (D-35). It
   is in the statement, and it is the kind of thing that an agent may trip
@@ -373,7 +377,7 @@ These are plans, and each is reviewed when its batch is sketched.
   and the first batch answered five.
 - **Chosen for now, and in no decision.** `--env=HOME` is refused, and the
   message says to write the value after a space, as the other grant flags
-  do. An empty name given to `env.get` is an `Err` of kind `Other`.
+  do. The `Err` for an empty name given to `env.get` has the kind `Other`.
 - **Size.** `src/` has about 14,500 lines, and about 9,800 of them are not
   tests. The second batch added about 1,200 lines that are not tests. About
   850 of them are in the parser and the checker, for `enum`, `match`, and
@@ -382,8 +386,13 @@ These are plans, and each is reviewed when its batch is sketched.
 ### Before The Third Batch
 
 Tasks 03 and 10 both read JSON. Three points decide how much the batch
-builds, so they are best decided before it starts. Each gets its options
-when the batch is sketched. This is the short form.
+builds, so they are decided before anything is implemented. This is the
+short form.
+
+The maintainer decided on 2026-12-12 how the batch starts: the reference
+solution of task 03 is sketched in the forms A and C below, and the two are
+compared. That step writes documents only. The maintainer chooses from the
+comparison.
 
 - **The type of a JSON value.** It decides the largest part of the batch.
   - A. `json.parse(text): Result[Json]`, with a built-in enum `Json` whose
@@ -398,8 +407,8 @@ when the batch is sketched. This is the short form.
   - C. Operations on an opaque `Json` value, as in
     `value.get("port")?.as_int()`. This needs no new part of the language,
     and each operation is one more entry of the standard library.
-  - A is what the plan assumed. C is the smallest. The reference solution of
-    task 03, sketched in two of the forms, would show the cost.
+  - A is what the plan assumed. C is the smallest. The two sketches of task
+    03 show the cost of each.
 - **Whether enums of a program get variants that hold data.** Option A needs
   them for the built-in `Json`, and then the same form for the enums of a
   program costs little more. With B or C, no task needs them, and D-24 puts

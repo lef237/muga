@@ -1769,7 +1769,7 @@ impl<'t> Parser<'t, '_> {
         Ok(Arm { pattern, body })
     }
 
-    /// A pattern: a variant, or `_` for every value (O-39).
+    /// A pattern: a variant, or `_` for every value (D-52).
     fn pattern(&mut self) -> Parse<Pattern> {
         let token = self.peek();
         let span = token.span;
