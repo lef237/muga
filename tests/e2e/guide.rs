@@ -1,6 +1,7 @@
 //! The programs in the guide (`redesign/GUIDE.md`). An agent learns the
 //! language from them, so each one must pass `muga check`, and the tests
-//! that the guide shows must pass under `muga test`.
+//! that the guide shows must pass under `muga test`. What the guide shows
+//! of the output of a program must be what the program writes.
 
 use std::fs;
 use std::path::Path;
@@ -109,5 +110,48 @@ fn the_report_in_the_guide_is_what_a_failed_test_prints() {
     let run = scratch.muga(&["test", "count.muga"]);
     assert_eq!(run.err, "");
     assert_eq!(run.out, report);
+    assert_eq!(run.status, Some(1));
+}
+
+/// The block of the guide that is marked as `text` and starts with `start`.
+fn output_in_the_guide(start: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("redesign/GUIDE.md");
+    let guide = fs::read_to_string(path).expect("the guide exists");
+    let shown = guide
+        .split("```text\n")
+        .filter_map(|block| block.split_once("```\n").map(|(text, _)| text))
+        .find(|text| text.starts_with(start));
+    shown
+        .expect("the guide shows the output of a failed run")
+        .to_string()
+}
+
+/// The guide shows what two of its programs write to standard error for a
+/// file that does not exist: the first program, whose `main` returns the
+/// failure, and the program that goes on after a failure.
+#[test]
+fn the_errors_in_the_guide_are_what_its_programs_write() {
+    let programs = programs_of_the_guide();
+    let scratch = Scratch::new();
+    scratch.file("notes/a.txt", "one\ntwo\n");
+    let files = ["--read", "notes/", "--", "notes/a.txt", "notes/missing.txt"];
+
+    scratch.file("long_lines.muga", &programs[0]);
+    let run = scratch.muga(&[&["run", "long_lines.muga"], &files[..]].concat());
+    assert_eq!(run.err, output_in_the_guide("error: cannot check "));
+    assert_eq!(run.out, "");
+    assert_eq!(run.status, Some(1));
+
+    let count = programs
+        .iter()
+        .find(|program| program.contains("files could not be read"))
+        .expect("the guide shows a program that goes on after a failure");
+    scratch.file("count.muga", count);
+    let run = scratch.muga(&[&["run", "count.muga"], &files[..]].concat());
+    assert_eq!(
+        run.err,
+        output_in_the_guide("cannot read `notes/missing.txt`")
+    );
+    assert_eq!(run.out, "2 notes/a.txt\n");
     assert_eq!(run.status, Some(1));
 }
