@@ -1,0 +1,14 @@
+{
+  "name": "",
+  "port": 70000,
+  "debug": "yes",
+  "database": {"host": "db.internal", "prot": 5432},
+  "users": [
+    {"name": "ana", "role": "owner"},
+    {"role": "admin", "email": "bo@example.com"},
+    "cy",
+    {"name": "", "role": null}
+  ],
+  "verbose": true,
+  "mode": "fast"
+}

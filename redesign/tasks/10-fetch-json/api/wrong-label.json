@@ -1,0 +1,5 @@
+{
+  "issues": [
+    {"number": 1, "title": "First", "state": "open", "author": {"login": "ann"}, "labels": ["bug", 7]}
+  ]
+}

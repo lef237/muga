@@ -14,7 +14,9 @@ use crate::ir::{self, BinaryOp, ExprKind as K, Method, UnaryOp};
 use crate::json;
 use crate::source::Span;
 use crate::types::Cap;
-use crate::value::{Capability, Closure, ErrorValue, Key, MapValue, RecordValue, Value, owned};
+use crate::value::{
+    Capability, Closure, ErrorKind, ErrorValue, Json, Key, MapValue, RecordValue, Value, owned,
+};
 
 /// How deeply evaluation may nest, counting each expression and each loop
 /// that is running inside another. A function that calls itself without an
@@ -443,6 +445,16 @@ impl Machine<'_, '_, '_> {
                     Some(text) => Ok(Value::string(text)),
                     None => Err(self.broken(span, "a value has no JSON form")),
                 }
+            }
+            K::JsonParse(text) => {
+                let text = self.expr(frame, text)?;
+                let text = self.text(text, span)?;
+                Ok(match json::parse(&text) {
+                    Ok(value) => Value::ok(value),
+                    Err(message) => {
+                        Value::Err(Rc::new(ErrorValue::of(ErrorKind::InvalidData, message)))
+                    }
+                })
             }
             K::Some(value) => self.expr(frame, value).map(Value::some),
             K::None => Ok(Value::None),
@@ -1072,6 +1084,25 @@ impl Machine<'_, '_, '_> {
                 Value::Error(error) => Ok(Value::string(error.full_message())),
                 _ => Err(self.broken(span, "a value is not an `Error`")),
             },
+            Method::JsonAsObject
+            | Method::JsonAsList
+            | Method::JsonAsString
+            | Method::JsonAsInt
+            | Method::JsonAsBool => {
+                let Value::Json(value) = recv else {
+                    return Err(self.broken(span, "a value is not a `Json`"));
+                };
+                // The kind that the operation asks for, or `None`.
+                let part = match (method, value) {
+                    (Method::JsonAsObject, Json::Object(entries)) => Some(Value::Map(entries)),
+                    (Method::JsonAsList, Json::List(items)) => Some(Value::List(items)),
+                    (Method::JsonAsString, Json::Str(text)) => Some(Value::Str(text)),
+                    (Method::JsonAsInt, Json::Int(number)) => Some(Value::Int(number)),
+                    (Method::JsonAsBool, Json::Bool(truth)) => Some(Value::Bool(truth)),
+                    _ => None,
+                };
+                Ok(part.map_or(Value::None, Value::some))
+            }
         }
     }
 

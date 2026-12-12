@@ -1,0 +1,5 @@
+#12 open ann: Crash on empty input [bug, cli]
+#15 closed bo: Add a quiet flag
+#21 open ann: Explain "grants" in the café example [docs]
+#30 open c-3po: Keep order: a, b [c] [good first issue, help wanted, bug]
+3 open, 1 closed

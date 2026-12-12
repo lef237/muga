@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-55 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-61 on 2026-12-12.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -24,6 +24,15 @@ D-51 to D-55 record the defaults for the six questions that the second
 batch of PLAN.md step 6 needed: O-1 in part, O-24, O-39 in part, and O-58 to
 O-60. The implementation of tasks 07 and 09 followed them, and the
 maintainer accepted them as a fourth batch, each as it was proposed.
+
+D-56 and D-57 open the third batch. The maintainer chose the type of a JSON
+value (O-61) from two sketches of task 03, before anything was implemented.
+
+D-58 to D-60 record the defaults for the three questions that the
+implementation of task 03 raised (O-62 to O-64). The implementation followed
+them, and the maintainer accepted them as a fifth batch, each as it was
+proposed. D-61 settles O-65. The maintainer chose it from a sketch of task
+10 and a comparison of two ways to finish the task.
 
 ## D-01: Safety Is The Top Priority
 
@@ -1341,3 +1350,217 @@ Settles O-60. Adds to D-21, D-32, and D-43, which are unchanged.
 | an arm after the arm for `_` | an error | ignored |
 | an arm for `_` after arms for every variant | an error | allowed, in case a variant is added later |
 | a `match` whose only arm is for `_` | an error | allowed |
+
+## D-56: `json.parse` Gives A `Json` That Only Operations Look Into
+
+Settles O-61. Follows from D-24. The two sketches of task 03 and their
+comparison are kept as the record of this decision:
+[tasks/03-validate-config/comparison.md](./tasks/03-validate-config/comparison.md).
+
+- **Decision:**
+  - `json.parse(text): Result[Json]` gives the value that a JSON text
+    writes.
+  - `Json` is a built-in type. Nothing in the language looks into a `Json`:
+    it has no literal and no variants, `match` does not take it, it is not
+    compared, and it is not interpolated.
+  - Five operations each give the value as one kind, or `None` when it is
+    of another kind. The table below lists them.
+  - `as_int` gives the number when it is whole and fits an `Int`.
+  - The entries of an object keep the order of the text, as a `Map` does
+    (D-30).
+- **Alternatives:**
+  - A built-in enum `Json` that `match` takes apart, with variants such as
+    `JsonString(text)` and `JsonInt(n)`. It adds a third built-in family of
+    variants and eight names that every program loses. It also raises three
+    questions that no task asks: what the variant for other numbers holds,
+    whether a program builds a `Json`, and how deep a built value may nest.
+    A program that picks fields has no operation that gives one kind, so
+    every such program writes the same small functions.
+  - `json.decode[Config](text)` into a record that the program declares. It
+    stops at the first problem, and task 03 reports every problem. It also
+    needs a type argument at a call.
+- **Why:**
+  - Task 03 costs the same in the first two forms: 127 lines each, and the
+    files differ only in the eight places where a value is taken apart.
+  - Task 10 picks fields. A small program of that kind is 16 lines in this
+    form and 36 with the enum.
+  - This form adds one type and six operations, and no syntax. Its
+    implementation is smaller.
+- **Misreading:**
+  - Someone who expects `as_int()` to give an `Int` gets a type error that
+    names `Option[Int]`. Someone who expects `value.get("port")` or
+    `value["port"]` on a `Json` gets a compile error that names
+    `as_object()`. Both are loud.
+  - Someone who expects `as_int()` to give `80` for `80.0`, or
+    `as_string()` to turn a number into text, gets `None`. The type makes
+    the program handle it, and the reason is not shown.
+- **Consequence:**
+  - With the five operations a program cannot tell `null` from a number
+    that is not whole, and it cannot say which kind a value has. An
+    operation for that is added when a task needs it (D-24). This form does
+    not stand in its way.
+  - Nothing builds a `Json`. `json.encode` writes records, maps, and lists,
+    and it does not take a `Json`.
+  - The spelling `as_` is chosen over `to_`. `text.to_int()` already gives
+    an `Option[Int]`, and `value.to_string()` would read as "the JSON text
+    of any value".
+  - Three details are open, and each has a proposed default: which texts
+    `json.parse` accepts (O-62), how it fails and how deep a text nests
+    (O-63), and the edges of the operations, with whether `80.0` is whole
+    for `as_int` among them (O-64).
+
+| Operation | Meaning |
+|---|---|
+| `json.parse(text): Result[Json]` | The value that the text writes. |
+| `value.as_object(): Option[Map[String, Json]]` | The entries, in the order of the text, or `None` when the value is not an object. |
+| `value.as_list(): Option[List[Json]]` | The elements, or `None`. |
+| `value.as_string(): Option[String]` | The string, or `None`. |
+| `value.as_int(): Option[Int]` | The number when it is whole and fits an `Int`, or `None`. |
+| `value.as_bool(): Option[Bool]` | `true` or `false`, or `None`. |
+
+## D-57: Variants That Hold Data Come After v1
+
+Adds to D-21 and D-24, which are unchanged.
+
+- **Decision:**
+  - In v1, an enum that a program declares has variants without data.
+  - A variant with a value or with named fields stays a compile error that
+    says "not supported yet". Its fix says to keep the value in a record
+    beside the enum.
+  - D-21 stays the design for the time when they come: a variant carries no
+    data, one value, or named fields.
+  - The part of O-39 that D-52 left, a pattern that binds a field under
+    another name, waits with them.
+- **Why:** No task needs them (D-24). The built-in enum for JSON values was
+  the one reason to bring them in now, and D-56 chose the other form.
+- **Consequence:** `Option` and `Result` are the only types whose variants
+  hold a value.
+
+## D-58: `json.parse` Takes JSON And Nothing More
+
+Settles O-62.
+
+- **Decision:**
+  - The text is JSON as RFC 8259 defines it. One value fills the whole
+    text, with spaces, tabs, and line breaks around it. The empty text, and
+    anything after the value, is a failure.
+  - What other notations add is a failure: a comment, a `,` before a
+    closing bracket, a string between `'`, a key without quotes, `NaN`,
+    `Infinity`, `+1`, `.5`, `01`, and `True`.
+  - An object that has the same key twice is a failure that names the key.
+  - A string takes the escapes of JSON. Two `\u` escapes that write one
+    character as a pair are joined. One half of a pair alone is a failure,
+    because a `String` holds whole characters. A line break or another
+    control character inside a string is a failure.
+  - A byte order mark at the start is a failure that names it.
+  - A number of any size is accepted. What a program reads from it is
+    D-60.
+- **Alternatives**, for an object such as `{"port": 80, "port": 8080}`:
+  - The last value: quiet. A program that checks the file sees one value,
+    and a tool that keeps the first sees the other.
+  - The first value: quiet in the same way.
+- **Why:** A `Map` holds a key once, so both alternatives drop a value
+  without a word. Task 03 checks a file that another program will read, and
+  it would report `ok` for a file whose meaning depends on the reader.
+- **Misreading:** Someone who expects the last value to win, or the first,
+  gets an `Err` that names the key and the place. Someone whose file has
+  comments or a `,` before `}` gets an `Err` that says JSON has none. All
+  of them are loud.
+- **Consequence:** A text that other tools read with the same key twice is
+  refused.
+
+## D-59: A Text That Is Not JSON Is An `Err` With A Place, And A Text Nests 100 Deep At Most
+
+Settles O-63.
+
+- **Decision:**
+  - A text that is not JSON gives an `Err` of the kind `InvalidData`.
+  - Its message names the line and the column of the first problem, and
+    then what is wrong there, as in `line 3, column 8: expected a value`.
+    Lines and columns count from 1, and a column counts characters.
+  - A program adds what the text was with `.context(...)`.
+  - A text that nests deeper than 100 lists and objects is a failure that
+    names the limit.
+- **Alternatives**, for the limit:
+  - A larger limit, such as 10,000: the evaluator must keep more of its
+    stack free for one operation, on every run.
+  - No limit: freeing a value must work without recursion, which is more
+    code for a case that no task has.
+- **Why:** Freeing a nested value uses the stack of the evaluator, one
+  level after the other. A text that a person or a service writes nests a
+  few levels deep, and task 03 nests three. The limit is a constant, so it
+  is the same on every machine.
+- **Misreading:** Someone whose text nests deeper gets an `Err` that names
+  the limit. That is loud.
+- **Consequence:** A hostile text gives an `Err`, and never a crash. The
+  wording of the messages is not part of this decision.
+
+## D-60: The Operations Of A `Json` Do Not Convert
+
+Settles O-64.
+
+- **Decision:**
+  - No operation converts. `as_string()` gives `None` for `7`, and
+    `as_int()` gives `None` for `"7"`. `as_bool()` gives `Some` for `true`
+    and `false` only.
+  - `null` gives `None` from each of the five operations.
+  - `as_int()` gives `Some` for a number that is written with digits only,
+    with an optional `-` in front, and that fits an `Int`. So `80.0` and
+    `8e3` give `None`.
+  - `as_int()` gives `None` for an integer that does not fit an `Int`. It
+    never wraps around, and it never gives the nearest number.
+  - `-0` is `0`.
+  - What `as_object()` and `as_list()` give are an ordinary `Map` and
+    `List`. An update of one gives a new value, and the `Json` stays as it
+    was (D-31).
+  - A `Json` is passed, returned, and kept in lists, maps, and records. The
+    other uses are compile errors, each with a fix: `==`, `${...}`,
+    `match`, `for`, brackets, a field, a key of a map, and `json.encode`.
+- **Alternatives:** `as_int()` gives `Some(80)` for `80.0`, because the
+  value decides. Then `8e3`, `1e400`, and `0.1e1` need rules for when a
+  value is whole and fits, and the answer no longer follows from how the
+  number is written.
+- **Why:** It is the rule of `text.to_int()` (D-46), so the two agree. The
+  statement of task 03 defines a whole number this way.
+- **Misreading:** Someone who expects `80.0` to be `80` gets `None`. The
+  type makes the program handle it, but the reason is not shown, so this
+  one is quiet. The guide states it. Someone who expects a large integer to
+  be cut to 64 bits gets `None`, and never a wrong number.
+
+## D-61: A Program Of v1 Is One File
+
+Settles O-65. Adds to D-14 and D-24, which are unchanged. The comparison of
+the two ways to finish task 10 is kept as the record of this decision:
+[tasks/10-fetch-json/modules.md](./tasks/10-fetch-json/modules.md).
+
+- **Decision:**
+  - In v1, a program is one `.muga` file. Modules come after v1.
+  - `import config` stays a compile error that says "not supported yet".
+    Its fix says that a program of this version is one file.
+  - `import json` stays the error of D-36: a standard module needs no
+    `import`.
+  - D-14 stays the design for the time when modules come: one file is one
+    module, `import config` loads `config.muga` from the same directory,
+    and there are no visibility modifiers.
+  - Two open questions wait with them: modules in subdirectories (O-21),
+    and the part of O-10 about calls across modules.
+  - Task 10 is one file.
+- **Alternatives:** Task 10 provides a module that its solution imports, so
+  that `import` has a task. That is 700 to 1,000 lines that are not tests.
+  It raises four questions that no program of the suite answers, such as
+  how a signature names a type of another module.
+- **Why:**
+  - No task needs `import` (D-24). The need would come from the statement
+    alone.
+  - The defaults for the new questions would rest on one small example that
+    was made for the purpose.
+  - One file is what a person reviews most easily, and the tasks are small.
+- **Misreading:** Someone who writes `import config`, or
+  `from config import load`, gets a compile error. That is loud.
+- **Consequence:**
+  - A tool of v1 cannot be split into files, and two tools cannot share
+    code.
+  - The rule of D-32 stays. In v1 the only modules that it covers are the
+    standard ones.
+  - `test` blocks stand in the file that they test, so `muga test` needs no
+    modules.

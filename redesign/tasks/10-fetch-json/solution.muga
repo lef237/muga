@@ -1,0 +1,90 @@
+// Task 10: fetch a list of issues with `curl`, and print one line for each
+// issue.
+// Run: muga run solution.muga --exec curl -- https://example.test/issues.json
+
+record Issue {
+  number: Int,
+  title: String,
+  state: String,
+  login: String,
+  labels: List[String],
+}
+
+fn field(fields: Map[String, Json], key: String, at: String): Result[Json] {
+  fields.get(key).or_err("${at}.${key} is missing")
+}
+
+fn text_at(fields: Map[String, Json], key: String, at: String): Result[String] {
+  field(fields, key, at)?.as_string().or_err("${at}.${key} is not a string")
+}
+
+fn read_labels(value: Json, at: String): Result[List[String]] {
+  let items = value.as_list().or_err("${at} is not a list")?
+  let mut labels = []
+  for i in 0..items.len() {
+    labels = labels.push(items[i].as_string().or_err("${at}[${i}] is not a string")?)
+  }
+  Ok(labels)
+}
+
+fn read_issue(value: Json, at: String): Result[Issue] {
+  let fields = value.as_object().or_err("${at} is not an object")?
+  let number = field(fields, "number", at)?.as_int().or_err("${at}.number is not a whole number")?
+  let state = text_at(fields, "state", at)?
+  if state != "open" && state != "closed" {
+    return Err(error("${at}.state is `${state}`, and not `open` or `closed`"))
+  }
+  let author = field(fields, "author", at)?.as_object().or_err("${at}.author is not an object")?
+  Ok(Issue {
+    number: number,
+    title: text_at(fields, "title", at)?,
+    state: state,
+    login: text_at(author, "login", "${at}.author")?,
+    labels: read_labels(field(fields, "labels", at)?, "${at}.labels")?,
+  })
+}
+
+// Every issue is read before a line is printed, so a list with one wrong
+// issue prints nothing.
+fn read_issues(text: String): Result[List[Issue]] {
+  let root = json.parse(text).context("it is not JSON")?
+  let fields = root.as_object().or_err("its value is not an object")?
+  let items = fields.get("issues").or_err("issues is missing")?.as_list().or_err("issues is not a list")?
+  let mut issues = []
+  for i in 0..items.len() {
+    issues = issues.push(read_issue(items[i], "issues[${i}]")?)
+  }
+  Ok(issues)
+}
+
+fn line(issue: Issue): String {
+  let start = "#${issue.number} ${issue.state} ${issue.login}: ${issue.title}"
+  if issue.labels.len() == 0 {
+    return start
+  }
+  let mut labels = ""
+  for i in 0..issue.labels.len() {
+    if i > 0 {
+      labels = "${labels}, "
+    }
+    labels = "${labels}${issue.labels[i]}"
+  }
+  "${start} [${labels}]"
+}
+
+fn main(commands: Command, args: Args, out: Stdout): Result[Unit] {
+  let address = args.list().get(0).or_err("usage: solution <address>")?
+  // The `--` keeps `curl` from reading the address as an option.
+  let fetched = commands.run("curl", ["--silent", "--show-error", "--fail", "--", address])
+  let text = fetched.context("cannot fetch `${address}`")?
+  let issues = read_issues(text).context("cannot use the answer of `${address}`")?
+  let mut open = 0
+  for issue in issues {
+    if issue.state == "open" {
+      open = open + 1
+    }
+    out.println(line(issue))
+  }
+  out.println("${open} open, ${issues.len() - open} closed")
+  Ok(unit)
+}

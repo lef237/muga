@@ -1,0 +1,9 @@
+{
+  "name": "café \"A\"",
+  "port": 0,
+  "database": {"host": "h", "port": 8e3},
+  "users": [
+    {"name": "ana", "role": "Admin"},
+    {"name": "bo", "role": "editor"}
+  ]
+}

@@ -1,0 +1,3 @@
+port: must be from 1 to 65535
+database.port: expected a whole number
+users[0].role: must be admin, editor, or viewer

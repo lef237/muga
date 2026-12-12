@@ -4,7 +4,9 @@ Status: draft v0, assembled on 2026-10-23 from [DECISIONS.md](./DECISIONS.md).
 Updated on 2026-12-11 with D-26 to D-44. D-41 to D-44 settle the questions
 that the implementation of the slice raised. Updated on 2026-12-12 with D-45
 to D-50: what tasks 04, 06, and 08 use, and the type of `env.get`. Updated
-on the same day with D-51 to D-55: what tasks 07 and 09 use.
+on the same day with D-51 to D-55: what tasks 07 and 09 use. Updated on the
+same day with D-56 to D-61: JSON values, which tasks 03 and 10 use, and a
+program of one file.
 
 How to read this draft:
 
@@ -18,35 +20,44 @@ How to read this draft:
 
 ## 1. Program Structure
 
-A program is a directory of `.muga` files, and each file is a module (D-14).
-The file passed to `muga run` is the entry module and must declare `main`.
+A program of v1 is one `.muga` file (D-61). The file passed to `muga run`
+must declare `main`.
 
 ```muga
-import config
+fn greeting(name: String): String {
+  "hello, ${name}"
+}
 
-fn main(files: ReadFiles, out: Stdout): Result[Unit] {
-  let c = config.load(files)?
-  out.println("name: ${c.name}")
+fn main(args: Args, out: Stdout): Result[Unit] {
+  out.println(greeting(args.list().get(0).or("world")))
   Ok(unit)
 }
 ```
 
-- `import name` loads `name.muga` from the same directory. Its items are used
-  as `name.item`. Subdirectories are Open (O-21).
-- Lowercase names share one namespace in each scope: imported modules,
-  standard modules, functions, constants, parameters, and local variables.
-  Types and variants share a second namespace (D-32). In the example above,
-  the local cannot be named `config`, because that is the module.
+- The top level contains only `fn`, `record`, `enum`, `test`, and immutable
+  constants (D-25). Which expressions a constant may use is Open (O-18).
+- Lowercase names share one namespace in each scope: standard modules,
+  functions, constants, parameters, and local variables. Types and variants
+  share a second namespace (D-32). So a local cannot be named `json`,
+  because that is a standard module.
 - The only functions outside modules are `error`, `assert`, and `assert_eq`
   (D-32).
 - Standard modules such as `json` are available without `import`.
   `import json` is an error that says so (D-36).
+- There are no external packages, manifests, or lockfiles in v1.
+
+Modules come after v1 (D-61). `import config` is a compile error that says
+"not supported yet", and its fix says that a program of this version is one
+file. D-14 stays the design for them:
+
+- Each file is a module. `import name` loads `name.muga` from the same
+  directory, and its items are used as `name.item`.
 - There are no visibility modifiers. Every top-level item is visible to the
   modules that import its module.
-- There are no external packages, manifests, or lockfiles in v1.
-- The top level contains only `fn`, `record`, `enum`, `test`, and immutable
-  constants (D-25). Which expressions a constant may use is Open (O-18).
-- An import cycle is an error (Provisional).
+- Lowercase names then share their namespace with the imported modules as
+  well (D-32).
+- Modules in subdirectories (O-21), and how calls resolve across modules
+  (a part of O-10), wait with them.
 
 ## 2. Lexical Structure
 
@@ -84,6 +95,7 @@ fn main(files: ReadFiles, out: Stdout): Result[Unit] {
 | `Option[T]` | `Some(value)` or `None` (D-29). |
 | `Result[T]` | `Ok(value)`, or `Err(error)` carrying an `Error` (D-12, D-29). |
 | `Error` | The built-in error value (D-12). |
+| `Json` | A value that `json.parse` read from a JSON text. Only its operations look into it (D-56, section 14.5). |
 | `record`, `enum` | User-defined nominal types (D-20, D-21). |
 | function types | Values created with `fn`. Their type syntax is Open (O-5). |
 | capability types | `ReadFiles`, `WriteFiles`, `Command`, `Env`, `Stdin`, `Stdout`, `Stderr`, `Args` (names Provisional, D-03). |
@@ -169,8 +181,8 @@ max(1, 2)       // ok
 - `a.f(x)` has one reading. When `a` is a module, it calls the module's
   function `f`. Otherwise it uses the field or the `self` function `f` of the
   type of `a` (D-32).
-- Which types a project may declare `self` functions for, and how calls
-  resolve across modules, is Open (O-10).
+- Which types a program may declare `self` functions for is Open (O-10).
+  How calls resolve across modules waits for modules (D-61).
 
 ### 5.3 Generic Functions
 
@@ -279,9 +291,11 @@ The details of `match` (D-52, D-54, D-55):
   (D-36), and not encoded by `json.encode`. A `match` tells its variants
   apart.
 - A variant that holds data in an enum that a program declares, and with it
-  a pattern with fields, is not implemented yet: no task uses one (D-24,
-  D-52). The variants of `Option` and `Result` hold their values. How a
-  pattern binds a field under another name is Open (O-39).
+  a pattern with fields, comes after v1: no task uses one (D-24, D-57). The
+  example above shows the design that D-21 keeps for that time. In v1 the
+  compiler says that such a variant is not supported yet. The variants of
+  `Option` and `Result` hold their values. How a pattern binds a field under
+  another name is Open, and it waits with them (O-39).
 - A variant cannot take the name of a built-in type or variant, of an enum,
   or of a record of the same file.
 
@@ -339,9 +353,9 @@ The details of `match` (D-52, D-54, D-55):
 ### 9.1 `Result` And `?`
 
 ```muga
-fn load(files: ReadFiles): Result[Config] {
+fn load(files: ReadFiles): Result[Json] {
   let text = files.read("config.json").context("cannot read the config file")?
-  json.decode[Config](text)
+  json.parse(text)
 }
 ```
 
@@ -632,6 +646,7 @@ form (D-08, D-17). The cases include:
 | a local named like a module or a function, as in `let json = json.encode(rows)` | another name |
 | `?` or `return` inside an anonymous function | a `for` loop that builds the result |
 | `import json` for a standard module | no `import` |
+| `import config` for another file | the functions in the same file: a program of v1 is one file (D-61) |
 | a name in the wrong case, as in `fn LoadConfig` or `record user` | `load_config`, `User` |
 
 ## 13. Implementation Constraints
@@ -660,17 +675,19 @@ form (D-08, D-17). The cases include:
 ## 14. Standard Library
 
 The standard library holds only what the reference solutions of the task
-suite use (D-24, D-39). This list covers tasks 01, 02, and 04 to 09. Later
-tasks extend it (O-1).
+suite use (D-24, D-39). This list covers all ten tasks. Task 10 uses nothing
+that the others do not (O-1).
 
 The operations of tasks 01, 02, and 05 are settled by D-39. The nine that
 tasks 04, 06, and 08 added are settled by D-46, and each of them cites it
 in the tables. The four that tasks 07 and 09 added are settled by D-51, and
-the type of `env.get` by D-50.
+the type of `env.get` by D-50. The six that task 03 added are settled by
+D-56, and their details by D-58 to D-60.
 
 Operations that appear only in the examples of this draft, such as
 `json.decode`, `map`, `filter`, `join`, and `to_float`, are not part of the
-library. Each joins the list when a task uses it.
+library. Each joins the list when a task uses it. D-56 chose `json.parse`
+over `json.decode` for task 03.
 
 ### 14.1 Capabilities
 
@@ -736,7 +753,41 @@ The receiver names show the types: `args: Args`, `files: ReadFiles`,
 
 | Operation | Meaning |
 |---|---|
-| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). |
+| `json.encode(value): String` | JSON text for a `String`, `Int`, `Float`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The text has no spaces or line breaks. The entries of a map and the fields of a record keep their order. `None` becomes `null`, and `Some(x)` becomes the JSON of `x` (Provisional). It does not take a `Json` (D-56). |
+| `json.parse(text): Result[Json]` | The value that a JSON text writes (D-56). Fails with the kind `InvalidData` when the text is not JSON. The message names the line and the column of the first problem (D-59). |
+
+What `json.parse` accepts:
+
+- The text is JSON as RFC 8259 defines it, and nothing more. A comment, a
+  `,` before a closing bracket, a string between `'`, and a byte order mark
+  are failures (D-58).
+- An object that has the same key twice is a failure (D-58).
+- A text that nests deeper than 100 lists and objects is a failure (D-59).
+
+### 14.6 `Json`
+
+Each operation gives the value as one kind, or `None` when the value is of
+another kind (D-56). `null` gives `None` from each of them.
+
+| Operation | Meaning |
+|---|---|
+| `value.as_object(): Option[Map[String, Json]]` | The entries of an object, in the order of the text. |
+| `value.as_list(): Option[List[Json]]` | The elements of a list. |
+| `value.as_string(): Option[String]` | The text of a string. |
+| `value.as_int(): Option[Int]` | A number that is written with digits only, with an optional `-` in front, and that fits an `Int`. `80.0`, `8e3`, and a number that does not fit give `None` (D-60). |
+| `value.as_bool(): Option[Bool]` | `true` or `false`. |
+
+- Nothing else looks into a `Json`. It has no literal and no variants. It
+  is not compared with `==`, not interpolated, not taken apart by `match`,
+  not gone over by `for`, not read with brackets, and not a key of a map.
+  Each of these is a compile error whose fix names the operations (D-56).
+- No operation converts: `as_string()` gives `None` for a number, and
+  `as_int()` gives `None` for a string (D-60).
+- What `as_object()` and `as_list()` give are an ordinary `Map` and `List`.
+  A `Json` is passed, returned, and kept in lists, maps, and records, as
+  other values are.
+- With these operations a program cannot tell `null` from a number that is
+  not whole. An operation for that is added when a task needs it (D-56).
 
 ## Open Questions
 
@@ -746,30 +797,33 @@ DECISIONS.md. The task suite in PLAN.md decides which ones are needed for v1.
 
 The questions below are still open.
 
-- No task that is written needs them. Each is settled when the task that
-  needs it is sketched, or when `muga test` or `muga fmt` is built.
+- No task needs them. The ten tasks are written, and every question that a
+  task raised is settled.
+- Each is settled when `muga test` or `muga fmt` is built, or at the
+  evaluation. O-21, O-36, O-39, and a part of O-10 are proposed for the
+  time after v1.
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 
 | ID | Question |
 |---|---|
-| O-1 | The standard library API beyond the eight tasks that are written (D-39, D-46, D-51). The other two tasks add the rest. |
+| O-1 | The standard library API beyond what the ten tasks use (D-39, D-46, D-51, D-56). Task 10 added no operation. |
 | O-5 | The syntax of function types, such as `fn(Int): Bool`. |
 | O-7 | The syntax for intentionally discarding a non-`Unit` value, such as `let _ = expr`. |
-| O-10 | Where `self` functions may be declared (only for the project's own types?) and how dot calls resolve across modules. |
+| O-10 | Where `self` functions may be declared (only for the program's own types?) and how dot calls resolve across modules. The second part waits for modules (D-61). |
 | O-12 | Formatter rules (indentation, line width, trailing commas). |
 | O-14 | Whether an explicit `panic` or `unwrap` exists. |
 | O-18 | Which expressions top-level constants may use. |
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. |
 | O-20 | The API of test fakes, such as `ReadFiles.memory(...)` and capturing `Stdout`. |
-| O-21 | Whether modules can live in subdirectories. |
+| O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). |
 | O-22 | Which operations are allowed on type parameters, such as `==`. |
 | O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. |
 | O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. |
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. |
 | O-37 | Calls on a type name. `ReadFiles.memory(...)` in section 11 is neither of the two call styles in D-09. Decide whether functions can be called through a type name, or give test fakes another spelling (with O-20). |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. |
-| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. |
+| O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). |
 
 ### Settled Questions
 
@@ -801,11 +855,16 @@ The questions below are still open.
 | O-58 | D-53 |
 | O-59 | D-54 |
 | O-60 | D-55 |
+| O-61 | D-56 |
+| O-62 | D-58 |
+| O-63 | D-59 |
+| O-64 | D-60 |
+| O-65 | D-61 |
 
 Three questions are settled in part, and stay in the table above for what
 remains:
 
 - O-1 is settled for the slice by D-39, for tasks 04, 06, and 08 by D-46,
-  and for tasks 07 and 09 by D-51.
+  for tasks 07 and 09 by D-51, and for task 03 by D-56.
 - O-26 is settled in its main part by D-27.
 - O-39 is settled by D-52, except for a pattern with fields.

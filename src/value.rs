@@ -34,6 +34,25 @@ pub enum Value {
     /// A capability. Only the runtime creates one: for a parameter of
     /// `main`, and for `only` from a capability that the program holds.
     Cap(Rc<Capability>),
+    /// What `json.parse` gives. A program looks into it only through its
+    /// operations (D-56).
+    Json(Json),
+}
+
+/// A JSON value. Its lists and objects hold `Value::Json` values, so an
+/// operation hands them out without a copy.
+#[derive(Clone)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    /// A whole number that fits an `Int`.
+    Int(i64),
+    /// Any other number. No operation reads it yet.
+    Number,
+    Str(Rc<String>),
+    List(Rc<Vec<Value>>),
+    /// The keys are strings, in the order of the text.
+    Object(Rc<MapValue>),
 }
 
 /// What a capability value holds. What the grants allow is held by the
@@ -227,6 +246,14 @@ mod tests {
         assert_eq!(int(map.get(&key("c"))), None);
         let first = map.entry(0).map(|(key, _)| key.clone());
         assert!(first == Some(key("b")));
+    }
+
+    /// A value is two words, so passing one around stays cheap. The kinds
+    /// of a `Json` fit into the same two words.
+    #[test]
+    fn a_value_is_two_words() {
+        assert_eq!(size_of::<Value>(), 2 * size_of::<usize>());
+        assert_eq!(size_of::<Json>(), 2 * size_of::<usize>());
     }
 
     #[test]

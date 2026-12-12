@@ -60,6 +60,8 @@ pub enum Type {
     String,
     Unit,
     Error,
+    /// What `json.parse` gives (D-56).
+    Json,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Option(Box<Type>),

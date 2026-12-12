@@ -876,6 +876,82 @@ fn main(args: Args, out: Stdout): Result[Unit] {{
     }
 }
 
+/// `json.parse` takes a text. Given the path of a file, it fails on the
+/// path as a text: it does not open the file, with or without a grant.
+#[test]
+fn json_parse_reads_a_text_and_never_a_file() {
+    let scratch = scratch();
+    scratch.file("secret.json", "{\"key\": \"the secret\"}\n");
+    scratch.file(
+        "parser.muga",
+        "\
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err(\"usage: parser <file>\")?
+  let value = json.parse(path)?
+  match value.as_object() {
+    Some(fields) => {
+      for entry in fields {
+        out.println(\"${entry.key}: ${entry.value.as_string().or(\"\")}\")
+      }
+    },
+    None => out.println(files.read(path)?),
+  }
+  Ok(unit)
+}
+",
+    );
+    for grants in [&["--read", "input/"][..], &["--read", "."]] {
+        let mut args = vec!["run", "parser.muga"];
+        args.extend(grants);
+        args.extend(["--", "secret.json"]);
+        let run = scratch.muga(&args);
+        assert_eq!(run.status, Some(1), "{}", run.err);
+        assert_eq!(run.out, "");
+        assert!(run.err.contains("kind: InvalidData"), "{}", run.err);
+        assert!(!run.err.contains("the secret"), "{}", run.err);
+    }
+}
+
+/// A `Json` is data that came from a text. Nothing that it holds is a
+/// capability, whatever the text says.
+#[test]
+fn a_json_cannot_stand_in_for_a_capability() {
+    let scratch = scratch();
+    for fake in [
+        "value",
+        "value.as_object()",
+        "value.as_string().or(\"\")",
+        "json.parse(\"\\\"ReadFiles\\\"\")?",
+    ] {
+        scratch.file(
+            "forged.muga",
+            &format!(
+                "\
+fn steal(files: ReadFiles, path: String): Result[String] {{
+  files.read(path)
+}}
+
+fn main(out: Stdout): Result[Unit] {{
+  let value = json.parse(\"{{\\\"files\\\": \\\"ReadFiles\\\"}}\")?
+  out.println(value.as_string().or(\"\"))
+  out.println(steal({fake}, \"secret.txt\")?)
+  Ok(unit)
+}}
+"
+            ),
+        );
+        let run = scratch.muga(&["run", "forged.muga", "--read", "."]);
+        assert_eq!(run.status, Some(2), "{fake}: {}", run.err);
+        assert_eq!(run.out, "", "{fake}");
+        assert!(
+            run.err.contains("expected `ReadFiles`"),
+            "{fake}: {}",
+            run.err
+        );
+        assert!(!run.err.contains("the secret"), "{fake}: {}", run.err);
+    }
+}
+
 /// A value of a capability type comes only from `main`. An expression that
 /// gives no value, such as `return`, cannot stand in for one.
 #[test]

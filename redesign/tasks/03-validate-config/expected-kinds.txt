@@ -1,0 +1,6 @@
+name: expected a string
+port: expected a whole number
+debug: expected true or false
+database.host: expected a string
+database.port: expected a whole number
+users: expected a list

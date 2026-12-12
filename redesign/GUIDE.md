@@ -1,7 +1,7 @@
 # Muga Guide
 
-Status: third draft (2026-12-12). It covers what `muga` runs today, which is
-eight of the ten tasks. Each later task extends it.
+Status: fifth draft (2026-12-12). It covers what `muga` runs today, which is
+all ten tasks.
 
 This guide is all that an agent gets besides its task. It lists the whole
 language and the whole standard library of this version. **What is not
@@ -188,6 +188,7 @@ Control flow:
 | `Result[T]` | `Ok(x)`, `Err(error("message"))` |
 | a record | Declared as `record User { name: String, age: Int }`, built as `User { name: "a", age: 30 }` with every field, and read as `u.name`. |
 | an enum | Declared as `enum Mode { Dev, Prod }`. Its values are written `Dev` and `Prod`. |
+| `Json` | It is never written. `json.parse(text)?` gives one. See [Reading JSON](#reading-json). |
 
 - There is no `Float`, no null, and no tuple. A record groups several
   values, for example to return them from a function.
@@ -347,6 +348,12 @@ This is the whole list.
 | `error(message): Error` | A new error. |
 | `e.message(): String` | The message of an `Error`. What `context` added comes first, each part followed by `: `. |
 | `json.encode(value): String` | JSON text with no spaces or line breaks, for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The entries of a map and the fields of a record keep their order. `json` needs no import. |
+| `json.parse(text): Result[Json]` | The value that a JSON text writes. Fails when the text is not JSON, and the message names the line and the column. |
+| `value.as_object(): Option[Map[String, Json]]` | The entries of a JSON object, in the order of the text. `None` when the `Json` is not an object. |
+| `value.as_list(): Option[List[Json]]` | The elements of a JSON list. `None` when the `Json` is not a list. |
+| `value.as_string(): Option[String]` | The text of a JSON string. `None` when the `Json` is not a string. |
+| `value.as_int(): Option[Int]` | A JSON number that is written with digits only, with `-` in front for a negative number. `None` for every other value, such as `80.5`, `80.0`, `8e3`, `"80"`, and a number that does not fit in an `Int`. |
+| `value.as_bool(): Option[Bool]` | `true` or `false`. `None` when the `Json` is neither. |
 
 - A string has no `len`, `join`, `starts_with`, `ends_with`, `index_of`,
   slice, or change of case. Its length is `text.chars().len()`. What the
@@ -356,6 +363,9 @@ This is the whole list.
   builds the result in a `let mut` variable.
 - A map has no `keys`, `entries`, `len`, or `sort`. To sort its entries, copy
   them into a list of records with `for entry in map`, and sort the list.
+- A `Json` has only the five operations whose names start with `as_`. It
+  has no `get`, no `value["key"]`, no `len`, and no `is_...`. See
+  [Reading JSON](#reading-json).
 - Standard input is read whole. There is no operation that reads one line.
 - The environment cannot be listed or changed.
 - A child process gets the environment and the working directory of the
@@ -580,8 +590,128 @@ fn main(files: ReadFiles, args: Args, out: Stdout, err: Stderr): Result[Unit] {
 }
 ```
 
+### Reading JSON
+
+```muga
+// Prints the name of a project and the tools that it needs, from a JSON
+// file such as
+//   {"name": "site", "private": true, "tools": [{"name": "node", "major": 20}]}
+// Run: muga run project.muga --read project.json -- project.json
+
+fn text_of(fields: Map[String, Json], key: String): Result[String] {
+  let value = fields.get(key).or_err("`${key}` is missing")?
+  value.as_string().or_err("`${key}` is not a string")
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: project <file>")?
+  let root = json.parse(files.read(path)?).context("`${path}` is not JSON")?
+  let fields = root.as_object().or_err("`${path}` does not hold an object")?
+  out.println("name: ${text_of(fields, "name")?}")
+
+  // A key that may be missing: `get` gives `None` for a missing key, and
+  // `as_bool` gives `None` for a value that is not `true` or `false`.
+  let private = match fields.get("private") {
+    Some(value) => value.as_bool().or_err("`private` is not true or false")?,
+    None => false,
+  }
+  out.println("private: ${private}")
+
+  let tools = match fields.get("tools") {
+    Some(value) => value.as_list().or_err("`tools` is not a list")?,
+    None => [],
+  }
+  for i in 0..tools.len() {
+    let tool = tools[i].as_object().or_err("`tools[${i}]` is not an object")?
+    let major = match tool.get("major") {
+      Some(value) => value.as_int().or_err("`major` of tool ${i} is not a whole number")?,
+      None => 0,
+    }
+    out.println("tool: ${text_of(tool, "name")?} ${major}")
+  }
+  Ok(unit)
+}
+```
+
+- `json.parse` takes the text, and not a path. Read the file first.
+- A `Json` is looked into in two steps. First ask for the kind that you
+  expect: `as_object()`, `as_list()`, `as_string()`, `as_int()`, or
+  `as_bool()`. Each gives an `Option`, and `None` means that the value is of
+  another kind. Then take the value out of the `Option`, with `or`,
+  `or_err`, or `match`.
+- `as_object()` gives an ordinary `Map[String, Json]`. Read a key with
+  `get`, which gives `None` for a key that is missing, and go over the
+  entries with `for entry in`. `as_list()` gives an ordinary `List[Json]`.
+- To tell a missing key from a value of the wrong kind, use `match` on
+  `fields.get(key)`, and a second `match` inside the arm for `Some`:
+  `Some(value) => match value.as_string() { ... },`.
+- No operation converts. `as_string()` is `None` for `7`, `as_int()` is
+  `None` for `"7"`, and `as_bool()` is `None` for `0`.
+- `as_int()` is `None` for a number with a fraction or an exponent, also
+  when its value is whole: `80.0` and `8e3` are not an `Int`.
+- `null` gives `None` from each of the five operations. No operation tells
+  `null` from a value of another kind.
+- A `Json` cannot be compared with `==`, put into `"${...}"`, given to
+  `match` or `for`, or given to `json.encode`. Take a `String`, an `Int`,
+  or a `Bool` out of it first.
+- The text must be plain JSON. A comment, a `,` before `]` or `}`, and a
+  string between `'` are failures. So are an object that has the same key
+  twice, and a text that nests deeper than 100 lists and objects.
+
+### JSON From A Command
+
+```muga
+// Prints the name and the version of each package of a project, from the
+// JSON that `cargo metadata` prints.
+// Run: muga run packages.muga --exec cargo
+
+fn text_of(fields: Map[String, Json], key: String, at: String): Result[String] {
+  let value = fields.get(key).or_err("${at}.${key} is missing")?
+  value.as_string().or_err("${at}.${key} is not a string")
+}
+
+fn main(commands: Command, out: Stdout): Result[Unit] {
+  let text = commands
+    .run("cargo", ["metadata", "--format-version", "1", "--no-deps"])
+    .context("cannot ask `cargo` for the packages")?
+  let root = json.parse(text).context("`cargo metadata` did not print JSON")?
+  let fields = root.as_object().or_err("the output is not an object")?
+  let found = fields.get("packages").or_err("packages is missing")?
+  let packages = found.as_list().or_err("packages is not a list")?
+
+  // Every line is built before the first one is printed. So a problem in
+  // a later package leaves standard output empty.
+  let mut lines = []
+  for i in 0..packages.len() {
+    let at = "packages[${i}]"
+    let package = packages[i].as_object().or_err("${at} is not an object")?
+    lines = lines.push("${text_of(package, "name", at)?} ${text_of(package, "version", at)?}")
+  }
+  for line in lines {
+    out.println(line)
+  }
+  Ok(unit)
+}
+```
+
+- `commands.run` gives what the program printed as a `String`, and
+  `json.parse` reads it. A command that fails and a text that is not JSON
+  are both an `Err`.
+- The arguments are a list with one `String` for each argument. No shell
+  reads them: a space, a `*`, or a quote inside an argument reaches the
+  program as it is.
+- Many programs take `--` as the end of their options. When an argument
+  comes from outside, such as a path or an address from `args.list()`, put
+  `"--"` before it, as in `["--fail", "--", address]`. Without it, an
+  argument that starts with `-` is read as an option.
+- `out.println` writes at once. A program that must print nothing when a
+  later value is wrong builds its lines first, as this one does.
+- The program that `--exec` names is trusted in full. It reads files and
+  reaches hosts that the Muga program has no grant for.
+
 ## Not In This Version
 
 `import`, `test`, `Float`, constants at the top level, functions with type
 parameters, a variant that holds a value, and a function stored in a
-variable or passed to your own function.
+variable or passed to your own function. A program is one file: what it
+needs is declared in that file.

@@ -138,6 +138,8 @@ pub enum ExprKind {
     NewError(Box<Expr>),
     /// `json.encode(value)`
     JsonEncode(Box<Expr>),
+    /// `json.parse(text)`
+    JsonParse(Box<Expr>),
     Some(Box<Expr>),
     None,
     Ok(Box<Expr>),
@@ -224,4 +226,9 @@ pub enum Method {
     OptionOrErr,
     ResultContext,
     ErrorMessage,
+    JsonAsObject,
+    JsonAsList,
+    JsonAsString,
+    JsonAsInt,
+    JsonAsBool,
 }
