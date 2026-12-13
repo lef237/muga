@@ -19,8 +19,12 @@ the rest of the evaluation protocol and chose the model (D-69). On
 2026-12-13, after the first run of the evaluation, the maintainer decided
 that the guide gets nine additions and that the suite runs again on it
 (D-70), and that the language of v1 does not change (D-71). The second
-run passed as the first did, and it settled no question here. The rows
-under [Still Proposed](#still-proposed) are not settled.
+run passed as the first did, and it settled no question here. On the same
+day, after the second run, the maintainer decided O-27, and did not take
+its default: a record field holds no capability (D-72). On the same day
+the maintainer accepted the two defaults that the implementation of D-72
+follows (D-73). The rows under [Still Proposed](#still-proposed) are not
+settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -195,16 +199,46 @@ slice. The options that were considered are recorded with the decision.
 |---|---|
 | O-26: how a trial and three trials count, the model, held-out tasks, and a test for promise 2 | D-69 |
 
+O-27 was the question about the language that D-62 left for the time
+before the release. Its default was to keep D-25: a record field may hold
+a capability. The maintainer decided it on 2026-12-13, after the two runs
+of the evaluation, and chose the other option of the proposal: in v1 a
+record field holds no capability. The options are in
+[tasks/after-v1.md](./tasks/after-v1.md), and the decision records the
+one that was not chosen.
+
+| Question | Decision |
+|---|---|
+| O-27: whether a record field may hold a capability | D-72 |
+
+The words of D-72 left four details open, O-70 to O-73. Each asks how far
+the rule reaches. v1 has something to check for two of them: a capability
+inside the type of a field (O-70), and a record that only a test builds
+(O-71). The implementation followed the default that was proposed for
+each, and the maintainer accepted both as proposed on 2026-12-13. Each had
+a real trade-off between two options. The options that were considered
+are recorded with the decision.
+
+| Questions | Decision |
+|---|---|
+| O-70, O-71: a capability inside the type of a field, and a record that only a test builds | D-73 |
+
+The other two, O-72 and O-73, wait for parts that come after v1. Each has
+a default under [Still Proposed](#still-proposed).
+
 ## Still Proposed
 
 No task needs these questions: the ten tasks are written. O-20 and O-37
-are no longer in this table: they are settled (D-63). So is O-26 (D-69).
+are no longer in this table: they are settled (D-63). So are O-26 (D-69)
+and O-27 (D-72).
 
 The **When** column says when each is decided. The maintainer accepted it
 on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
 the same day (D-67). The reasons are in
 [tasks/after-v1.md](./tasks/after-v1.md). The defaults themselves are
-still proposals: each is reviewed when its time comes.
+still proposals: each is reviewed when its time comes. The rows of O-72
+and O-73 are new since then, and their **When** is part of what is
+proposed.
 
 - **after v1**: the question waits with the part that it is about, which
   is not part of v1. No reference solution uses that part, and neither
@@ -224,7 +258,91 @@ still proposals: each is reviewed when its time comes.
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
 | O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
-| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. None of the sixty programs of its two runs puts a capability into a record field. | the maintainer, before the release |
 | O-36 | Absent from v1. | after v1 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |
+| O-72 | The data of a variant holds no capability, as a field of a record holds none. It waits with the variants that hold data (D-57). The details are under [O-72](#o-72-the-data-of-a-variant). | after v1 |
+| O-73 | A function that is kept, or passed to a function of the program, uses no capability from outside its body. It waits with function types (D-62). The details are under [O-73](#o-73-a-function-that-captured-a-capability). | after v1 |
+
+The two questions below came up when D-72 was implemented. D-72 says that
+a record field holds no capability, and each question asks how far that
+rule reaches. Two more questions of that kind are settled (D-73). For
+these two, v1 has nothing to check: each waits for a part that comes after
+v1.
+
+### O-72: The Data Of A Variant
+
+In v1 a variant of an enum that a program declares holds no data (D-57).
+So an enum holds no capability, and v1 has nothing to check. The question
+is for the time when such variants come:
+
+```muga
+enum Source {
+  Disk(ReadFiles),
+  Nothing,
+}
+
+fn first(source: Source, path: String): Result[String] {
+  ...
+}
+```
+
+The signature of `first` names `Source`, as the signature of `report`
+names `Tools` in D-72.
+
+**Proposed:** the data of a variant holds no capability, also not inside
+another type (D-73). It is decided with the variants that hold data.
+
+- The reason of D-72 holds for it word for word.
+- Starting without it and forbidding it later would break programs
+  (D-62).
+- `Option` and `Result` are not touched. Their variants hold a
+  capability, as in `Some(files)`, and the type names it:
+  `Option[ReadFiles]`.
+- In v1 the error for a variant with a value says to keep the value in a
+  record beside the enum. For a capability, that record is the error of
+  D-72, and its fix names the parameter.
+
+### O-73: A Function That Captured A Capability
+
+This was a note in the row of O-27: a parameter of function type can
+carry any capability that its creator captured, so the wording of promise
+2 may need a caveat.
+
+In v1 the question does not come up:
+
+- An anonymous function is written only as an argument of `sort_by`
+  (D-62), and `sort_by` calls it before it returns.
+- It may use a capability of the function around it, and the signature of
+  that function names the capability.
+- It is not kept in a variable, it is not passed to a function of the
+  program, and no program names its type. Each of the three is a compile
+  error.
+
+The question is for the time when function types come:
+
+```muga
+fn each(paths: List[String], show: fn(String): Unit): Unit {
+  for path in paths {
+    show(path)
+  }
+}
+
+fn main(out: Stdout): Result[Unit] {
+  each(["a", "b"], fn(path) { out.println(path) })
+  Ok(unit)
+}
+```
+
+`each` prints through `show`, and its signature names no `Stdout`.
+
+| Option | What it means | Cost |
+|---|---|---|
+| A. A function that is kept, or passed to a function of the program, uses no capability from outside its body | The capability is a parameter of the anonymous function, and the function type names it: `show: fn(Stdout, String): Unit`. `each` takes `out` and hands it to `show`. | A capability travels through every function between the one that holds it and the one that uses it. |
+| B. Promise 2 gets a caveat | A function that takes a function can do what that function was made to do. The signature shows that it takes one, and the signature of the caller names the capability. | For such a function, the signature alone no longer tells what it may do. |
+| C. The function type names what the function captured | An annotation on the type, as in an effect system. | D-03 looked at effect annotations and did not take them. |
+
+**Proposed: A, decided with function types.** It is the stricter start,
+for the reason of D-72: allowing more later breaks no program. With A, a
+function in a record field carries no capability either, so the rule of
+D-72 needs no second part for it.

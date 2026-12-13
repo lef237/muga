@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 and D-71 on
+to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 to D-73 on
 2026-12-13.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
@@ -62,6 +62,16 @@ evaluation ends with
 The maintainer accepted its nine additions to the guide and its two
 defaults for the language. For one question the maintainer chose the
 other option: the suite runs again on the changed guide.
+
+D-72 settles O-27, which D-62 left to the maintainer for the time before
+the release. The maintainer decided it after the two runs of the
+evaluation, and chose the option that was not the default: a record field
+holds no capability. It changes one line of D-25.
+
+D-73 records the defaults for the two questions that the implementation
+of D-72 raised and followed: a capability inside the type of a field
+(O-70), and a record that only a test builds (O-71). The maintainer
+accepted both, each as it was proposed.
 
 ## D-01: Safety Is The Top Priority
 
@@ -2240,3 +2250,155 @@ The maintainer accepted the default of each as it was proposed.
     has an arm.
   - The evaluation does not show that an agent writes an enum of its own
     and a `match` over it. No task makes an agent do so.
+
+## D-72: A Record Field Holds No Capability In v1
+
+Settles O-27. Supersedes the line of D-25 that lets capabilities be grouped
+in a record to cut down on parameter passing. D-25 is otherwise unchanged,
+and so is D-03: a capability is a value, and a function that does I/O
+takes it as a parameter. The maintainer decided it before the release, as
+D-62 asks, and chose option B of the proposal that D-62 keeps
+([tasks/after-v1.md](./tasks/after-v1.md)). The default was option A.
+
+- **Decision:**
+  - In v1, a field of a record does not hold a capability. A record with
+    such a field, as in `record Tools { files: ReadFiles, out: Stdout }`,
+    is a compile error. Its `fix:` line says to pass the capability as a
+    parameter.
+  - A function takes a capability as a parameter, as before. It may also
+    take several in another type, as in `sources: List[ReadFiles]`: the
+    signature names the type.
+- **Alternatives:**
+  - A. Keep D-25, which was the default: a record field may hold a
+    capability, the guide shows capabilities as parameters, and no example
+    bundles them. Promise 2 would rest on a habit, and not on a rule.
+- **Why:**
+  - Promise 2 says that the signature of a function shows what the
+    function may do. `fn report(tools: Tools, path: String)` names
+    `Tools`. A reviewer opens the record to find the capabilities, and
+    still cannot tell which of them `report` uses.
+  - The time to forbid it is before the release (D-62). Allowing it later
+    breaks no program, and forbidding it later breaks every program that
+    used it.
+  - Nothing that exists uses the form. None of the sixty programs of the
+    two runs of the evaluation puts a capability into a record field, and
+    no reference solution does. So the rule breaks no program, and nothing
+    shows that an agent needs the form.
+- **Misreading:** Someone who bundles capabilities in a record, to pass
+  one value where several are needed, gets a compile error with a fix.
+  That is loud.
+- **Consequence:**
+  - A function that uses six capabilities has six parameters for them.
+  - `muga` has one more diagnostic, `E059`. It names the record, the
+    field, and the capability type, and it stands at the declaration of
+    the record. The record literal and the uses of the field get no
+    diagnostic of their own.
+  - The decision speaks of a field that is a capability. Four details are
+    not in its words, and each has a proposed default in
+    [DEFAULTS.md](./DEFAULTS.md), which is not settled:
+    - a capability inside the type of a field, as in `List[ReadFiles]`
+      (O-70), and a record that only a test builds (O-71). The
+      implementation follows the defaults of these two.
+    - the data of a variant (O-72) and a function that captured a
+      capability (O-73). Both wait for parts that come after v1 (D-57,
+      D-62), and v1 has nothing to check for them.
+  - With the default of O-70, every capability type that a function of v1
+    can use stands in the signature of that function. A record was the
+    one type of a program that could hold a capability: a variant holds
+    no data (D-57), and no program names a function type (D-62).
+  - The guide is not changed, and it does not state the rule. It shows
+    capabilities as parameters, none of its programs bundles them, and no
+    sentence of it became false. So the guide of the release is still the
+    guide of the second run (D-70). An agent that bundles capabilities
+    learns the rule from the compile error.
+  - The reference solutions and the sixty programs of the two runs were
+    graded again with the build that has the rule, and all of them pass
+    as before.
+
+## D-73: The Rule Of D-72 Covers The Whole Type Of A Field, And A Test Is No Exception
+
+Settles O-70 and O-71. Adds to D-72, which is unchanged: D-72 names the
+two as proposed defaults that are not settled, and this entry settles
+them. The implementation followed both, and the maintainer accepted each
+as it was proposed. The other two details that D-72 names, O-72 and O-73,
+stay open for the time after v1.
+
+- **Decision:**
+  - The rule of D-72 covers the whole type of a field. A field whose type
+    names a capability type is the compile error of D-72, also when the
+    name stands inside a `List`, a `Map`, an `Option`, or a `Result`, and
+    inside several of them, at any depth. So
+    `record Sources { all: List[ReadFiles], spare: Option[WriteFiles] }`
+    does not compile (O-70).
+  - A parameter, a return type, and a local variable hold capabilities
+    inside another type as before. A list of capabilities is a parameter,
+    as in `sources: List[ReadFiles]` (O-70).
+  - The rule of D-72 has no exception for a test. A record with such a
+    field is the compile error of D-72 in every file, also when only
+    `test` blocks build it. A test passes its fakes as arguments, as
+    `main` passes the capabilities of a run, and keeps none in a record
+    (O-71).
+- **Alternatives:**
+  - For a capability inside the type of a field, B: the rule covers a
+    field that is a capability, and nothing more. Then
+    `record Sources { all: List[ReadFiles] }` compiles. A list of one
+    element passes the rule of D-72, and promise 2 rests on a habit
+    again.
+  - For a test, B: a record that only `test` blocks build may hold a
+    capability, as in `record World { files: ReadFiles, out: Stdout }`.
+    That is a new kind of record, and it needs a rule for which functions
+    may take one. The function that the test calls is a function of the
+    program, and its signature names `World`.
+- **Why:**
+  - The reason of D-72 is what a signature shows. A function
+    `fn first(sources: Sources, path: String)` reads a file through
+    `sources.all[0]`, and `Sources` shows as little as `Tools` does.
+  - The proposal that D-72 chose from says that a list of one type, as in
+    `List[ReadFiles]`, stays allowed, "because the signature still shows
+    the type". That holds for a parameter. In a field, no signature shows
+    it.
+  - With the rule on the whole type, one argument covers all of v1. A
+    function reaches a capability only through a parameter. A parameter
+    of a capability type shows it in the signature, and so does one of a
+    `List`, a `Map`, an `Option`, or a `Result` that names the type. A
+    record holds none. A variant holds no data (D-57), and no program
+    names a function type (D-62). So every capability type that a
+    function can use stands in its signature.
+  - The other option for the type of a field is what allowing more later
+    gives, and that breaks no program. Forbidding the form after a
+    release that allowed it breaks every program that used it (D-62).
+  - A record is declared at the top level, for the functions and the
+    tests of a file alike. To reach the function that a test calls, the
+    record is the type of a parameter of that function, and that is the
+    case that D-72 closes.
+  - The functions that a test calls take capabilities as parameters, so a
+    test has each fake at hand as a value of its own. D-64 has the same
+    form: a function that several tests share takes its fakes as
+    parameters.
+  - Nothing uses a record of fakes: none of the 16 tests of the reference
+    solutions, and no test of the guide.
+- **Misreading:**
+  - Someone who puts the capability into a list to get past the error
+    gets the same error. That is loud.
+  - Someone who writes a record of fakes gets the compile error of D-72,
+    whose fix names the parameter. That is loud.
+- **Consequence:**
+  - A record holds no list of capabilities either. Such a list is a
+    parameter.
+  - A test that needs five fakes names five of them at a call.
+  - The diagnostic of D-72 names the type of the field and the capability
+    inside it, as in "has the type `List[ReadFiles]`, which holds the
+    capability `ReadFiles`". Its marker stands under the name of the
+    capability.
+  - A record that holds such a record gets no second diagnostic.
+  - D-72 says "with the default of O-70" of one consequence: every
+    capability type that a function of v1 can use stands in the signature
+    of that function. It now rests on a decision.
+  - Nothing of the implementation changes. It followed both defaults
+    from the start, and the reference solutions and the sixty programs of
+    the two runs were graded again with that build (D-72).
+  - The guide is not changed, as with D-72.
+  - Two details of D-72 stay open, each with a proposed default in
+    [DEFAULTS.md](./DEFAULTS.md): the data of a variant (O-72), and a
+    function that captured a capability (O-73). Both wait for parts that
+    come after v1 (D-57, D-62), and v1 has nothing to check for them.

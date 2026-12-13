@@ -572,6 +572,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let ty = self.type_expr(&field.ty);
+                self.check_field_holds_no_capability(record, field, &ty);
                 fields.push((field.name.name.clone(), ty));
             }
             self.records[id].fields = fields;
@@ -590,6 +591,45 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// Reports a field whose type names a capability (D-72). A function
+    /// that takes the record would be able to use the capability, and its
+    /// signature would name the record only (promise 2).
+    ///
+    /// The field keeps its type, so that a use of it is not reported as a
+    /// second mistake.
+    fn check_field_holds_no_capability(
+        &mut self,
+        record: &ast::RecordDecl,
+        field: &ast::Param,
+        ty: &Type,
+    ) {
+        let Some(cap) = capability_in(ty) else {
+            return;
+        };
+        let shown = self.show(ty);
+        let reason = if *ty == Type::Cap(cap) {
+            "which is a capability".to_string()
+        } else {
+            format!("which holds the capability `{}`", cap.name())
+        };
+        // The marker stands under the name of the capability.
+        let span = capability_named_in(&field.ty).map_or(field.ty.span, |named| named.span);
+        self.report(
+            Diagnostic::new(
+                Code::CapabilityInRecord,
+                span,
+                format!(
+                    "the field `{}` of the record `{}` has the type `{shown}`, {reason}, and a record field cannot hold a capability",
+                    field.name.name, record.name.name
+                ),
+            )
+            .with_fix(format!(
+                "a capability is passed as a parameter: remove the field, and give each function that uses it a parameter `{}: {shown}`",
+                field.name.name
+            )),
+        );
     }
 
     /// Whether a value of type `ty` can hold a value of the record `target`.
@@ -4000,6 +4040,46 @@ fn is_builtin_type_name(name: &str) -> bool {
         || builtins::TYPES_NOT_SUPPORTED_YET.contains(&name)
 }
 
+/// The capability that the type of a record field names: as the type
+/// itself (D-72), or inside a list, a map, an `Option`, or a `Result`, at
+/// any depth (D-73).
+///
+/// A record or an enum inside the type is not looked into. The fields of
+/// that record are checked where it is declared, and a variant of v1 holds
+/// no data (D-57).
+fn capability_in(ty: &Type) -> Option<Cap> {
+    match ty {
+        Type::Cap(cap) => Some(*cap),
+        Type::List(inner) | Type::Option(inner) | Type::Result(inner) => capability_in(inner),
+        Type::Map(key, value) | Type::Entry(key, value) => {
+            capability_in(key).or_else(|| capability_in(value))
+        }
+        // Of the last four, a field has `Unknown` only, for a type that
+        // has a diagnostic already. No program of v1 names a function type
+        // (D-62), and the other two are never written.
+        Type::Int
+        | Type::Bool
+        | Type::String
+        | Type::Unit
+        | Type::Error
+        | Type::Json
+        | Type::Record(_)
+        | Type::Enum(_)
+        | Type::Fn(..)
+        | Type::Var(_)
+        | Type::Never
+        | Type::Unknown => None,
+    }
+}
+
+/// The part of a type as written that names a capability.
+fn capability_named_in(expr: &ast::TypeExpr) -> Option<&ast::TypeExpr> {
+    if Cap::ALL.into_iter().any(|cap| cap.name() == expr.name.name) {
+        return Some(expr);
+    }
+    expr.args.iter().find_map(capability_named_in)
+}
+
 /// `prefix` followed by the names as `a`, `b`, and `c`. Empty when there
 /// are no names.
 fn listed<'a>(prefix: &str, names: impl Iterator<Item = &'a str>) -> String {
@@ -4970,6 +5050,228 @@ fn origin(): Point {
             "contains itself through the field `next`",
             "",
         );
+    }
+
+    /// The text that a diagnostic marks.
+    fn marked<'a>(text: &'a str, diagnostic: &Diagnostic) -> &'a str {
+        &text[diagnostic.span.start..diagnostic.span.end]
+    }
+
+    #[test]
+    fn a_record_field_cannot_hold_a_capability() {
+        // The signature of `report` names `Tools`, and not what `report`
+        // may do (D-72).
+        let text = "\
+record Tools { files: ReadFiles, out: Stdout }
+
+fn report(tools: Tools, path: String): Result[Unit] {
+  let text = tools.files.read(path)?
+  tools.out.println(text)
+  Ok(unit)
+}
+
+fn main(files: ReadFiles, out: Stdout): Result[Unit] {
+  let tools = Tools { files: files, out: out }
+  report(tools, \"notes/a.txt\")
+}
+";
+        // One diagnostic for each field, and none for a use of the fields.
+        let diagnostics = diagnose(text);
+        let [files, out] = diagnostics.as_slice() else {
+            panic!("expected two diagnostics, found {diagnostics:#?}");
+        };
+        assert_eq!(files.code, Code::CapabilityInRecord);
+        assert_eq!(
+            files.message,
+            "the field `files` of the record `Tools` has the type `ReadFiles`, which is a capability, and a record field cannot hold a capability"
+        );
+        assert_eq!(
+            files.fix.as_deref(),
+            Some(
+                "a capability is passed as a parameter: remove the field, and give each function that uses it a parameter `files: ReadFiles`"
+            )
+        );
+        assert_eq!(marked(text, files), "ReadFiles");
+        assert_eq!(out.code, Code::CapabilityInRecord);
+        assert_eq!(
+            out.message,
+            "the field `out` of the record `Tools` has the type `Stdout`, which is a capability, and a record field cannot hold a capability"
+        );
+        assert_eq!(marked(text, out), "Stdout");
+
+        // Every capability type is one.
+        for cap in Cap::ALL {
+            let name = cap.name();
+            let holder = format!("record Holder {{ label: String, held: {name} }}\n");
+            let diagnostics = diagnose(&holder);
+            expect_one(
+                &diagnostics,
+                Code::CapabilityInRecord,
+                &format!(
+                    "the field `held` of the record `Holder` has the type `{name}`, which is a capability"
+                ),
+                &format!("a parameter `held: {name}`"),
+            );
+            assert_eq!(marked(&holder, &diagnostics[0]), name);
+        }
+    }
+
+    #[test]
+    fn a_capability_inside_the_type_of_a_field_is_held_by_the_record() {
+        for (written, cap) in [
+            ("List[ReadFiles]", "ReadFiles"),
+            ("Option[WriteFiles]", "WriteFiles"),
+            ("Map[String, Command]", "Command"),
+            ("Result[Env]", "Env"),
+            ("List[List[Stderr]]", "Stderr"),
+            ("Map[Int, List[Option[Stdin]]]", "Stdin"),
+        ] {
+            let holder = format!("record Holder {{ held: {written} }}\n");
+            let diagnostics = diagnose(&holder);
+            expect_one(
+                &diagnostics,
+                Code::CapabilityInRecord,
+                &format!(
+                    "the field `held` of the record `Holder` has the type `{written}`, which holds the capability `{cap}`, and a record field cannot hold a capability"
+                ),
+                &format!("a parameter `held: {written}`"),
+            );
+            assert_eq!(marked(&holder, &diagnostics[0]), cap);
+        }
+
+        // A record that holds such a record is not a second mistake.
+        let nested = "\
+record Inner { files: ReadFiles }
+
+record Outer { inner: Inner, all: List[Inner], label: String }
+";
+        expect_one(
+            &diagnose(nested),
+            Code::CapabilityInRecord,
+            "the field `files` of the record `Inner`",
+            "a parameter `files: ReadFiles`",
+        );
+
+        // A type that is written wrongly is reported as that, and once.
+        expect_one(
+            &diagnose("record Holder { held: List[ReadFiles[String]] }\n"),
+            Code::UnknownType,
+            "`ReadFiles` takes no type arguments",
+            "",
+        );
+
+        // Every other type stands in a field as before.
+        let plain = "\
+enum Mode {
+  Dev,
+  Prod,
+}
+
+record Row {
+  name: String,
+  sizes: List[Int],
+  notes: Map[String, Option[String]],
+  parsed: Result[Json],
+  cause: Error,
+  mode: Mode,
+}
+";
+        assert_eq!(diagnose(plain), []);
+    }
+
+    #[test]
+    fn a_capability_is_passed_as_a_parameter() {
+        // The program of the test above, with the fix followed.
+        let fixed = "\
+fn report(files: ReadFiles, out: Stdout, path: String): Result[Unit] {
+  let text = files.read(path)?
+  out.println(text)
+  Ok(unit)
+}
+
+fn main(files: ReadFiles, out: Stdout): Result[Unit] {
+  report(files, out, \"notes/a.txt\")
+}
+";
+        assert_eq!(diagnose(fixed), []);
+
+        // A parameter, a return type, and a local may hold capabilities
+        // inside another type: each signature names the type (D-72).
+        let inside = "\
+fn narrowed(files: ReadFiles, dirs: List[String]): List[ReadFiles] {
+  let mut sources = []
+  for dir in dirs {
+    sources = sources.push(files.only(dir))
+  }
+  sources
+}
+
+fn read_first(sources: List[ReadFiles], path: String): Result[String] {
+  let mut found = Err(error(\"no source has `${path}`\"))
+  for files in sources {
+    match files.read(path) {
+      Ok(text) => return Ok(text),
+      Err(e) => { found = Err(e) },
+    }
+  }
+  found
+}
+
+fn save(spare: Option[WriteFiles], path: String, text: String): Result[Unit] {
+  match spare {
+    Some(out_files) => out_files.write(path, text),
+    None => Ok(unit),
+  }
+}
+
+fn run_named(tools: Map[String, Command], name: String): Result[String] {
+  tools.get(name).or_err(\"no tool `${name}`\")?.run(name, [])
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, commands: Command, out: Stdout): Result[Unit] {
+  let sources = narrowed(files, [\"notes\", \"drafts\"])
+  let text = read_first(sources, \"notes/a.txt\")?
+  save(Some(out_files), \"out/a.txt\", text)?
+  out.println(run_named({\"git\": commands}, \"git\")?)
+  Ok(unit)
+}
+";
+        assert_eq!(diagnose(inside), []);
+    }
+
+    #[test]
+    fn a_test_passes_its_fakes_as_arguments_and_keeps_none_in_a_record() {
+        // The rule has no exception for a record that only a test builds.
+        let bundled = "\
+record World { files: ReadFiles }
+
+fn first_line(world: World, path: String): Result[String] {
+  Ok(world.files.read(path)?.lines().get(0).or(\"\"))
+}
+
+test \"reads the first line\" {
+  let world = World { files: fake.read_files({\"a.txt\": \"one\\ntwo\\n\"}) }
+  assert_eq(first_line(world, \"a.txt\")?, \"one\")
+}
+";
+        expect_one(
+            &diagnose(bundled),
+            Code::CapabilityInRecord,
+            "the field `files` of the record `World` has the type `ReadFiles`",
+            "a parameter `files: ReadFiles`",
+        );
+
+        let passed = "\
+fn first_line(files: ReadFiles, path: String): Result[String] {
+  Ok(files.read(path)?.lines().get(0).or(\"\"))
+}
+
+test \"reads the first line\" {
+  let files = fake.read_files({\"a.txt\": \"one\\ntwo\\n\"})
+  assert_eq(first_line(files, \"a.txt\")?, \"one\")
+}
+";
+        assert_eq!(diagnose(passed), []);
     }
 
     #[test]

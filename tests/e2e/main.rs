@@ -5,6 +5,7 @@ mod guide;
 mod json;
 mod permissions;
 mod run;
+mod signatures;
 mod support;
 mod tasks;
 mod terminal;
