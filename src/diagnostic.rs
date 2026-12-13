@@ -81,6 +81,8 @@ pub enum Code {
     /// An assertion whose report would not show what was compared: an
     /// `assert` of `==`, or an `assert_eq` of a type that it does not take.
     Assertion = 58,
+    /// A record field whose type names a capability (D-72).
+    CapabilityInRecord = 59,
 }
 
 impl fmt::Display for Code {
