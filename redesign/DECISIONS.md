@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 to D-73 on
+to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 to D-74 on
 2026-12-13.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
@@ -72,6 +72,11 @@ D-73 records the defaults for the two questions that the implementation
 of D-72 raised and followed: a capability inside the type of a field
 (O-70), and a record that only a test builds (O-71). The maintainer
 accepted both, each as it was proposed.
+
+D-74 settles O-19, which D-62 left to the maintainer for the release: the
+version number of the first release of the redesign. It is the last
+question that waited before the release, and it changes nothing in the
+language.
 
 ## D-01: Safety Is The Top Priority
 
@@ -2402,3 +2407,63 @@ stay open for the time after v1.
     [DEFAULTS.md](./DEFAULTS.md): the data of a variant (O-72), and a
     function that captured a capability (O-73). Both wait for parts that
     come after v1 (D-57, D-62), and v1 has nothing to check for them.
+
+## D-74: The First Release Of The Redesign Is Version 0.7.0
+
+Settles O-19, which D-62 left to the maintainer for the release. It is a
+decision about the release, and it changes nothing in the language. D-22
+is unchanged: the redesign keeps the crate name `muga`, and the legacy
+implementation stays under the `v0.6.0` tag and on the `legacy` branch.
+The rule for version numbers in [RELEASING.md](../RELEASING.md) is
+unchanged as well, and it gives this choice to the maintainer.
+
+- **Decision:**
+  - The first release of the redesign is version `0.7.0` of the crate
+    `muga`, with the tag `v0.7.0`.
+  - The second number goes up, and the third starts again at zero. This
+    is the step that RELEASING.md keeps for a broader development
+    generation.
+  - "v1" stays the name of what the task suite defines (D-24). It is not
+    the version number `1.0.0`.
+- **Alternatives:**
+  - `0.6.1`, which is the default of RELEASING.md: the third number
+    counts every normal release, and its table names a redesign among
+    them. Cargo would then offer the new language as a compatible update
+    of `0.6.0`.
+  - `1.0.0`. RELEASING.md keeps it for the time when continued small
+    releases show that foundational redesign is no longer needed. Its
+    readiness criteria are not written for the redesign, so the number
+    was not to be had.
+- **Why:**
+  - The release replaces the language, and not a part of it. A program
+    that is written for `0.6.0` is not a program of the redesign, and the
+    commands and their flags differ as well.
+  - Cargo takes `0.6.1` for a compatible update of `0.6.0`. It counts two
+    versions as compatible when their first number that is not zero is
+    the same, and for `0.6.0` that is the second number. A requirement
+    `0.6` or `0.6.0` stands for `>=0.6.0, <0.7.0`, so `0.6.1` meets it,
+    and `0.7.0` does not. This is the rule for default requirements in
+    the chapter "Specifying Dependencies" of the Cargo book.
+  - Two kinds of use name such a requirement. The crate of `0.6.0` has a
+    library target, so a package can depend on it with `muga = "0.6"`,
+    and `cargo update` would move that package to a crate without a
+    library. `cargo install muga --version '~0.6'` picks the newest
+    version that meets the requirement, and it would install the new
+    language. With `0.7.0`, both stay with `0.6.0`.
+  - The legacy implementation stands apart, under its tag and on its
+    branch (D-22). That is a change of generation, which is what
+    RELEASING.md keeps the second number for.
+- **Consequence:**
+  - `Cargo.toml` has `version = "0.7.0"`, and it no longer sets
+    `publish = false`.
+  - From this release on, `cargo install muga` installs the redesign, as
+    it would under either number. `cargo install muga --version 0.6.0`
+    installs the legacy implementation.
+  - The number says nothing about `1.0.0`. RELEASING.md says that a step
+    in the second number does not imply readiness for it, and the
+    readiness criteria are still to be written.
+  - The default of RELEASING.md stays as it is. The releases after this
+    one count in the third number again, until the maintainer decides
+    otherwise.
+  - No open question waits before a release any more. The fourteen that
+    are left wait for the time after v1 (D-62).

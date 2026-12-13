@@ -4,17 +4,20 @@ Muga is published to crates.io as `muga`.
 
 ## Status Of The Redesign
 
-The redesign in [redesign/](./redesign/README.md) has not been released.
+The redesign in [redesign/](./redesign/README.md) is released. Its first
+release is `v0.7.0`.
 
 - The last release of the earlier implementation is `v0.6.0`. Its code is on
-  the `legacy` branch.
-- `Cargo.toml` sets `publish = false`, so that the unfinished redesign cannot
-  be published by mistake. The publish dry run and the release workflow fail
-  while that line is present.
-- The first release of the redesign happens when the definition of done in
-  [redesign/VISION.md](./redesign/VISION.md) is met. Remove `publish = false`
-  as part of that release. Its version number is the maintainer's decision.
-- The `version` field of `Cargo.toml` still holds `0.6.0` until then.
+  the `legacy` branch, and `cargo install muga --version 0.6.0` installs it.
+- The definition of done in [redesign/VISION.md](./redesign/VISION.md) was
+  met before the release. The runs that show it are recorded in
+  [redesign/evaluations/](./redesign/evaluations/README.md).
+- The maintainer chose `0.7.0` and not `0.6.1`, which the table below gives
+  as the default. The release replaces the language, and Cargo would offer
+  `0.6.1` as a compatible update of `0.6.0`. D-74 of
+  [redesign/DECISIONS.md](./redesign/DECISIONS.md) records the choice.
+- Until that release, `Cargo.toml` set `publish = false`, so that the
+  unfinished redesign could not be published by mistake. The line is gone.
 
 ## Choosing the Next Version
 
@@ -23,8 +26,8 @@ normal release counter:
 
 | Release decision | Field to bump | Example |
 |---|---|---|
-| Normal small release, including a feature, fix, redesign, or removal | PATCH (`Z`) | `0.6.0` → `0.6.1` |
-| Maintainer chooses to mark a broader development generation | MINOR (`Y`) | `0.6.23` → `0.7.0` |
+| Normal small release, including a feature, fix, redesign, or removal | PATCH (`Z`) | `0.7.0` → `0.7.1` |
+| Maintainer chooses to mark a broader development generation | MINOR (`Y`) | `0.7.23` → `0.8.0` |
 | First mature, long-lived compatibility release | MAJOR (`X`) | `1.0.0-rc.N` → `1.0.0` |
 
 Increment `Z` by default. There is no automatic change category, threshold, or
@@ -32,7 +35,7 @@ release count that increments `Y`; that decision belongs to the maintainer.
 Changing `Y` within `0.x` does not imply readiness for `1.0.0`.
 
 Numeric components are not limited to one or two digits, so the sequence does
-not run out: `0.6.99`, `0.6.100`, and later values are valid. In practice the
+not run out: `0.7.99`, `0.7.100`, and later values are valid. In practice the
 available range is vastly larger than any plausible number of releases.
 
 The `0.x` version communicates that the language, the standard library, and
