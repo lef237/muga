@@ -1,0 +1,42 @@
+// Collects the TODO comments of the files under a directory into a report.
+
+fn note_of(line: String): Option[String] {
+  let parts = line.split("TODO:")
+  if parts.len() < 2 {
+    return None
+  }
+  let mut text = parts[1]
+  for i in 2..parts.len() {
+    text = "${text}TODO:${parts[i]}"
+  }
+  Some(text.trim())
+}
+
+fn collect(files: ReadFiles, dir: String): Result[String] {
+  let mut report = "# TODO\n"
+  for path in files.walk(dir)? {
+    let lines = files.read(path)?.lines()
+    let mut section = ""
+    for i in 0..lines.len() {
+      match note_of(lines[i]) {
+        Some(note) => { section = "${section}- line ${i + 1}: ${note}\n" },
+        None => { section = section },
+      }
+    }
+    if section != "" {
+      report = "${report}\n## ${path}\n\n${section}"
+    }
+  }
+  Ok(report)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let list = args.list()
+  if list.len() != 2 {
+    return Err(error("usage: solution <source directory> <report file>"))
+  }
+  let dir = list[0]
+  let report = collect(files.only(dir), dir)?
+  out_files.write(list[1], report)?
+  Ok(unit)
+}

@@ -1,0 +1,81 @@
+// Renames the files under a directory whose names contain a pattern.
+
+record Change { old: String, new: String }
+
+fn split_path(path: String): Change {
+  let chars = path.chars()
+  let mut last = -1
+  for i in 0..chars.len() {
+    if chars[i] == "/" {
+      last = i
+    }
+  }
+  let mut dir = ""
+  let mut name = ""
+  for i in 0..chars.len() {
+    if i <= last {
+      dir = "${dir}${chars[i]}"
+    } else {
+      name = "${name}${chars[i]}"
+    }
+  }
+  Change { old: dir, new: name }
+}
+
+fn plan(files: ReadFiles, dir: String, from: String, to: String): Result[List[Change]] {
+  let paths = files.walk(dir)?
+  let mut existing = {}
+  for path in paths {
+    existing = existing.set(path, true)
+  }
+  let mut taken = {}
+  let mut changes = []
+  for path in paths {
+    let parts = split_path(path)
+    if !parts.new.contains(from) {
+      continue
+    }
+    let new_name = parts.new.replace(from, to)
+    if new_name == parts.new {
+      continue
+    }
+    let new_path = "${parts.old}${new_name}"
+    if existing.get(new_path).or(false) {
+      return Err(error("${path} -> ${new_path}: the new path exists already"))
+    }
+    if taken.get(new_path).or(false) {
+      return Err(error("${new_path}: two files would get this path"))
+    }
+    taken = taken.set(new_path, true)
+    changes = changes.push(Change { old: path, new: new_path })
+  }
+  Ok(changes)
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
+  let list = args.list()
+  if list.len() != 3 && list.len() != 4 {
+    return Err(error("usage: rename <dir> <from> <to> [--dry-run]"))
+  }
+  let mut dry = false
+  if list.len() == 4 {
+    if list[3] != "--dry-run" {
+      return Err(error("usage: rename <dir> <from> <to> [--dry-run]"))
+    }
+    dry = true
+  }
+  let dir = list[0]
+  let from = list[1]
+  let to = list[2]
+  if from == "" || to.contains("/") {
+    return Err(error("<from> must not be empty and <to> must not contain /"))
+  }
+  let changes = plan(files.only(dir), dir, from, to)?
+  for change in changes {
+    if !dry {
+      out_files.only(dir).rename(change.old, change.new)?
+    }
+    out.println("${change.old} -> ${change.new}")
+  }
+  Ok(unit)
+}

@@ -5,7 +5,8 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-68 on 2026-12-12.
+to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 and D-71 on
+2026-12-13.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
 (D-28). Each of them covers several open questions.
@@ -50,6 +51,17 @@ D-68 records the default for the question that the review of `muga test`
 left: what `muga check` and `muga run` print of a character that steers a
 terminal (O-69). The implementation followed it, and the maintainer
 accepted it as it was proposed.
+
+D-69 opens step 8 of PLAN.md. It settles what D-27 left of the evaluation
+protocol (O-26), before the first trial. The maintainer accepted the
+default as it was proposed, and chose the model.
+
+D-70 and D-71 answer the proposal that the record of the first run of the
+evaluation ends with
+([evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md)).
+The maintainer accepted its nine additions to the guide and its two
+defaults for the language. For one question the maintainer chose the
+other option: the suite runs again on the changed guide.
 
 ## D-01: Safety Is The Top Priority
 
@@ -2065,3 +2077,166 @@ report of `muga test`. D-65 and D-66 are unchanged.
     was never part of the line that a diagnostic shows. A message of an
     `Error` that holds such line ends shows a mark at the end of each
     line.
+
+## D-69: A Task Is Solved By Two Of Three Trials, And Claude Sonnet 5.5 Runs The Evaluation
+
+Settles O-26, which is what D-27 left of the evaluation protocol. D-27 is
+unchanged. The maintainer decided it before the first trial of step 8 of
+PLAN.md, so that no result was seen first.
+
+- **Decision:**
+  - A trial passes when the final program meets the task's check under
+    the task's grants. The check and the grants are those of the task
+    file, as `tests/e2e/tasks.rs` runs them. Task 08 has its run with
+    wider grants among them (D-49).
+  - A task is solved when at least two of its three trials pass.
+  - The model is chosen at evaluation time and recorded with the results.
+  - The model of this evaluation is Claude Sonnet 5.5
+    (`claude-sonnet-5-5`).
+  - No tasks are held out.
+  - Promise 2 has no separate test.
+- **Alternatives:**
+  - For the model, the strongest model that is to be had. A pass would
+    say less about the guide: a stronger model fills more gaps by itself.
+    Each run would cost more.
+  - For the model, a second model next to the first. D-27 says that one
+    model runs the suite.
+  - For three trials, all three must pass. One trial that goes wrong by
+    chance would fail a task, and D-27 already allows only one task of
+    ten to fail.
+  - For three trials, one pass is enough. A task that fails two times of
+    three is not one that the guide teaches.
+  - Tasks that are held out from tuning. D-27 names it and sets it aside:
+    a suite of ten tasks is too small to split.
+  - A test of its own for promise 2. No program can check whether a
+    person sees what a function may do. The signatures of the programs of
+    the evaluation are there to be read.
+- **Why:**
+  - Claude Sonnet 5.5 is the model of the slice
+    ([evaluations/2026-12-12-slice.md](./evaluations/2026-12-12-slice.md)),
+    so the two runs can be compared.
+  - A pass of a middle model says more about the guide than a pass of the
+    strongest one.
+  - The run stays cheap enough to repeat after a fix, which is what D-27
+    asks of the protocol. A trial of the slice took about 56,000 tokens.
+  - Two of three is the smallest count that one trial cannot decide alone,
+    in either direction.
+  - What "solved" means is fixed before any result is seen.
+- **Consequence:**
+  - The evaluation gives no evidence from a stronger model, and none from
+    a second one. A pass says that the guide is enough for this model.
+  - A task counts as solved when one of its three trials fails. The record
+    of an evaluation names every trial that failed, also of a solved task.
+  - A later evaluation may run with another model. Its record names the
+    model, and its numbers are not compared with these as if nothing else
+    had changed.
+  - The language, the guide, and the diagnostics are tuned on the same ten
+    tasks that they are measured with.
+
+## D-70: The Guide Gets Nine Additions After The First Run, And The Suite Runs Again On It
+
+Follows from D-27 and D-69, which are unchanged. Answers the part of the
+proposal of the first run that is about the guide, and the question that
+the proposal asks with it: whether a changed guide needs a new run before
+the release. The record of that run is
+[evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md).
+
+- **Decision:**
+  - The guide gets the nine additions that the record proposes. Each adds
+    a sentence or a small example where the agents of the first run had
+    to guess, and none takes anything away:
+    1. what the runtime writes for an `Err` from `main`, and that this is
+       how a program writes a message to standard error and exits with
+       status 1
+    2. two messages of a failed `read` as they are, and where the path
+       stands in them
+    3. that `lines()` drops a `\r` before a line break
+    4. that `[]` and `{}` take their type from what follows
+    5. that `if` and `match` give a value wherever a value stands, and
+       that `return` may stand in any block of a function
+    6. that `to_int` takes zeros in front
+    7. an arm of a `match` that does nothing
+    8. that `split` gives the text around a marker, and the pieces of a
+       path
+    9. that `json.encode` takes a list of maps, that `main` may take a
+       capability that one run does not use, and that every argument
+       after `--` reaches the program
+  - After the additions the whole suite runs again: three trials for each
+    of the ten tasks, under D-27 and D-69. The model, the prompt, and the
+    procedure are those of the first run. The two runs differ in the
+    guide and in nothing else.
+  - The second run gets a record of its own, next to the first. It
+    compares the two runs. The first record stays as it is.
+  - This holds for these nine additions. It is no rule for a later change
+    of the guide.
+- **Alternatives:**
+  - No new run, which the record proposed as the default. Each addition
+    stands where the agents guessed right, so a new run would most likely
+    pass again. Then the guide of the release is a guide that no agent
+    was measured with.
+  - A new run of tasks 07 and 08 only, the two whose trials needed a fix
+    for a cause in the guide. It costs about 430,000 tokens. The
+    additions touch more than these two tasks: the first one answers
+    logs of five tasks.
+  - The first two additions only, which answer the two fixes. The other
+    seven cost a sentence each, and every one answers a guess that
+    several agents named.
+- **Why:**
+  - The whole run costs about 2,100,000 tokens and about ten minutes.
+    D-27 asks for a protocol that is cheap enough to repeat after a
+    change, and this one is.
+  - The guide of the release is then the guide that was evaluated.
+  - An added sentence can make another part harder to read. Only a run
+    shows that.
+- **Consequence:**
+  - Two runs are on record. The second one says whether D-27 is met with
+    the guide of the release.
+  - When the second run is worse than the first in what counts, with a
+    task that is not solved or with fewer than nine tasks solved, it is
+    recorded as it is. Nothing is fixed, and no third run starts, before
+    the maintainer has seen the record.
+  - A later change of the guide is not covered. The maintainer decides
+    then whether it needs a run.
+
+## D-71: The Language Of v1 Does Not Change After The First Run
+
+Follows from D-24, D-41, and D-62, which are unchanged. Answers the two
+questions about the language that the proposal of the first run asks
+([evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md)).
+The maintainer accepted the default of each as it was proposed.
+
+- **Decision:**
+  - No operation is added to the standard library of v1. O-1 stays where
+    D-62 put it: what else the library gets is decided after v1.
+  - A value of an enum is not compared with `==`. D-41 stays as it is.
+  - The first run is kept as evidence for the time after v1:
+    - In task 09, three of three agents kept the mode as a `String` and
+      did not declare an enum. One log names the rule about `==` as the
+      reason. No program of the thirty declares an enum.
+    - The record lists what the agents built by hand because v1 has no
+      operation for it. A join of texts leads the list: six programs
+      build one.
+- **Alternatives:**
+  - Adding a join of texts to v1. Six programs of the first run build it
+    by hand, and so do three reference solutions. Each does it in a loop
+    of a few lines, and none failed.
+  - Allowing `==` on a value of an enum whose variants hold no data. The
+    agents of task 09 would likely have declared an enum then. It needs
+    a new rule in the checker and in the guide, and one more run, for
+    programs that pass today.
+- **Why:**
+  - D-62 adds an operation when the evaluation shows that agents fail
+    without it. No agent failed without one.
+  - No trial failed because of the rule about `==`. The three programs of
+    task 09 pass the checks.
+  - Both changes add something. Adding an operation, or a type that `==`
+    accepts, breaks no program that is written before. So nothing is lost
+    by waiting.
+- **Consequence:**
+  - A program of v1 joins texts, looks for a value in a list, and takes
+    the first elements of a list with a loop.
+  - An agent that follows the guide may keep a choice of a few names as a
+    `String`. Such a program does not get the check that every variant
+    has an arm.
+  - The evaluation does not show that an agent writes an enum of its own
+    and a `match` over it. No task makes an agent do so.

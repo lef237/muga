@@ -1,0 +1,62 @@
+// Renames the files under a directory whose names contain a pattern.
+record Change { old_path: String, new_path: String }
+
+fn new_path_of(path: String, from: String, to: String): String {
+  let pieces = path.split("/")
+  let mut result = ""
+  for i in 0..pieces.len() {
+    let piece = if i == pieces.len() - 1 { pieces[i].replace(from, to) } else { pieces[i] }
+    result = if i == 0 { piece } else { "${result}/${piece}" }
+  }
+  result
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args, out: Stdout): Result[Unit] {
+  let list = args.list()
+  if list.len() != 3 && list.len() != 4 {
+    return Err(error("usage: rename <dir> <from> <to> [--dry-run]"))
+  }
+  let dir = list[0]
+  let from = list[1]
+  let to = list[2]
+  let mut dry = false
+  if list.len() == 4 {
+    if list[3] != "--dry-run" {
+      return Err(error("the fourth argument must be --dry-run"))
+    }
+    dry = true
+  }
+  if from == "" || to == "" {
+    return Err(error("<from> and <to> must not be empty"))
+  }
+  if to.contains("/") {
+    return Err(error("<to> must not contain /"))
+  }
+  let paths = files.walk(dir)?
+  let mut existing = {}
+  for path in paths {
+    existing = existing.set(path, true)
+  }
+  let mut taken = {}
+  let mut changes = []
+  for path in paths {
+    let target = new_path_of(path, from, to)
+    if target != path {
+      if existing.get(target).or(false) {
+        return Err(error("${path} -> ${target}: the new path exists already"))
+      }
+      if taken.get(target).or(false) {
+        return Err(error("${path} -> ${target}: two files would get this path"))
+      }
+      taken = taken.set(target, true)
+      changes = changes.push(Change { old_path: path, new_path: target })
+    }
+  }
+  for change in changes {
+    if !dry {
+      out_files.rename(change.old_path, change.new_path)?
+    }
+    out.println("${change.old_path} -> ${change.new_path}")
+  }
+  Ok(unit)
+}

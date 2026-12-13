@@ -1,0 +1,35 @@
+fn read_int(env: Env, name: String, low: Int, high: Int, default: Int): Result[Int] {
+  match env.get(name)? {
+    None => Ok(default),
+    Some(text) => {
+      let n = text.to_int().or_err("${name} is not a whole number from ${low} to ${high}: `${text}`")?
+      if n < low || n > high {
+        return Err(error("${name} is not a whole number from ${low} to ${high}: `${text}`"))
+      }
+      Ok(n)
+    },
+  }
+}
+
+fn main(env: Env, out: Stdout): Result[Unit] {
+  let name = env.get("APP_NAME")?.or("app")
+  if name == "" {
+    return Err(error("APP_NAME must not be empty"))
+  }
+  let port = read_int(env, "APP_PORT", 1, 65535, 8080)?
+  let mode = env.get("APP_MODE")?.or("dev")
+  if mode != "dev" && mode != "test" && mode != "prod" {
+    return Err(error("APP_MODE must be dev, test, or prod: `${mode}`"))
+  }
+  let workers = read_int(env, "APP_WORKERS", 1, 64, if mode == "prod" { 4 } else { 1 })?
+  let debug = env.get("APP_DEBUG")?.or(if mode == "dev" { "true" } else { "false" })
+  if debug != "true" && debug != "false" {
+    return Err(error("APP_DEBUG must be true or false: `${debug}`"))
+  }
+  out.println("name: ${name}")
+  out.println("port: ${port}")
+  out.println("mode: ${mode}")
+  out.println("workers: ${workers}")
+  out.println("debug: ${debug}")
+  Ok(unit)
+}

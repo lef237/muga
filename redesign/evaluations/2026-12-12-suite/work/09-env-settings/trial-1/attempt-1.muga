@@ -1,0 +1,68 @@
+// Prints server settings read from environment variables.
+
+fn int_setting(env: Env, name: String, low: Int, high: Int, default: Int): Result[Int] {
+  match env.get(name)? {
+    None => Ok(default),
+    Some(text) => {
+      let n = text.to_int().or_err("${name} is not a whole number: `${text}`")?
+      if n < low || n > high {
+        return Err(error("${name} must be from ${low} to ${high}: `${text}`"))
+      }
+      Ok(n)
+    },
+  }
+}
+
+fn name_setting(env: Env): Result[String] {
+  match env.get("APP_NAME")? {
+    None => Ok("app"),
+    Some(text) => {
+      if text == "" {
+        return Err(error("APP_NAME must not be empty"))
+      }
+      Ok(text)
+    },
+  }
+}
+
+fn mode_setting(env: Env): Result[String] {
+  match env.get("APP_MODE")? {
+    None => Ok("dev"),
+    Some(text) => {
+      if text == "dev" || text == "test" || text == "prod" {
+        return Ok(text)
+      }
+      Err(error("APP_MODE must be dev, test, or prod: `${text}`"))
+    },
+  }
+}
+
+fn debug_setting(env: Env, mode: String): Result[Bool] {
+  match env.get("APP_DEBUG")? {
+    None => Ok(mode == "dev"),
+    Some(text) => {
+      if text == "true" {
+        return Ok(true)
+      }
+      if text == "false" {
+        return Ok(false)
+      }
+      Err(error("APP_DEBUG must be true or false: `${text}`"))
+    },
+  }
+}
+
+fn main(env: Env, out: Stdout): Result[Unit] {
+  let name = name_setting(env)?
+  let port = int_setting(env, "APP_PORT", 1, 65535, 8080)?
+  let mode = mode_setting(env)?
+  let default_workers = if mode == "prod" { 4 } else { 1 }
+  let workers = int_setting(env, "APP_WORKERS", 1, 64, default_workers)?
+  let debug = debug_setting(env, mode)?
+  out.println("name: ${name}")
+  out.println("port: ${port}")
+  out.println("mode: ${mode}")
+  out.println("workers: ${workers}")
+  out.println("debug: ${debug}")
+  Ok(unit)
+}

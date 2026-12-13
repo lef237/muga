@@ -1,0 +1,32 @@
+record Entry { path: String, size: Int }
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let list = args.list()
+  if list.len() != 2 {
+    return Err(error("usage: solution <directory> <count>"))
+  }
+  let dir = list[0]
+  let n = list[1].to_int().or_err("the count is not a whole number: `${list[1]}`")?
+  if n < 1 {
+    return Err(error("the count must be 1 or more"))
+  }
+  let paths = files.walk(dir)?
+  let mut entries = []
+  for path in paths {
+    let size = files.size(path)?
+    entries = entries.push(Entry { path: path, size: size })
+  }
+  let sorted = entries.sort_by(fn(a, b) {
+    a.size > b.size || (a.size == b.size && a.path < b.path)
+  })
+  let mut lines = []
+  for i in 0..sorted.len() {
+    if i < n {
+      lines = lines.push("${sorted[i].size} ${sorted[i].path}")
+    }
+  }
+  for line in lines {
+    out.println(line)
+  }
+  Ok(unit)
+}

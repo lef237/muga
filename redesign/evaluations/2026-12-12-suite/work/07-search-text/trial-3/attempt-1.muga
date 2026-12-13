@@ -1,0 +1,45 @@
+// Prints the lines that contain a text.
+// Run: muga run solution.muga --read notes/ -- TODO notes/a.txt notes/b.txt
+
+fn main(files: ReadFiles, input: Stdin, args: Args, out: Stdout, err: Stderr): Result[Unit] {
+  let all = args.list()
+  let needle = all.get(0).or_err("usage: search <text> [file]...")?
+  let mut paths = []
+  for i in 1..all.len() {
+    paths = paths.push(all[i])
+  }
+  if paths.len() == 0 {
+    let lines = input.read().context("cannot read standard input")?.lines()
+    let mut found = []
+    for i in 0..lines.len() {
+      if lines[i].contains(needle) {
+        found = found.push("${i + 1}:${lines[i]}")
+      }
+    }
+    for line in found {
+      out.println(line)
+    }
+    return Ok(unit)
+  }
+  let mut failed = 0
+  for path in paths {
+    match files.read(path) {
+      Ok(text) => {
+        let lines = text.lines()
+        for i in 0..lines.len() {
+          if lines[i].contains(needle) {
+            out.println("${path}:${i + 1}:${lines[i]}")
+          }
+        }
+      },
+      Err(e) => {
+        err.println("${path}: ${e.message()}")
+        failed = failed + 1
+      },
+    }
+  }
+  if failed > 0 {
+    return Err(error("${failed} of ${paths.len()} files could not be read"))
+  }
+  Ok(unit)
+}

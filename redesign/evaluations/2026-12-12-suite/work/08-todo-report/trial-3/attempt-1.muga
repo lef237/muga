@@ -1,0 +1,61 @@
+// Collects the TODO: comments of the files under a directory into a report.
+// Run: muga run solution.muga --read src/ --write out/ -- src out/TODO.md
+
+// The position after the first "TODO:" in the characters, or -1.
+fn after_marker(chars: List[String]): Int {
+  let marker = "TODO:".chars()
+  let mut i = 0
+  while i + marker.len() <= chars.len() {
+    let mut j = 0
+    while j < marker.len() && chars[i + j] == marker[j] {
+      j = j + 1
+    }
+    if j == marker.len() {
+      return i + marker.len()
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn rest(chars: List[String], start: Int): String {
+  let mut text = ""
+  for i in start..chars.len() {
+    text = "${text}${chars[i]}"
+  }
+  text
+}
+
+fn section(files: ReadFiles, path: String): Result[String] {
+  let lines = files.read(path)?.lines()
+  let mut body = ""
+  let mut found = 0
+  for i in 0..lines.len() {
+    let chars = lines[i].chars()
+    let pos = after_marker(chars)
+    if pos >= 0 {
+      body = "${body}- line ${i + 1}: ${rest(chars, pos).trim()}\n"
+      found = found + 1
+    }
+  }
+  if found == 0 {
+    return Ok("")
+  }
+  Ok("\n## ${path}\n\n${body}")
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let given = args.list()
+  if given.len() != 2 {
+    return Err(error("usage: solution <source directory> <report file>"))
+  }
+  let dir = given[0]
+  let report = given[1]
+  let inside = files.only(dir)
+  let mut text = "# TODO\n"
+  for path in inside.walk(dir)? {
+    text = "${text}${section(inside, path)?}"
+  }
+  out_files.write(report, text)?
+  Ok(unit)
+}

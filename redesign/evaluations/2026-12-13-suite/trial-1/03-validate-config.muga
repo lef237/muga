@@ -1,0 +1,141 @@
+// Checks a JSON configuration file and prints every problem.
+
+fn append(a: List[String], b: List[String]): List[String] {
+  let mut result = a
+  for line in b {
+    result = result.push(line)
+  }
+  result
+}
+
+fn check_text(fields: Map[String, Json], key: String, at: String): List[String] {
+  match fields.get(key) {
+    None => ["${at}: missing"],
+    Some(value) => match value.as_string() {
+      None => ["${at}: expected a string"],
+      Some(text) => if text == "" { ["${at}: must not be empty"] } else { [] },
+    },
+  }
+}
+
+fn check_port(fields: Map[String, Json], key: String, at: String): List[String] {
+  match fields.get(key) {
+    None => ["${at}: missing"],
+    Some(value) => match value.as_int() {
+      None => ["${at}: expected a whole number"],
+      Some(n) => if n < 1 || n > 65535 { ["${at}: must be from 1 to 65535"] } else { [] },
+    },
+  }
+}
+
+fn check_role(fields: Map[String, Json], at: String): List[String] {
+  match fields.get("role") {
+    None => ["${at}: missing"],
+    Some(value) => match value.as_string() {
+      None => ["${at}: expected a string"],
+      Some(text) => if text == "admin" || text == "editor" || text == "viewer" {
+        []
+      } else {
+        ["${at}: must be admin, editor, or viewer"]
+      },
+    },
+  }
+}
+
+fn check_debug(fields: Map[String, Json]): List[String] {
+  match fields.get("debug") {
+    None => [],
+    Some(value) => match value.as_bool() {
+      None => ["debug: expected true or false"],
+      Some(_) => [],
+    },
+  }
+}
+
+fn is_known(known: List[String], key: String): Bool {
+  let mut found = false
+  for k in known {
+    if k == key {
+      found = true
+    }
+  }
+  found
+}
+
+fn unknown_keys(fields: Map[String, Json], known: List[String], prefix: String): List[String] {
+  let mut lines = []
+  for entry in fields {
+    if !is_known(known, entry.key) {
+      lines = lines.push("${prefix}${entry.key}: unknown key")
+    }
+  }
+  lines
+}
+
+fn check_database(fields: Map[String, Json]): List[String] {
+  match fields.get("database") {
+    None => ["database: missing"],
+    Some(value) => match value.as_object() {
+      None => ["database: expected an object"],
+      Some(db) => {
+        let a = check_text(db, "host", "database.host")
+        let b = check_port(db, "port", "database.port")
+        append(append(a, b), unknown_keys(db, ["host", "port"], "database."))
+      },
+    },
+  }
+}
+
+fn check_user(value: Json, i: Int): List[String] {
+  let at = "users[${i}]"
+  match value.as_object() {
+    None => ["${at}: expected an object"],
+    Some(user) => {
+      let a = check_text(user, "name", "${at}.name")
+      let b = check_role(user, "${at}.role")
+      append(append(a, b), unknown_keys(user, ["name", "role"], "${at}."))
+    },
+  }
+}
+
+fn check_users(fields: Map[String, Json]): List[String] {
+  match fields.get("users") {
+    None => ["users: missing"],
+    Some(value) => match value.as_list() {
+      None => ["users: expected a list"],
+      Some(users) => {
+        let mut lines = []
+        for i in 0..users.len() {
+          lines = append(lines, check_user(users[i], i))
+        }
+        lines
+      },
+    },
+  }
+}
+
+fn check_file(fields: Map[String, Json]): List[String] {
+  let mut lines = check_text(fields, "name", "name")
+  lines = append(lines, check_port(fields, "port", "port"))
+  lines = append(lines, check_debug(fields))
+  lines = append(lines, check_database(fields))
+  lines = append(lines, check_users(fields))
+  append(lines, unknown_keys(fields, ["name", "port", "debug", "database", "users"], ""))
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: solution <config-file>")?
+  let root = json.parse(files.read(path)?).context("`${path}` is not JSON")?
+  let problems = match root.as_object() {
+    None => ["file: expected an object"],
+    Some(fields) => check_file(fields),
+  }
+  if problems.len() == 0 {
+    out.println("ok")
+    return Ok(unit)
+  }
+  for line in problems {
+    out.println(line)
+  }
+  Err(error("${problems.len()} problems in ${path}"))
+}

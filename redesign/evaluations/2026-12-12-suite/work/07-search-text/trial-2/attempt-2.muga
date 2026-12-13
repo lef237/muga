@@ -1,0 +1,41 @@
+// Prints the lines that contain a text.
+
+fn main(files: ReadFiles, input: Stdin, args: Args, out: Stdout, err: Stderr): Result[Unit] {
+  let all = args.list()
+  let needle = all.get(0).or_err("usage: search <text> [<file>...]")?
+  if all.len() == 1 {
+    let lines = input.read().context("cannot read standard input")?.lines()
+    let mut found = []
+    for i in 0..lines.len() {
+      if lines[i].contains(needle) {
+        found = found.push("${i + 1}:${lines[i]}")
+      }
+    }
+    for line in found {
+      out.println(line)
+    }
+    return Ok(unit)
+  }
+  let mut failed = 0
+  for k in 1..all.len() {
+    let path = all[k]
+    match files.read(path) {
+      Ok(text) => {
+        let lines = text.lines()
+        for i in 0..lines.len() {
+          if lines[i].contains(needle) {
+            out.println("${path}:${i + 1}:${lines[i]}")
+          }
+        }
+      },
+      Err(e) => {
+        err.println("${path}: ${e.message()}")
+        failed = failed + 1
+      },
+    }
+  }
+  if failed > 0 {
+    return Err(error("${failed} of ${all.len() - 1} files could not be read"))
+  }
+  Ok(unit)
+}

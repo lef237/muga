@@ -1,0 +1,59 @@
+// Collects the TODO: comments of the files under a directory into a report.
+
+fn marker_at(chars: List[String], i: Int): Bool {
+  if i + 5 > chars.len() {
+    return false
+  }
+  chars[i] == "T" && chars[i + 1] == "O" && chars[i + 2] == "D" && chars[i + 3] == "O" && chars[i + 4] == ":"
+}
+
+fn find_marker(chars: List[String]): Int {
+  let mut i = 0
+  while i < chars.len() {
+    if marker_at(chars, i) {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn note_of(chars: List[String], start: Int): String {
+  let mut text = ""
+  for i in start..chars.len() {
+    text = "${text}${chars[i]}"
+  }
+  text.trim()
+}
+
+fn file_section(files: ReadFiles, path: String): Result[String] {
+  let lines = files.read(path)?.lines()
+  let mut body = ""
+  for i in 0..lines.len() {
+    let chars = lines[i].chars()
+    let at = find_marker(chars)
+    if at >= 0 {
+      body = "${body}- line ${i + 1}: ${note_of(chars, at + 5)}\n"
+    }
+  }
+  if body == "" {
+    return Ok("")
+  }
+  Ok("\n## ${path}\n\n${body}")
+}
+
+fn main(files: ReadFiles, out_files: WriteFiles, args: Args): Result[Unit] {
+  let list = args.list()
+  if list.len() != 2 {
+    return Err(error("usage: solution <source-dir> <report-file>"))
+  }
+  let dir = list[0]
+  let target = list[1]
+  let inside = files.only(dir)
+  let mut report = "# TODO\n"
+  for path in inside.walk(dir)? {
+    report = "${report}${file_section(inside, path)?}"
+  }
+  out_files.write(target, report)?
+  Ok(unit)
+}

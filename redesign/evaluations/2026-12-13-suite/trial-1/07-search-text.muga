@@ -1,0 +1,33 @@
+// Prints the lines that contain a text.
+fn print_matches(out: Stdout, text: String, lines: List[String], prefix: String): Unit {
+  for i in 0..lines.len() {
+    if lines[i].contains(text) {
+      out.println("${prefix}${i + 1}:${lines[i]}")
+    }
+  }
+}
+
+fn main(files: ReadFiles, input: Stdin, args: Args, out: Stdout, err: Stderr): Result[Unit] {
+  let all = args.list()
+  let text = all.get(0).or_err("usage: solution <text> [file...]")?
+  if all.len() == 1 {
+    let lines = input.read().context("cannot read standard input")?.lines()
+    print_matches(out, text, lines, "")
+    return Ok(unit)
+  }
+  let mut failed = 0
+  for k in 1..all.len() {
+    let path = all[k]
+    match files.read(path) {
+      Ok(content) => print_matches(out, text, content.lines(), "${path}:"),
+      Err(e) => {
+        err.println("${path}: ${e.message()}")
+        failed = failed + 1
+      },
+    }
+  }
+  if failed > 0 {
+    return Err(error("${failed} of ${all.len() - 1} files could not be read"))
+  }
+  Ok(unit)
+}

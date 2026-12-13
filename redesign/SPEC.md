@@ -11,7 +11,11 @@ comes after v1. Updated on the same day with `muga test`, which is built,
 and with D-63 to D-66, which settle its fakes, its `test` blocks, its
 assertions, and the command. Updated on the same day with D-67: `muga fmt`
 comes after v1. Updated on the same day with D-68: what `muga` itself
-prints of a character that steers a terminal.
+prints of a character that steers a terminal. Updated on the same day with
+D-69: the rest of the evaluation protocol, which is no part of the
+language. Updated on 2026-12-13 with D-70 and D-71, which change nothing
+in the language: after the first run of the evaluation the guide gets
+nine additions, the suite runs again, and v1 gets no further operation.
 
 How to read this draft:
 
@@ -359,7 +363,8 @@ The details of `match` (D-52, D-54, D-55):
   D-45).
 - A value of an enum is not compared with `==` (D-41), not interpolated
   (D-36), and not encoded by `json.encode`. A `match` tells its variants
-  apart.
+  apart. The first run of the evaluation did not change the rule about
+  `==` (D-71).
 - A variant cannot take the name of a built-in type or variant, of an enum,
   or of a record of the same file.
 
@@ -1004,8 +1009,9 @@ D-56, and their details by D-58 to D-60.
 
 `map`, `filter`, `join`, `to_float`, and `json.decode` are not part of the
 library: no task uses them. An operation joins the list by a new decision,
-when the evaluation shows that agents fail without it (D-62). What else
-the library gets after v1 is O-1.
+when the evaluation shows that agents fail without it (D-62). In the
+first run no agent failed without one, so v1 gets no further operation
+(D-71). What else the library gets after v1 is O-1.
 
 ### 14.1 Capabilities
 
@@ -1124,6 +1130,9 @@ The questions below are still open.
   D-66).
 - What `muga` prints needs none of them. The question about a character
   that steers a terminal is settled (D-68).
+- The evaluation needs none of them. What D-27 left of its protocol is
+  settled (D-69). After its first run the guide got nine additions, and
+  the suite ran again on that guide (D-70).
 - O-27 and O-38 touch a settled decision. Reopening those needs explicit
   maintainer approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -1146,7 +1155,6 @@ The questions below are still open.
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
 | O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
 | O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
-| O-26 | What D-27 left of the evaluation protocol: which model runs the suite, how three trials count as "solved", whether some tasks are held out from tuning the language and the guide, and whether promise 2 has a test of its own. | the maintainer, before the first trial of step 8 |
 | O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. | the maintainer, before the release |
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
@@ -1227,13 +1235,14 @@ Three notes:
 | O-67 | D-65 |
 | O-68 | D-66 |
 | O-69 | D-68 |
+| O-26 | D-27, D-69 |
 
-Three questions are settled in part, and stay in the table above for what
+Two questions are settled in part, and stay in the table above for what
 remains:
 
 - O-1 is settled for v1 by D-62: the library is the list in section 14.
-  What it gets after v1 stays open. Before that, it was settled for the
+  D-71 keeps it so after the first run of the evaluation. What it gets
+  after v1 stays open. Before that, it was settled for the
   slice by D-39, for tasks 04, 06, and 08 by D-46, for tasks 07 and 09 by
   D-51, and for task 03 by D-56.
-- O-26 is settled in its main part by D-27.
 - O-39 is settled by D-52, except for a pattern with fields.

@@ -1,0 +1,140 @@
+// Checks a JSON configuration file and prints every problem.
+
+fn line(where: String, what: String): String {
+  "${where}: ${what}"
+}
+
+fn append(a: List[String], b: List[String]): List[String] {
+  let mut result = a
+  for x in b {
+    result = result.push(x)
+  }
+  result
+}
+
+fn check_string(fields: Map[String, Json], key: String, where: String): List[String] {
+  match fields.get(key) {
+    None => [line(where, "missing")],
+    Some(value) => match value.as_string() {
+      None => [line(where, "expected a string")],
+      Some(s) => if s == "" { [line(where, "must not be empty")] } else { [] },
+    },
+  }
+}
+
+fn check_port(fields: Map[String, Json], key: String, where: String): List[String] {
+  match fields.get(key) {
+    None => [line(where, "missing")],
+    Some(value) => match value.as_int() {
+      None => [line(where, "expected a whole number")],
+      Some(n) => if n < 1 || n > 65535 { [line(where, "must be from 1 to 65535")] } else { [] },
+    },
+  }
+}
+
+fn check_debug(fields: Map[String, Json]): List[String] {
+  match fields.get("debug") {
+    None => [],
+    Some(value) => match value.as_bool() {
+      None => [line("debug", "expected true or false")],
+      Some(_) => [],
+    },
+  }
+}
+
+fn check_role(fields: Map[String, Json], where: String): List[String] {
+  match fields.get("role") {
+    None => [line(where, "missing")],
+    Some(value) => match value.as_string() {
+      None => [line(where, "expected a string")],
+      Some(s) => if s == "admin" || s == "editor" || s == "viewer" { [] } else { [line(where, "must be admin, editor, or viewer")] },
+    },
+  }
+}
+
+fn known(key: String, keys: List[String]): Bool {
+  let mut found = false
+  for k in keys {
+    if k == key {
+      found = true
+    }
+  }
+  found
+}
+
+fn unknown_keys(fields: Map[String, Json], keys: List[String], prefix: String): List[String] {
+  let mut result = []
+  for entry in fields {
+    if !known(entry.key, keys) {
+      result = result.push(line("${prefix}${entry.key}", "unknown key"))
+    }
+  }
+  result
+}
+
+fn check_database(fields: Map[String, Json]): List[String] {
+  match fields.get("database") {
+    None => [line("database", "missing")],
+    Some(value) => match value.as_object() {
+      None => [line("database", "expected an object")],
+      Some(db) => append(
+        append(check_string(db, "host", "database.host"), check_port(db, "port", "database.port")),
+        unknown_keys(db, ["host", "port"], "database."),
+      ),
+    },
+  }
+}
+
+fn check_user(value: Json, where: String): List[String] {
+  match value.as_object() {
+    None => [line(where, "expected an object")],
+    Some(user) => append(
+      append(check_string(user, "name", "${where}.name"), check_role(user, "${where}.role")),
+      unknown_keys(user, ["name", "role"], "${where}."),
+    ),
+  }
+}
+
+fn check_users(fields: Map[String, Json]): List[String] {
+  match fields.get("users") {
+    None => [line("users", "missing")],
+    Some(value) => match value.as_list() {
+      None => [line("users", "expected a list")],
+      Some(users) => {
+        let mut result = []
+        for i in 0..users.len() {
+          result = append(result, check_user(users[i], "users[${i}]"))
+        }
+        result
+      },
+    },
+  }
+}
+
+fn check_all(root: Json): List[String] {
+  match root.as_object() {
+    None => [line("file", "expected an object")],
+    Some(fields) => {
+      let a = append(check_string(fields, "name", "name"), check_port(fields, "port", "port"))
+      let b = append(a, check_debug(fields))
+      let c = append(b, check_database(fields))
+      let d = append(c, check_users(fields))
+      append(d, unknown_keys(fields, ["name", "port", "debug", "database", "users"], ""))
+    },
+  }
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: solution <config.json>")?
+  let text = files.read(path)?
+  let root = json.parse(text).context("`${path}` is not JSON")?
+  let problems = check_all(root)
+  if problems.len() == 0 {
+    out.println("ok")
+    return Ok(unit)
+  }
+  for p in problems {
+    out.println(p)
+  }
+  Err(error("${problems.len()} problems in ${path}"))
+}

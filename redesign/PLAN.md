@@ -10,20 +10,36 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** Prepare step 8, the evaluation. Step 7 is complete:
-  `muga test` is built (D-63 to D-66), `muga fmt` comes after v1 (D-67),
-  and the three commands print by one rule (D-68). One answer is asked of
-  the maintainer: O-26, the rest of the evaluation protocol. That is the
-  model, how three trials count, held-out tasks, and a test for promise 2.
-  DEFAULTS.md has a proposal for each. This is the first thing of step 8,
-  and no trial runs before it.
-- [ ] **NEXT:** Step 8: the evaluation and the release. The trials start
-  when O-26 is answered: three for each of the ten tasks (D-27). Two more
-  questions have a deadline there, and both are the maintainer's (D-62):
-  - O-27, a capability in a record field, before the release. The programs
-    of the evaluation show whether agents bundle capabilities.
-  - O-19, the version number, at the release.
-- Last updated: 2026-12-12.
+- [ ] **NOW:** The maintainer decides O-27, a capability in a record
+  field, before the release (D-62). None of the sixty programs of the two
+  runs of the evaluation puts one into a record field.
+- [ ] **NEXT:** The release, when the definition of done in VISION.md is
+  met, with O-19, the version number, which is the maintainer's decision.
+- Last updated: 2026-12-13.
+  - The guide has its nine additions, and the suite ran again on it
+    (D-70). All thirty trials passed, twenty-nine with the first version,
+    and no trial was void. Ten of ten tasks are solved with the guide of
+    the release. The two guesses that cost a fix in the first run did not
+    come again, and no version had a compile error. The record compares
+    the two runs and says what is new, and nothing was changed after the
+    run.
+  - The maintainer decided on the proposal of the first run. The guide
+    gets its nine additions, and the whole suite runs again on the
+    changed guide, which is not the default that the record proposed
+    (D-70). The language of v1 does not change: no operation is added,
+    and a value of an enum is not compared with `==` (D-71).
+  - The evaluation of step 8 ran on 2026-12-12, with Claude Sonnet 5.5
+    (D-69). All thirty trials passed, twenty-seven with the first
+    version, and no trial was void. One compile error appeared in the
+    whole run, so the run says little about the diagnostics. No program
+    called an operation that v1 lacks, none had a value that it did not
+    need, and none wrote a top-level constant. No program declared an
+    `enum`. The record holds what the agents found unclear and a
+    proposal, and nothing of the guide, the diagnostics, the tasks, or
+    the checks was changed.
+  - Step 8 has started. The maintainer accepted the default of O-26 as it
+    was proposed, and chose Claude Sonnet 5.5 as the model of the
+    evaluation (D-69). No trial ran before that.
   - Step 7 is complete. The maintainer decided that `muga fmt` comes after
     v1 (D-67): no task needs it, and the programs of the evaluation are
     the material for its rules. The command says so, with status 2. O-12
@@ -34,8 +50,8 @@ Update this section at the end of every working session.
     byte for byte. It followed the default of a new question, O-69, and
     the maintainer accepted that default as it was proposed (D-68). The
     release gate passes.
-  - Fifteen questions are open. Twelve wait for the time after v1, and
-    O-12 is one of them now. Three stay with the maintainer (O-19, O-26,
+  - Fourteen questions are open. Twelve wait for the time after v1, and
+    O-12 is one of them now. Two stay with the maintainer (O-19 and
     O-27). The implementation follows no default that is not settled.
   - `muga test` is built, which is the first part of step 7. A file may
     hold `test` blocks, and a test checks code that does I/O with fakes
@@ -729,17 +745,33 @@ This is the state after `muga test`, and after the change to what
 
 Follow D-27.
 
-- [ ] Before the first trial, the maintainer decides the rest of the
+- [x] Before the first trial, the maintainer decides the rest of the
   evaluation protocol (O-26): the model, how three trials count, held-out
-  tasks, and a test for promise 2. DEFAULTS.md has a proposal for each.
-- [ ] Give the agent only GUIDE.md and run it on the task suite. Record the
-  results in `redesign/evaluations/`.
-- [ ] Fix the guide, the diagnostics, or the language where the agent fails.
+  tasks, and a test for promise 2. Decided on 2026-12-12, as DEFAULTS.md
+  proposed, with Claude Sonnet 5.5 as the model (D-69).
+- [x] Give the agent only GUIDE.md and run it on the task suite. Record the
+  results in `redesign/evaluations/`. Ran on 2026-12-12: thirty of thirty
+  trials passed, and ten of ten tasks are solved
+  ([evaluations/2026-12-12-suite.md](./evaluations/2026-12-12-suite.md)).
+- [x] Fix the guide, the diagnostics, or the language where the agent fails.
   Changing the language needs a new decision entry. Watch what D-62 left
   out: an operation that agents reach for (O-1), a value that is not
   needed (O-7), and a constant at the top level (O-18).
+  - No agent failed in the first run. No program called an operation
+    that v1 lacks, had a value that it did not need, or wrote a top-level
+    constant. The record proposes nine additions to the guide, and none
+    to the diagnostics or to the language. The maintainer accepted the
+    nine, and decided that the language does not change (D-70, D-71).
+  - No agent failed in the second run, and the same three things held.
+- [x] Make the nine additions to the guide, and run the suite again on
+  the changed guide (D-70). Record the second run next to the first. Ran
+  on 2026-12-13: thirty of thirty trials passed, and ten of ten tasks
+  are solved
+  ([evaluations/2026-12-13-suite.md](./evaluations/2026-12-13-suite.md)).
 - [ ] Before the release, the maintainer decides whether a record field may
   hold a capability (O-27). Count the programs of the evaluation that put
   one in a record. Forbidding it after a release breaks programs.
+  - The count is zero of thirty in the first run, and zero of thirty in
+    the second.
 - [ ] Release when the definition of done in VISION.md is met. The version
   number is the maintainer's decision (O-19).

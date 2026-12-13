@@ -13,8 +13,14 @@ when each question that is left is answered, and what comes after v1
 accepted the five defaults that it follows (D-63 to D-66), and decided that
 `muga fmt` comes after v1 (D-67). On the same day the maintainer accepted
 the default for what `muga` prints of a character that steers a terminal
-(D-68), which `muga check` and `muga run` follow. The rows under
-[Still Proposed](#still-proposed) are not settled.
+(D-68), which `muga check` and `muga run` follow. On the same day, before
+the first trial of the evaluation, the maintainer accepted the default for
+the rest of the evaluation protocol and chose the model (D-69). On
+2026-12-13, after the first run of the evaluation, the maintainer decided
+that the guide gets nine additions and that the suite runs again on it
+(D-70), and that the language of v1 does not change (D-71). The second
+run passed as the first did, and it settled no question here. The rows
+under [Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -179,10 +185,20 @@ decision.
 |---|---|
 | O-69: a character that steers a terminal, in what `muga` prints | D-68 |
 
+Step 8 of PLAN.md starts with one question: what D-27 left of the
+evaluation protocol, O-26. The maintainer accepted its default as it was
+proposed on 2026-12-12, before the first trial, and chose the model that
+the default leaves to that time: Claude Sonnet 5.5, the model of the
+slice. The options that were considered are recorded with the decision.
+
+| Question | Decision |
+|---|---|
+| O-26: how a trial and three trials count, the model, held-out tasks, and a test for promise 2 | D-69 |
+
 ## Still Proposed
 
 No task needs these questions: the ten tasks are written. O-20 and O-37
-are no longer in this table: they are settled (D-63).
+are no longer in this table: they are settled (D-63). So is O-26 (D-69).
 
 The **When** column says when each is decided. The maintainer accepted it
 on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
@@ -198,7 +214,7 @@ still proposals: each is reviewed when its time comes.
 
 | ID | Proposed default | When |
 |---|---|---|
-| O-1 | What D-39, D-46, D-51, and D-56 left: an operation is added only when the reference solution of a task uses it. The ten tasks are written, and task 10 added none. An operation is added after that by a new decision, when the evaluation shows that agents fail without it. | after v1 |
+| O-1 | What D-39, D-46, D-51, and D-56 left: an operation is added only when the reference solution of a task uses it. The ten tasks are written, and task 10 added none. An operation is added after that by a new decision, when the evaluation shows that agents fail without it. In the first run no agent failed without one, and v1 gets none (D-71). | after v1 |
 | O-5 | `fn(Int): Bool`. | after v1 |
 | O-7 | `let _ = expr`. | after v1 |
 | O-10 | A `self` function can be declared only for a record or enum of the same module. A dot call is resolved by the type of the value before the dot. The part about calls across modules waits for modules, after v1 (D-61). The first part waits for `self` functions that a program declares. | after v1 |
@@ -208,8 +224,7 @@ still proposals: each is reviewed when its time comes.
 | O-19 | The maintainer decides at release time. | the maintainer, at the release |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
 | O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
-| O-26 | What D-27 left: a trial passes when the final program meets the task's check under the task's grants. A task is solved when at least two of its three trials pass. The model is chosen at evaluation time and recorded with the results. No tasks are held out, and promise 2 has no separate test. | the maintainer, before the first trial of step 8 |
-| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. | the maintainer, before the release |
+| O-27 | Keep D-25: a record field may hold a capability. The guide recommends passing capabilities as parameters. The programs of the evaluation show whether agents bundle capabilities. None of the sixty programs of its two runs puts a capability into a record field. | the maintainer, before the release |
 | O-36 | Absent from v1. | after v1 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |

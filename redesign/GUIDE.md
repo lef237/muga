@@ -1,6 +1,6 @@
 # Muga Guide
 
-Status: seventh draft (2026-12-12). It covers what `muga` runs today, which
+Status: eighth draft (2026-12-13). It covers what `muga` runs today, which
 is all ten tasks, and the tests of `muga test`.
 
 This guide is all that an agent gets besides its task. It lists the whole
@@ -95,7 +95,12 @@ What a program prints with `out.println` is not changed.
   access outside the grants is an `Err`. So a program whose `main` takes
   `ReadFiles` needs a `--read` flag in every run, also in a run that reads
   no file.
-- The arguments after `--` reach the program through `args.list()`.
+- A run need not use every capability that `main` takes. A program whose
+  `main` takes `Stdin` and `ReadFiles` may read standard input in one run,
+  and files in another.
+- The arguments after `--` reach the program through `args.list()`. Every
+  one of them does, also one that starts with `-`: after `--`, the
+  arguments `--dry-run` and `-3` are two elements of the list.
 
 | Exit status | Meaning |
 |---|---|
@@ -109,6 +114,28 @@ status 1, return `Err(error("message"))` from `main`, or let `?` pass a
 failure up to it. A program that goes on after a problem writes its own
 line with `err.println(text)`, and returns an `Err` from `main` at the end
 when the run must count as failed.
+
+For an `Err` from `main`, the runtime writes `error: ` and the message to
+standard error. The first program of this guide, run with a file that does
+not exist, writes this and exits with status 1:
+
+```text
+error: cannot check notes/missing.txt
+  caused by: cannot read `notes/missing.txt`: it does not exist
+  kind: NotFound
+```
+
+- The first line holds the message, or what `context` added last. Each
+  `caused by:` line holds the message that the line above it was added to.
+  An `Err(error("usage: long_lines <file>..."))` with no `context` is one
+  line: `error: usage: long_lines <file>...`.
+- A `kind:` line follows when the failure comes from the standard library
+  and has a kind: `NotFound`, `PermissionDenied`, or `InvalidData`. A
+  program cannot read the kind.
+- So a program that must "write a message to standard error and exit with
+  status 1" returns an `Err` from `main`, and does nothing more. Its `main`
+  takes no `Stderr` for that. `Stderr` is for a program that goes on after
+  a problem.
 
 ### Narrowing A Capability
 
@@ -162,6 +189,8 @@ Functions:
 - Parameter types and the return type are always written, also `: Unit`.
 - The value of a block is its last expression. `return value` leaves the
   function early. In a function that returns `Unit`, it is `return unit`.
+  `return` may stand in any block of the function: in a loop, in an `if`,
+  and in the block of an arm.
 - Your own functions are called as `f(x)`. The operations of the standard
   library are called with a dot: `xs.len()`. You cannot declare a function
   that is called with a dot, and no parameter is named `self`:
@@ -178,6 +207,10 @@ Control flow:
   blocks give no value, as in a block that only assigns or prints.
 - `if` is also an expression:
   `let label = if n == 1 { "line" } else { "lines" }`.
+- `if` and `match` give a value wherever a value stands: after `let x =`,
+  on the right of an assignment as in `label = if n == 1 { "a" } else { "b" }`,
+  as an argument of a call as in `show(if n == 1 { "a" } else { "b" })`,
+  and as the value of an arm.
 - The loops are `for x in list`, `for i in 0..n` (which leaves out `n`),
   `for entry in map`, and `while cond`.
 - `break` ends the innermost loop, and `continue` goes on with its next
@@ -208,6 +241,11 @@ Control flow:
   result is assigned back: `xs = xs.push(x)`. A field cannot be assigned.
   Build a new record instead.
 - `[]` and `{}` take their type from how the function uses the variable.
+  The use may come later: `let mut rows = []` gets its type from
+  `rows = rows.push(row)`, and `let mut seen = {}` from
+  `seen = seen.set(path, true)`. An empty literal that is returned or
+  passed to a function takes the type that stands there: the return type,
+  or the type of the parameter.
 - `"${expr}"` puts the value of any expression into a string. The value is
   an `Int`, a `Bool`, or a `String`. This is how strings are joined, as in
   `"${a}${b}"`, and how an `Int` becomes text. `a + b` is an error for
@@ -285,7 +323,8 @@ fn main(args: Args, out: Stdout): Result[Unit] {
 - A comma ends every arm, also an arm that is a block.
 - After `=>` comes one expression, or a block `{ ... }` whose value is its
   last expression. An assignment needs a block:
-  `None => { count = count + 1 },`.
+  `None => { count = count + 1 },`. An arm that does nothing is an empty
+  block: `None => {},`.
 - `match` is an expression, as in `let label = match light { ... }`. Every
   arm then gives a value of the same type. An arm that ends with `return`,
   `break`, or `continue` gives none and fits.
@@ -312,6 +351,12 @@ fn main(args: Args, out: Stdout): Result[Unit] {
 - A failure of `read`, `walk`, `size`, `write`, `rename`, or `run` already
   says what went wrong. Its message names the path or the program, and for a program that
   failed, the exit status and what the program wrote to standard error.
+  The message starts with what failed, and not with the path. For
+  `files.read("notes/missing.txt")` it is
+  ``cannot read `notes/missing.txt`: it does not exist``, and for a file
+  that is not text it is
+  ``cannot read `notes/data.bin`: it is not valid UTF-8``. A line that must
+  start with the path is written as `"${path}: ${e.message()}"`.
 - A value comes out of an `Option` in three ways: `option.or(default)`,
   `option.or_err("message")?`, and `match`. `?` does not work on an `Option`
   itself, and an `Option` cannot be compared with `None`.
@@ -338,14 +383,14 @@ This is the whole list.
 | `out_files.rename(from, to): Result[Unit]` | Gives the file `from` the path `to`. The content is not read. Fails when something exists at `to` already, when `from` is a directory, and when the directory of `to` does not exist. Both paths need a `--write` grant. |
 | `out_files.only(path): WriteFiles` | The same capability, limited to `path` and what is under it. |
 | `commands.run(program, args): Result[String]` | Runs the program with a `List[String]` of arguments, and returns its standard output. Fails when the program cannot start or exits with a status other than 0. |
-| `text.lines(): List[String]` | The pieces between line breaks. A line break at the very end starts no further piece: `"a\nb\n"` has 2 lines, and `""` has 0. |
+| `text.lines(): List[String]` | The pieces between line breaks. A line break at the very end starts no further piece: `"a\nb\n"` has 2 lines, and `""` has 0. A `\r` before a line break is dropped, so a file whose lines end with `\r\n` gives the same lines. |
 | `text.words(): List[String]` | The runs of characters that are not whitespace. |
 | `text.chars(): List[String]` | One string for each character. |
 | `text.split(separator): List[String]` | The pieces between the separators. Empty pieces are kept: `"a,,b".split(",")` has 3 pieces, `"a,".split(",")` has 2, and `"".split(",")` has 1, which is `""`. A text without the separator is 1 piece. An empty separator stops the program. |
 | `text.trim(): String` | The text without the whitespace at its start and at its end. |
 | `text.contains(part): Bool` | Whether `part` occurs in the text. |
 | `text.replace(from, to): String` | The text with every `from` replaced by `to`. An empty `from` stops the program. |
-| `text.to_int(): Option[Int]` | The number that the text writes: digits, with `-` in front for a negative number. `None` for everything else, such as `""`, `"+5"`, `" 5"`, `"1.5"`, and a number that does not fit in an `Int`. |
+| `text.to_int(): Option[Int]` | The number that the text writes: digits, with `-` in front for a negative number. Zeros in front are taken: `"007"` gives 7. `None` for everything else, such as `""`, `"+5"`, `" 5"`, `"1.5"`, and a number that does not fit in an `Int`. |
 | `list.len(): Int` | The number of elements. |
 | `list[i]` | The element at `i`, counted from 0. Out of range stops the program. |
 | `list.get(i): Option[T]` | The element at `i`, or `None`. |
@@ -359,7 +404,7 @@ This is the whole list.
 | `result.context(message): Result[T]` | Adds a line to a failure. |
 | `error(message): Error` | A new error. |
 | `e.message(): String` | The message of an `Error`. What `context` added comes first, each part followed by `: `. |
-| `json.encode(value): String` | JSON text with no spaces or line breaks, for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The entries of a map and the fields of a record keep their order. `json` needs no import. |
+| `json.encode(value): String` | JSON text with no spaces or line breaks, for a `String`, `Int`, `Bool`, `List`, `Map` with `String` keys, `Option`, or record. The entries of a map and the fields of a record keep their order. The values nest: a list of maps gives `[{"name":"Ada"},{"name":"Bo"}]`. `json` needs no import. |
 | `json.parse(text): Result[Json]` | The value that a JSON text writes. Fails when the text is not JSON, and the message names the line and the column. |
 | `value.as_object(): Option[Map[String, Json]]` | The entries of a JSON object, in the order of the text. `None` when the `Json` is not an object. |
 | `value.as_list(): Option[List[Json]]` | The elements of a JSON list. `None` when the `Json` is not a list. |
@@ -371,6 +416,10 @@ This is the whole list.
   slice, or change of case. Its length is `text.chars().len()`. What the
   list does not have is built from `chars()`, as the second program below
   does.
+- `split` takes a separator of any length, so it also finds a marker:
+  `"a TODO: b".split("TODO:")` is `["a ", " b"]`, and a text without the
+  marker is 1 piece. `"src/lib/a.txt".split("/")` gives the pieces of a
+  path, and the last piece is the name of the file.
 - A list has no `map`, `filter`, `join`, or `contains`. Use a `for` loop that
   builds the result in a `let mut` variable.
 - A map has no `keys`, `entries`, `len`, or `sort`. To sort its entries, copy
@@ -600,6 +649,15 @@ fn main(files: ReadFiles, args: Args, out: Stdout, err: Stderr): Result[Unit] {
   }
   Ok(unit)
 }
+```
+
+Run with `notes/a.txt` and with `notes/missing.txt`, which does not exist,
+this program writes two lines to standard error. The first is the line of
+`err.println`, and the second is what the runtime writes for the `Err`:
+
+```text
+cannot read `notes/missing.txt`: it does not exist
+error: 1 of 2 files could not be read
 ```
 
 ### Reading JSON

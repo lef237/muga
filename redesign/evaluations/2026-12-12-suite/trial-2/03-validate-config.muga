@@ -1,0 +1,157 @@
+// Checks a JSON configuration file and prints every problem.
+// Run: muga run solution.muga --read config/ -- config/good.json
+
+fn is_known(known: List[String], key: String): Bool {
+  let mut found = false
+  for k in known {
+    if k == key {
+      found = true
+    }
+  }
+  found
+}
+
+fn check_unknown(lines: List[String], fields: Map[String, Json], known: List[String], prefix: String): List[String] {
+  let mut result = lines
+  for entry in fields {
+    if !is_known(known, entry.key) {
+      result = result.push("${prefix}${entry.key}: unknown key")
+    }
+  }
+  result
+}
+
+fn check_text(lines: List[String], value: Json, at: String): List[String] {
+  match value.as_string() {
+    None => lines.push("${at}: expected a string"),
+    Some(s) => if s == "" {
+      lines.push("${at}: must not be empty")
+    } else {
+      lines
+    },
+  }
+}
+
+fn check_port(lines: List[String], value: Json, at: String): List[String] {
+  match value.as_int() {
+    None => lines.push("${at}: expected a whole number"),
+    Some(n) => if n < 1 || n > 65535 {
+      lines.push("${at}: must be from 1 to 65535")
+    } else {
+      lines
+    },
+  }
+}
+
+fn check_role(lines: List[String], value: Json, at: String): List[String] {
+  match value.as_string() {
+    None => lines.push("${at}: expected a string"),
+    Some(s) => if s == "admin" || s == "editor" || s == "viewer" {
+      lines
+    } else {
+      lines.push("${at}: must be admin, editor, or viewer")
+    },
+  }
+}
+
+fn check_debug(lines: List[String], value: Json, at: String): List[String] {
+  match value.as_bool() {
+    None => lines.push("${at}: expected true or false"),
+    Some(_) => lines,
+  }
+}
+
+fn check_database(lines: List[String], value: Json): List[String] {
+  match value.as_object() {
+    None => lines.push("database: expected an object"),
+    Some(fields) => {
+      let mut result = lines
+      result = match fields.get("host") {
+        None => result.push("database.host: missing"),
+        Some(v) => check_text(result, v, "database.host"),
+      }
+      result = match fields.get("port") {
+        None => result.push("database.port: missing"),
+        Some(v) => check_port(result, v, "database.port"),
+      }
+      check_unknown(result, fields, ["host", "port"], "database.")
+    },
+  }
+}
+
+fn check_user(lines: List[String], value: Json, i: Int): List[String] {
+  let at = "users[${i}]"
+  match value.as_object() {
+    None => lines.push("${at}: expected an object"),
+    Some(fields) => {
+      let mut result = lines
+      result = match fields.get("name") {
+        None => result.push("${at}.name: missing"),
+        Some(v) => check_text(result, v, "${at}.name"),
+      }
+      result = match fields.get("role") {
+        None => result.push("${at}.role: missing"),
+        Some(v) => check_role(result, v, "${at}.role"),
+      }
+      check_unknown(result, fields, ["name", "role"], "${at}.")
+    },
+  }
+}
+
+fn check_users(lines: List[String], value: Json): List[String] {
+  match value.as_list() {
+    None => lines.push("users: expected a list"),
+    Some(items) => {
+      let mut result = lines
+      for i in 0..items.len() {
+        result = check_user(result, items[i], i)
+      }
+      result
+    },
+  }
+}
+
+fn check_file(root: Json): List[String] {
+  match root.as_object() {
+    None => ["file: expected an object"],
+    Some(fields) => {
+      let mut lines = []
+      lines = match fields.get("name") {
+        None => lines.push("name: missing"),
+        Some(v) => check_text(lines, v, "name"),
+      }
+      lines = match fields.get("port") {
+        None => lines.push("port: missing"),
+        Some(v) => check_port(lines, v, "port"),
+      }
+      lines = match fields.get("debug") {
+        None => lines,
+        Some(v) => check_debug(lines, v, "debug"),
+      }
+      lines = match fields.get("database") {
+        None => lines.push("database: missing"),
+        Some(v) => check_database(lines, v),
+      }
+      lines = match fields.get("users") {
+        None => lines.push("users: missing"),
+        Some(v) => check_users(lines, v),
+      }
+      check_unknown(lines, fields, ["name", "port", "debug", "database", "users"], "")
+    },
+  }
+}
+
+fn main(files: ReadFiles, args: Args, out: Stdout): Result[Unit] {
+  let path = args.list().get(0).or_err("usage: solution <file>")?
+  let text = files.read(path).context("cannot read ${path}")?
+  let root = json.parse(text).context("${path} is not JSON")?
+  let lines = check_file(root)
+  if lines.len() == 0 {
+    out.println("ok")
+    return Ok(unit)
+  }
+  for line in lines {
+    out.println(line)
+  }
+  Err(error("${path} has ${lines.len()} problems"))
+}
