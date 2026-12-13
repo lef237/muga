@@ -1,8 +1,9 @@
 # Muga Redesign
 
-Status: design phase, started 2026-10-22.
+Status: released. The redesign started on 2026-10-22, and its first release
+is version 0.7.0, under the tag `v0.7.0` (D-74).
 
-Muga is being redesigned from scratch. This directory is the single source of
+Muga was redesigned from scratch. This directory is the single source of
 truth for the new language and for handing work over between machines, people,
 and coding agents.
 
@@ -10,7 +11,9 @@ The legacy implementation (the `v0.6.x` line) is on the `legacy` branch and
 under the `v0.6.0` tag. It was removed from `main` in the replacement step of
 [PLAN.md](./PLAN.md). The new implementation in `src/` runs all ten tasks:
 the three-task slice (D-28), and the three batches of the other seven. It
-also has `muga test`, which runs the `test` blocks of a file.
+also has `muga test`, which runs the `test` blocks of a file. An agent that
+was given only the guide solved all ten tasks in each of two runs, which is
+the definition of done for v1 (D-24, D-27).
 
 ## Start Here
 

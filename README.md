@@ -7,22 +7,46 @@ keeps safe. It is meant for command-line and automation tools.
 
 ## Project Status
 
-Muga is being rebuilt from a new design. **All ten tasks of the suite run.**
-`muga run` and `muga check` work for the part of the language that the
-tasks need: counting lines and words, converting CSV to JSON, checking a
-JSON configuration file, listing the largest files, summarizing a git log,
-renaming files, searching files and standard input, collecting `TODO`
-comments, reading settings from the environment, and fetching JSON with
-`curl`. What no task uses comes after the first release of the new design.
-`muga test` runs the `test` blocks of a file, with fakes in place of files,
-commands, and the environment. `muga fmt` comes after the first release of
-the new design.
+Version 0.7.0 is the first release of a new design, which replaces the
+earlier implementation. It is another language than the one of `0.6.0`: a
+program that was written for `0.6.0` is not a program of this version.
+
+The release holds what a suite of ten tasks needs, and nothing more. An AI
+agent that was given only the guide solved all ten, in each of two runs
+([redesign/evaluations/](./redesign/evaluations/README.md)).
+
+- `muga run` and `muga check` work for the part of the language that the
+  tasks need: counting lines and words, converting CSV to JSON, checking a
+  JSON configuration file, listing the largest files, summarizing a git
+  log, renaming files, searching files and standard input, collecting
+  `TODO` comments, reading settings from the environment, and fetching
+  JSON with `curl`.
+- `muga test` runs the `test` blocks of a file, with fakes in place of
+  files, commands, and the environment.
+- What no task uses is not in this release, and neither is `muga fmt`.
+  [redesign/SPEC.md](./redesign/SPEC.md) lists these parts under
+  "After v1".
+
+The design documents call the scope of this release "v1". That is not the
+version number `1.0.0`: Muga is in the `0.x` series, and the language, the
+standard library, and the tools may still change
+([RELEASING.md](./RELEASING.md)).
 
 - The design lives in [redesign/](./redesign/README.md). Start there.
 - [redesign/PLAN.md](./redesign/PLAN.md) names the current step.
 - The earlier implementation, the `v0.6.x` line, is on the
   [`legacy` branch](https://github.com/lef237/muga/tree/legacy) and under the
-  `v0.6.0` tag. `cargo install muga` still installs that version.
+  `v0.6.0` tag. `cargo install muga --version 0.6.0` installs it.
+
+## Install
+
+Muga is published to crates.io as `muga`. It needs Rust 1.95 or later.
+
+```bash
+cargo install muga
+```
+
+`muga --version` then prints `muga 0.7.0`.
 
 ## The Three Promises
 
@@ -94,7 +118,7 @@ test "counts the lines and words of each file, and the total" {
   specification draft, the plan, and the task suite that defines when version
   1 is done. [redesign/GUIDE.md](./redesign/GUIDE.md) is the short guide
   that an agent writes Muga from.
-- `src/` and `tests/`: the new implementation. `tests/e2e/` runs the
+- `src/` and `tests/`: the implementation. `tests/e2e/` runs the
   reference solutions of the task suite, and programs that try to go beyond
   their grants.
 - [scripts/](./scripts/README.md): helper scripts, including the release gate
