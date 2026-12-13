@@ -16,6 +16,9 @@ D-69: the rest of the evaluation protocol, which is no part of the
 language. Updated on 2026-12-13 with D-70 and D-71, which change nothing
 in the language: after the first run of the evaluation the guide gets
 nine additions, the suite runs again, and v1 gets no further operation.
+Updated on the same day with D-72: a record field holds no capability.
+Section 10.1 also says how far that rule reaches, which follows the
+proposed defaults of O-70 and O-71.
 
 How to read this draft:
 
@@ -294,6 +297,13 @@ Three parts come after v1 (D-62). D-19 stays the design:
 - A type on a parameter of an anonymous function, for the places where no
   expected type exists (Provisional).
 
+A function that is passed on can carry a capability that it captured, and
+the signature of the function that takes it would not name that
+capability. In v1 this does not come up: `sort_by` calls its argument
+before it returns, and the function around the call names the capability
+in its own signature. What holds when function types come is Open, and it
+waits with them (O-73).
+
 ## 6. Records
 
 ```muga
@@ -308,6 +318,7 @@ let older = User { name: u.name, age: u.age + 1 }
   The suggested fix is a new record, assigned to a `let mut` variable
   (D-07).
 - There are no tuples. Use a record to return several values (D-20).
+- A field does not hold a capability (D-72). Section 10.1 has the rule.
 
 The record update form comes after v1 (D-62). D-07 stays the design:
 `u.with(age: u.age + 1)` gives a copy of `u` with one field changed. Its
@@ -393,6 +404,8 @@ fn area(s: Shape): Float {
   is an error that suggests named fields (D-21).
 - How a pattern binds a field under another name is Open, and it waits
   with them (O-39).
+- Whether the data of a variant may hold a capability is Open, and it
+  waits with them (O-72). A field of a record holds none (section 10.1).
 - The example uses `Float`, which comes after v1 as well (D-62).
 
 ## 8. Expressions And Control Flow
@@ -507,11 +520,10 @@ A character that steers a terminal is shown as a mark in this report
 ### 10.1 Capability Values
 
 - Capabilities are ordinary values (D-03). They can be passed as arguments,
-  stored in records and lists, and captured by anonymous functions.
-- Whether a record field may hold a capability is Open (O-27). D-25 allows
-  it, and it holds until the maintainer decides, which is before the
-  release: the programs of the evaluation show whether agents bundle
-  capabilities (D-62).
+  returned, kept in local variables and in lists, and used inside the
+  anonymous function of a `sort_by`.
+- A field of a record does not hold a capability (D-72). The rule is at
+  the end of this section.
 - User code cannot create a capability. Only the runtime (through `main`) and
   tests (through fakes, section 11) can (D-25).
 - Narrowing returns a new capability with less authority. The original is
@@ -534,6 +546,37 @@ A character that steers a terminal is shown as a mark in this report
   - `commands.only("git")` comes after v1: no task uses it (D-62). It
     would limit command execution to one program (Provisional, D-47). In
     v1 a `Command` has the one operation `run`.
+
+A field of a record holds no capability (D-72):
+
+```muga
+record Tools { files: ReadFiles, out: Stdout }
+
+fn report(tools: Tools, path: String): Result[Unit] {
+  ...
+}
+```
+
+- `report` could use both capabilities, and its signature names `Tools`
+  only. That is against promise 2, so the record is a compile error. Its
+  `fix:` line says to pass the capability as a parameter, as in
+  `fn report(files: ReadFiles, out: Stdout, path: String)`.
+- The error stands at the field, in the declaration of the record. It
+  names the record, the field, and the capability type.
+- The rule covers the whole type of a field. A capability inside a `List`,
+  a `Map`, an `Option`, or a `Result` is the same error, at any depth, as
+  in `all: List[ReadFiles]`. This follows the proposed default of O-70,
+  which is not settled.
+- The rule has no exception for a test: a test passes its fakes as
+  arguments (section 11). This follows the proposed default of O-71, which
+  is not settled.
+- A parameter may hold capabilities inside another type, as in
+  `sources: List[ReadFiles]`, and so may a return type and a local
+  variable. A signature names such a type.
+- With the default of O-70, every capability type that a function of v1
+  can use stands in the signature of that function. A record is the one
+  type of a program that could hold a capability: a variant holds no data
+  (section 7), and no program names a function type (section 5.4).
 
 ### 10.2 `main`
 
@@ -758,7 +801,8 @@ reads back what was printed:
 
 - A fake is a value of its capability type, and every operation of the
   type works on it (section 14.1). A test passes it to the functions of
-  the program as `main` passes a capability of a run.
+  the program as `main` passes a capability of a run. It keeps none in a
+  record (section 10.1).
 - A fake reaches nothing outside the test: no file, no program, no
   variable of the environment, and no stream of the process. Each test has
   fakes of its own.
@@ -952,6 +996,7 @@ form (D-08, D-17). The cases include:
 | a constant at the top level, as in `let limit = 80` or `const LIMIT = 80` | a function that gives the value, as in `fn limit(): Int { 80 }` |
 | `commands.run(...)` with the result discarded | `let output = commands.run(...)?`, and a use for `output` |
 | a variant that holds a value, as in `Rect(Int, Int)` | the variant alone, and the value in a record beside the enum |
+| a record that bundles capabilities, as in `record Tools { files: ReadFiles, out: Stdout }` | a parameter for each capability, as in `fn report(files: ReadFiles, out: Stdout, path: String)` |
 | `ok(x)`, `Ok(())`, `Err("text")` | `Ok(x)`, `Ok(unit)`, `Err(error("text"))` |
 | `Shape.Circle(r)`, `Shape::Circle(r)` | `Circle(r)` |
 | `Map.new()`, `HashMap::new()`, `dict()`, `[:]` | `{}` |
@@ -1133,8 +1178,11 @@ The questions below are still open.
 - The evaluation needs none of them. What D-27 left of its protocol is
   settled (D-69). After its first run the guide got nine additions, and
   the suite ran again on that guide (D-70).
-- O-27 and O-38 touch a settled decision. Reopening those needs explicit
-  maintainer approval.
+- The implementation follows the proposed default of two of them, O-70
+  and O-71, and section 10.1 cites them. They say how far the rule of D-72
+  reaches. Neither is settled until the maintainer accepts it.
+- O-38 touches a settled decision. Reopening it needs explicit maintainer
+  approval.
 - The column **When** says when each is decided (D-62). The reasons are in
   [tasks/after-v1.md](./tasks/after-v1.md).
   - **after v1**: the question waits with the part that it is about. No
@@ -1142,6 +1190,8 @@ The questions below are still open.
     evaluation needs it.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
+  - **followed by default**: the implementation follows the proposed
+    default, which waits for the maintainer's answer.
 
 | ID | Question | When |
 |---|---|---|
@@ -1155,10 +1205,13 @@ The questions below are still open.
 | O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
 | O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
 | O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
-| O-27 | Whether a record field may hold a capability. D-25 allows it. If every function takes one record that bundles all capabilities, signatures stop showing which authority each function uses (promise 2). Related: a parameter of function type can carry any capability its creator captured, so the wording of promise 2 may need a caveat. | the maintainer, before the release |
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
+| O-70 | Whether the rule of D-72 covers a capability inside the type of a field, as in `all: List[ReadFiles]` or `spare: Option[WriteFiles]`. The words of D-72 speak of a field that is a capability. | followed by default |
+| O-71 | Whether a record that only a test builds may hold a capability, so that a test keeps its fakes in one value. | followed by default |
+| O-72 | Whether the data of a variant may hold a capability. It waits with the variants that hold data (D-57): in v1 a variant holds none, so an enum holds no capability. | after v1 |
+| O-73 | What holds for a function that captured a capability and is kept or passed on. A parameter of function type can carry any capability that its creator captured, and the signature of the function that takes it would not name that capability, so promise 2 needs a rule or a caveat. It waits with function types (D-62). This was a note of O-27. | after v1 |
 
 ### After v1
 
@@ -1236,6 +1289,7 @@ Three notes:
 | O-68 | D-66 |
 | O-69 | D-68 |
 | O-26 | D-27, D-69 |
+| O-27 | D-72 |
 
 Two questions are settled in part, and stay in the table above for what
 remains:

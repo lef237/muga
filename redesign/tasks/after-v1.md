@@ -9,7 +9,10 @@ it says "proposed" or "today", it means the time before D-62.
 
 What changed after the choice: SPEC.md and DEFAULTS.md say what v1 has,
 and the three `fix:` lines at the [end of this file](#not-part-of-this-proposal)
-are in `muga`.
+are in `muga`. O-27 was decided on 2026-12-13, after the two runs of the
+evaluation: the maintainer chose option B of
+[A Capability In A Record](#a-capability-in-a-record-o-27), and not the
+default A (D-72).
 
 The ten tasks are written, and their reference solutions run. D-24 says
 that a feature that no task needs is not part of v1. This file goes through
