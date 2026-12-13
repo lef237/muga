@@ -17,8 +17,7 @@ language. Updated on 2026-12-13 with D-70 and D-71, which change nothing
 in the language: after the first run of the evaluation the guide gets
 nine additions, the suite runs again, and v1 gets no further operation.
 Updated on the same day with D-72: a record field holds no capability.
-Section 10.1 also says how far that rule reaches, which follows the
-proposed defaults of O-70 and O-71.
+Updated on the same day with D-73: how far that rule reaches.
 
 How to read this draft:
 
@@ -565,17 +564,15 @@ fn report(tools: Tools, path: String): Result[Unit] {
   names the record, the field, and the capability type.
 - The rule covers the whole type of a field. A capability inside a `List`,
   a `Map`, an `Option`, or a `Result` is the same error, at any depth, as
-  in `all: List[ReadFiles]`. This follows the proposed default of O-70,
-  which is not settled.
+  in `all: List[ReadFiles]` (D-73).
 - The rule has no exception for a test: a test passes its fakes as
-  arguments (section 11). This follows the proposed default of O-71, which
-  is not settled.
+  arguments (section 11; D-73).
 - A parameter may hold capabilities inside another type, as in
   `sources: List[ReadFiles]`, and so may a return type and a local
   variable. A signature names such a type.
-- With the default of O-70, every capability type that a function of v1
-  can use stands in the signature of that function. A record is the one
-  type of a program that could hold a capability: a variant holds no data
+- So every capability type that a function of v1 can use stands in the
+  signature of that function (D-73). A record is the one type of a
+  program that could hold a capability: a variant holds no data
   (section 7), and no program names a function type (section 5.4).
 
 ### 10.2 `main`
@@ -1178,9 +1175,9 @@ The questions below are still open.
 - The evaluation needs none of them. What D-27 left of its protocol is
   settled (D-69). After its first run the guide got nine additions, and
   the suite ran again on that guide (D-70).
-- The implementation follows the proposed default of two of them, O-70
-  and O-71, and section 10.1 cites them. They say how far the rule of D-72
-  reaches. Neither is settled until the maintainer accepts it.
+- The rule that a record field holds no capability needs none of them in
+  v1. How far it reaches is settled (D-72, D-73). O-72 and O-73 ask the
+  same of parts that come after v1.
 - O-38 touches a settled decision. Reopening it needs explicit maintainer
   approval.
 - The column **When** says when each is decided (D-62). The reasons are in
@@ -1190,8 +1187,6 @@ The questions below are still open.
     evaluation needs it.
   - **the maintainer**: no program answers it. The mark names the latest
     time for the decision.
-  - **followed by default**: the implementation follows the proposed
-    default, which waits for the maintainer's answer.
 
 | ID | Question | When |
 |---|---|---|
@@ -1208,8 +1203,6 @@ The questions below are still open.
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
 | O-38 | The record update form. `u.with(age: u.age + 1)`, shown in D-07, is the only place where named arguments appear. Decide whether `with` is a special form, and its exact syntax. | after v1 |
 | O-39 | The pattern syntax for binding a field under another name, which the no-shadowing rule makes necessary. D-52 settles the rest of the question: `match` works on enums only. It waits with the variants that have fields (D-57). | after v1 |
-| O-70 | Whether the rule of D-72 covers a capability inside the type of a field, as in `all: List[ReadFiles]` or `spare: Option[WriteFiles]`. The words of D-72 speak of a field that is a capability. | followed by default |
-| O-71 | Whether a record that only a test builds may hold a capability, so that a test keeps its fakes in one value. | followed by default |
 | O-72 | Whether the data of a variant may hold a capability. It waits with the variants that hold data (D-57): in v1 a variant holds none, so an enum holds no capability. | after v1 |
 | O-73 | What holds for a function that captured a capability and is kept or passed on. A parameter of function type can carry any capability that its creator captured, and the signature of the function that takes it would not name that capability, so promise 2 needs a rule or a caveat. It waits with function types (D-62). This was a note of O-27. | after v1 |
 
@@ -1290,6 +1283,7 @@ Three notes:
 | O-69 | D-68 |
 | O-26 | D-27, D-69 |
 | O-27 | D-72 |
+| O-70, O-71 | D-73 |
 
 Two questions are settled in part, and stay in the table above for what
 remains:

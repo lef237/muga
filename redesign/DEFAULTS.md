@@ -21,9 +21,10 @@ that the guide gets nine additions and that the suite runs again on it
 (D-70), and that the language of v1 does not change (D-71). The second
 run passed as the first did, and it settled no question here. On the same
 day, after the second run, the maintainer decided O-27, and did not take
-its default: a record field holds no capability (D-72). The rows under
-[Still Proposed](#still-proposed) are not settled. Two of them, O-70 and
-O-71, are followed by the implementation already.
+its default: a record field holds no capability (D-72). On the same day
+the maintainer accepted the two defaults that the implementation of D-72
+follows (D-73). The rows under [Still Proposed](#still-proposed) are not
+settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -210,9 +211,20 @@ one that was not chosen.
 |---|---|
 | O-27: whether a record field may hold a capability | D-72 |
 
-The words of D-72 leave four details open, O-70 to O-73. Each has a
-default under [Still Proposed](#still-proposed), and the implementation
-follows two of them.
+The words of D-72 left four details open, O-70 to O-73. Each asks how far
+the rule reaches. v1 has something to check for two of them: a capability
+inside the type of a field (O-70), and a record that only a test builds
+(O-71). The implementation followed the default that was proposed for
+each, and the maintainer accepted both as proposed on 2026-12-13. Each had
+a real trade-off between two options. The options that were considered
+are recorded with the decision.
+
+| Questions | Decision |
+|---|---|
+| O-70, O-71: a capability inside the type of a field, and a record that only a test builds | D-73 |
+
+The other two, O-72 and O-73, wait for parts that come after v1. Each has
+a default under [Still Proposed](#still-proposed).
 
 ## Still Proposed
 
@@ -224,17 +236,15 @@ The **When** column says when each is decided. The maintainer accepted it
 on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
 the same day (D-67). The reasons are in
 [tasks/after-v1.md](./tasks/after-v1.md). The defaults themselves are
-still proposals: each is reviewed when its time comes. The rows of O-70 to
-O-73 are new since then, and their **When** is part of what is proposed.
+still proposals: each is reviewed when its time comes. The rows of O-72
+and O-73 are new since then, and their **When** is part of what is
+proposed.
 
 - **after v1**: the question waits with the part that it is about, which
   is not part of v1. No reference solution uses that part, and neither
   step 7 nor step 8 needs it.
 - **the maintainer**: no program answers it. The row names the latest time
   for the decision.
-- **followed by default**: the implementation follows the default, and it
-  waits for the maintainer's answer. It is not settled, and it is not
-  recorded in DECISIONS.md. The full text is under the table.
 
 | ID | Proposed default | When |
 |---|---|---|
@@ -251,105 +261,14 @@ O-73 are new since then, and their **When** is part of what is proposed.
 | O-36 | Absent from v1. | after v1 |
 | O-38 | Keep `u.with(age: 31)` as a special form. `with` cannot be the name of a `self` function. | after v1 |
 | O-39 | What D-52 left: a field is bound under another name with `Rect { w: width, h }`. It waits with the variants that have fields (D-57). | after v1 |
-| O-70 | The rule of D-72 covers the whole type of a field: a capability inside a `List`, a `Map`, an `Option`, or a `Result` is the same compile error, at any depth. The details are under [O-70](#o-70-a-capability-inside-the-type-of-a-field). | followed by default |
-| O-71 | The rule of D-72 has no exception for a test: a test passes its fakes as arguments, and keeps none in a record. The details are under [O-71](#o-71-a-record-that-only-a-test-builds). | followed by default |
 | O-72 | The data of a variant holds no capability, as a field of a record holds none. It waits with the variants that hold data (D-57). The details are under [O-72](#o-72-the-data-of-a-variant). | after v1 |
 | O-73 | A function that is kept, or passed to a function of the program, uses no capability from outside its body. It waits with function types (D-62). The details are under [O-73](#o-73-a-function-that-captured-a-capability). | after v1 |
 
-The four questions below came up when D-72 was implemented. D-72 says that
-a record field holds no capability, and its example is a field whose type
-is a capability type. Each question asks how far that rule reaches.
-
-### O-70: A Capability Inside The Type Of A Field
-
-A field can hold a capability inside another type:
-
-```muga
-record Sources { all: List[ReadFiles], spare: Option[WriteFiles] }
-
-fn first(sources: Sources, path: String): Result[String] {
-  sources.all[0].read(path)
-}
-```
-
-The signature of `first` names `Sources`, and `first` reads a file. Before
-D-72 a program with these two declarations ran.
-
-| Option | What it means | Cost |
-|---|---|---|
-| A. The rule covers the whole type of a field | A field whose type names a capability type is the compile error of D-72, also when the name stands inside a `List`, a `Map`, an `Option`, or a `Result`, and inside several of them. | A record holds no list of capabilities either. Such a list is a parameter, as in `sources: List[ReadFiles]`. |
-| B. The rule covers a field that is a capability, and nothing more | `record Sources { all: List[ReadFiles] }` compiles. | A list of one element passes the rule of D-72. Promise 2 rests on a habit again. |
-
-**Proposed: A.**
-
-- The reason of D-72 is what a signature shows, and `Sources` shows as
-  little as `Tools` does.
-- The proposal that D-72 chose from says that a list of one type, as in
-  `List[ReadFiles]`, stays allowed, "because the signature still shows the
-  type". That holds for a parameter. In a field, no signature shows it.
-- With A, one argument covers all of v1. A function reaches a capability
-  only through a parameter. A parameter of a capability type shows it in
-  the signature, and so does one of a `List`, a `Map`, an `Option`, or a
-  `Result` that names the type. A record holds none. A variant holds no
-  data (D-57), and no program names a function type (D-62). So every
-  capability type that a function can use stands in its signature.
-- B is what allowing more later gives, and that breaks no program. A after
-  a release with B breaks every program that used the form (D-62).
-
-Misreading: someone who puts the capability into a list to get past the
-error gets the same error. That is loud.
-
-What follows from it:
-
-- The diagnostic names the type of the field and the capability inside
-  it, as in "has the type `List[ReadFiles]`, which holds the capability
-  `ReadFiles`". Its marker stands under the name of the capability.
-- A record that holds such a record gets no second diagnostic.
-- A parameter, a return type, and a local variable hold capabilities
-  inside another type as before.
-
-### O-71: A Record That Only A Test Builds
-
-A fake is a value of its capability type (D-63). A test could keep its
-fakes in one record:
-
-```muga
-record World { files: ReadFiles, out: Stdout }
-
-fn show(world: World, path: String): Result[Unit] {
-  world.out.println(world.files.read(path)?)
-  Ok(unit)
-}
-
-test "prints the file" {
-  let out = fake.stdout()
-  let world = World { files: fake.read_files({"a.txt": "one"}), out: out }
-  show(world, "a.txt")?
-  assert_eq(fake.printed(out), "one\n")
-}
-```
-
-Before D-72 this test passed.
-
-| Option | What it means | Cost |
-|---|---|---|
-| A. No exception | `World` is the compile error of D-72, in every file. A test passes its fakes as arguments, as `main` passes the capabilities of a run. | A test that needs five fakes names five of them at a call. |
-| B. A record that only `test` blocks build may hold a capability | The test above passes. | A new kind of record, and a rule for which functions may take one. `show` is a function of the program, and its signature names `World`. |
-
-**Proposed: A.**
-
-- A record is declared at the top level, for the functions and the tests
-  of a file alike. To reach `show`, the record is the type of a parameter
-  of `show`, and that is the case that D-72 closes.
-- The functions that a test calls take capabilities as parameters, so a
-  test has each fake at hand as a value of its own.
-- D-64 has the same form: a function that several tests share takes its
-  fakes as parameters.
-- Nothing uses the form: none of the 16 tests of the reference solutions,
-  and no test of the guide.
-
-Misreading: someone who writes a record of fakes gets the compile error
-of D-72, whose fix names the parameter. That is loud.
+The two questions below came up when D-72 was implemented. D-72 says that
+a record field holds no capability, and each question asks how far that
+rule reaches. Two more questions of that kind are settled (D-73). For
+these two, v1 has nothing to check: each waits for a part that comes after
+v1.
 
 ### O-72: The Data Of A Variant
 
@@ -372,7 +291,7 @@ The signature of `first` names `Source`, as the signature of `report`
 names `Tools` in D-72.
 
 **Proposed:** the data of a variant holds no capability, also not inside
-another type (O-70). It is decided with the variants that hold data.
+another type (D-73). It is decided with the variants that hold data.
 
 - The reason of D-72 holds for it word for word.
 - Starting without it and forbidding it later would break programs

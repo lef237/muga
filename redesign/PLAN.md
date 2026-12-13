@@ -10,17 +10,20 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The maintainer accepts or changes two defaults that the
-  implementation follows (D-28). Both say how far the rule of D-72
-  reaches, and DEFAULTS.md has the full text. They are settled before the
-  release, for the reason of D-62: allowing more later breaks no program,
-  and forbidding more later does.
-  - O-70: a capability inside the type of a field, as in
-    `List[ReadFiles]`, is the same compile error.
-  - O-71: the rule has no exception for a record that only a test builds.
-- [ ] **NEXT:** The release, when the definition of done in VISION.md is
+- [ ] **NOW:** The release, when the definition of done in VISION.md is
   met, with O-19, the version number, which is the maintainer's decision.
+  No other question is asked of the maintainer before it. Whether a
+  record field holds a capability is settled, and so is how far that rule
+  reaches (D-72, D-73).
+- [ ] **NEXT:** The time after v1. The parts that wait for it are listed
+  in SPEC.md under "After v1" (D-62), and fourteen open questions wait
+  with them. Nothing of it is planned yet.
 - Last updated: 2026-12-13.
+  - The maintainer accepted the two defaults that the implementation of
+    D-72 followed, each as it was proposed (D-73): the rule covers the
+    whole type of a field, as in `List[ReadFiles]`, and it has no
+    exception for a record that only a test builds. Nothing of the
+    implementation changed with it.
   - The maintainer decided O-27, and chose the option that was not the
     default: in v1 a record field holds no capability (D-72). A record
     with such a field is a compile error, `E059`, whose fix says to pass
@@ -66,10 +69,9 @@ Update this section at the end of every working session.
     byte for byte. It followed the default of a new question, O-69, and
     the maintainer accepted that default as it was proposed (D-68). The
     release gate passes.
-  - Seventeen questions are open. Fourteen wait for the time after v1,
-    and O-72 and O-73 are new among them. One stays with the maintainer
-    (O-19). Two are followed by the implementation and wait for the
-    maintainer's answer (O-70 and O-71).
+  - Fifteen questions are open. Fourteen wait for the time after v1, and
+    O-72 and O-73 are new among them. One stays with the maintainer
+    (O-19). The implementation follows no default that is not settled.
   - `muga test` is built, which is the first part of step 7. A file may
     hold `test` blocks, and a test checks code that does I/O with fakes
     from the module `fake`. Six reference solutions carry tests, 16 in
@@ -793,10 +795,11 @@ Follow D-27.
   - Decided on 2026-12-13: a record field holds no capability (D-72).
     The default was to keep D-25, and the maintainer chose the other
     option.
-- [ ] Before the release, the maintainer accepts or changes the two
+- [x] Before the release, the maintainer accepts or changes the two
   defaults that the implementation of D-72 follows: a capability inside
   the type of a field (O-70), and a record that only a test builds
   (O-71).
+  - Accepted on 2026-12-13, each as it was proposed (D-73).
 - [ ] Release when the definition of done in VISION.md is met. The version
   number is the maintainer's decision (O-19).
 
@@ -820,10 +823,13 @@ What the implementation of D-72 did:
   could carry a capability: a variant with a value, a function type, and
   an anonymous function in a variable. Each of the three is a compile
   error already (D-57, D-62).
-- **Two defaults are followed and not settled.** O-70 and O-71, as the
-  resume cursor says. Two more questions wait for parts that come after
-  v1: the data of a variant (O-72), and a function that captured a
-  capability (O-73), which was a note of O-27.
+- **Two defaults were followed.** The words of D-72 speak of a field
+  that is a capability. The check also covers a capability inside the
+  type of a field (O-70), and it has no exception for a test (O-71). The
+  maintainer accepted both defaults afterwards as D-73. Two more
+  questions wait for parts that come after v1: the data of a variant
+  (O-72), and a function that captured a capability (O-73), which was a
+  note of O-27.
 - **Left as it is.** The guide does not state the rule (D-72), and
   VISION.md keeps the wording of promise 2.
 - **Size.** The check added about 80 lines that are not tests.
