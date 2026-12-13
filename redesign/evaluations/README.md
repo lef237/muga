@@ -190,4 +190,6 @@ under `work/<task>/trial-N/`.
 
 The programs of a run are kept in a directory next to its record. They are
 a record of that day. The ordinary test run does not check them, and a
-later change to the language may break them.
+later change to the language may break them. D-72 was such a change: after
+it the programs of the two runs of the suite were graded again, and each
+record says what came of it.
