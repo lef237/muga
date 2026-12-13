@@ -23,8 +23,10 @@ run passed as the first did, and it settled no question here. On the same
 day, after the second run, the maintainer decided O-27, and did not take
 its default: a record field holds no capability (D-72). On the same day
 the maintainer accepted the two defaults that the implementation of D-72
-follows (D-73). The rows under [Still Proposed](#still-proposed) are not
-settled.
+follows (D-73). On the same day the maintainer decided the version number
+of the first release of the redesign, 0.7.0 (D-74), which was the last
+question before the release. The rows under
+[Still Proposed](#still-proposed) are not settled.
 
 This file follows D-28. It proposes one default for every open question in
 [SPEC.md](./SPEC.md). The maintainer changes the defaults they disagree with.
@@ -226,11 +228,22 @@ are recorded with the decision.
 The other two, O-72 and O-73, wait for parts that come after v1. Each has
 a default under [Still Proposed](#still-proposed).
 
+O-19 was the version number of the first release of the redesign. It had
+no default here: the row said that the maintainer decides at release
+time. The maintainer decided it on 2026-12-13, at the release: version
+0.7.0, and not `0.6.1`, which RELEASING.md gives as its default. The
+decision records the numbers that were not chosen.
+
+| Question | Decision |
+|---|---|
+| O-19: the version number of the first release of the redesign | D-74 |
+
 ## Still Proposed
 
 No task needs these questions: the ten tasks are written. O-20 and O-37
-are no longer in this table: they are settled (D-63). So are O-26 (D-69)
-and O-27 (D-72).
+are no longer in this table: they are settled (D-63). So are O-26 (D-69),
+O-27 (D-72), and O-19 (D-74). Every row that is left waits for the time
+after v1.
 
 The **When** column says when each is decided. The maintainer accepted it
 on 2026-12-12 (D-62), and moved O-12 from step 7 to the time after v1 on
@@ -243,8 +256,6 @@ proposed.
 - **after v1**: the question waits with the part that it is about, which
   is not part of v1. No reference solution uses that part, and neither
   step 7 nor step 8 needs it.
-- **the maintainer**: no program answers it. The row names the latest time
-  for the decision.
 
 | ID | Proposed default | When |
 |---|---|---|
@@ -255,7 +266,6 @@ proposed.
 | O-12 | Two spaces, a line width of 100, and a trailing comma in every list that spans lines. Settle the rest when `muga fmt` is built. It waits for `muga fmt` (D-67). | after v1 |
 | O-14 | No `unwrap`. `panic("message")` is added only if a task needs it. No task does. | after v1 |
 | O-18 | Literals only. It waits for top-level constants. | after v1 |
-| O-19 | The maintainer decides at release time. | the maintainer, at the release |
 | O-21 | No. A module is a file in the directory of the entry file. It waits for modules (D-61). | after v1 |
 | O-22 | None. A value of a type parameter can only be passed, stored, and returned. It waits for functions with type parameters. | after v1 |
 | O-36 | Absent from v1. | after v1 |

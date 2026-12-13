@@ -10,15 +10,20 @@ open questions are settled in batches.
 
 Update this section at the end of every working session.
 
-- [ ] **NOW:** The release, when the definition of done in VISION.md is
-  met, with O-19, the version number, which is the maintainer's decision.
-  No other question is asked of the maintainer before it. Whether a
-  record field holds a capability is settled, and so is how far that rule
-  reaches (D-72, D-73).
-- [ ] **NEXT:** The time after v1. The parts that wait for it are listed
+- [ ] **NOW:** The time after v1. The parts that wait for it are listed
   in SPEC.md under "After v1" (D-62), and fourteen open questions wait
-  with them. Nothing of it is planned yet.
+  with them. Nothing of it is planned yet, and the maintainer decides
+  what comes first.
+- [ ] **NEXT:** Not planned. One item of an earlier step is still open:
+  where the redesign documents live in the end (step 3).
 - Last updated: 2026-12-13.
+  - Version 0.7.0 is the first release of the redesign, under the tag
+    `v0.7.0`. The maintainer chose the number, which settles O-19, and
+    did not take the default of RELEASING.md, `0.6.1` (D-74). The
+    definition of done in VISION.md is met: ten of ten tasks are solved
+    in each of the two runs. `Cargo.toml` no longer sets
+    `publish = false`. What the release did is under
+    [Step 8](#step-8-evaluation-and-release).
   - The maintainer accepted the two defaults that the implementation of
     D-72 followed, each as it was proposed (D-73): the rule covers the
     whole type of a field, as in `List[ReadFiles]`, and it has no
@@ -69,9 +74,10 @@ Update this section at the end of every working session.
     byte for byte. It followed the default of a new question, O-69, and
     the maintainer accepted that default as it was proposed (D-68). The
     release gate passes.
-  - Fifteen questions are open. Fourteen wait for the time after v1, and
-    O-72 and O-73 are new among them. One stays with the maintainer
-    (O-19). The implementation follows no default that is not settled.
+  - Fourteen questions are open. All of them wait for the time after v1,
+    and O-72 and O-73 are new among them. None stays with the maintainer
+    for a release: O-19 was the last (D-74). The implementation follows
+    no default that is not settled.
   - `muga test` is built, which is the first part of step 7. A file may
     hold `test` blocks, and a test checks code that does I/O with fakes
     from the module `fake`. Six reference solutions carry tests, 16 in
@@ -145,8 +151,8 @@ Update this section at the end of every working session.
   - What the slice leaves out, and what it only does for now, is listed
     under [Step 4](#step-4-implement-the-slice-done).
   - `muga fmt` answers that it comes after v1, with status 2 (D-67).
-  - `Cargo.toml` sets `publish = false` until the first release of the
-    redesign (RELEASING.md).
+  - `Cargo.toml` set `publish = false` until the first release of the
+    redesign. The line is gone with version 0.7.0 (D-74).
   - The redesign documents stay in `redesign/` for now. Where they live in
     the end is still the maintainer's call (step 3).
   - D-26 (the meaning of `--exec`), D-27 (the evaluation protocol), and D-28
@@ -800,8 +806,44 @@ Follow D-27.
   the type of a field (O-70), and a record that only a test builds
   (O-71).
   - Accepted on 2026-12-13, each as it was proposed (D-73).
-- [ ] Release when the definition of done in VISION.md is met. The version
+- [x] Release when the definition of done in VISION.md is met. The version
   number is the maintainer's decision (O-19).
+  - The definition of done is met: ten of ten tasks are solved in each of
+    the two runs, and D-27 asks for nine.
+  - Decided on 2026-12-13: the first release of the redesign is version
+    0.7.0 (D-74). The default of RELEASING.md was `0.6.1`, and the
+    maintainer chose the other number.
+  - The release is the tag `v0.7.0`. RELEASING.md says what a tag sets
+    off.
+
+What the release did:
+
+- **No third run of the evaluation.** RELEASING.md asks for a run when a
+  release changes how an agent writes Muga. The second run is that run
+  for this release:
+  - The guide of the release is the guide of the second run, byte for
+    byte.
+  - The language changed in one point after that run, the rule of D-72
+    and D-73. With it, the sixty programs of the two runs and the
+    reference solutions pass as before: they were graded again when the
+    rule came, and once more with the build that calls itself
+    `muga 0.7.0`.
+  - The rule added one diagnostic, `E059`, and changed no other. For
+    each of the 139 programs under `redesign/`, `muga check` prints the
+    same with the build of the second run and with this one, and none
+    meets `E059`.
+- **What the crate holds.** `Cargo.toml` names no `include` and no
+  `exclude`, as in the legacy releases. So the crate holds every file of
+  the repository, 341 of them, and with them these documents, the tasks,
+  and the records of the evaluations. The tests need the tasks and the
+  guide. Whether a later release holds less is the maintainer's call.
+- **The workflow of the release needed no change.** `release.yml` runs
+  the release gate with the publish dry run, publishes the crate, and
+  creates the release on GitHub with generated notes. It names nothing of
+  the legacy implementation.
+- **Left as it is.** The documents stay in `redesign/` (step 3). The
+  description and the keywords of the crate in `Cargo.toml` are those of
+  `0.6.0`.
 
 What the implementation of D-72 did:
 

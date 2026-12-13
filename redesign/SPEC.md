@@ -17,7 +17,9 @@ language. Updated on 2026-12-13 with D-70 and D-71, which change nothing
 in the language: after the first run of the evaluation the guide gets
 nine additions, the suite runs again, and v1 gets no further operation.
 Updated on the same day with D-72: a record field holds no capability.
-Updated on the same day with D-73: how far that rule reaches.
+Updated on the same day with D-73: how far that rule reaches. Updated on
+the same day with D-74: the version number of the first release, which is
+no part of the language.
 
 How to read this draft:
 
@@ -1178,15 +1180,16 @@ The questions below are still open.
 - The rule that a record field holds no capability needs none of them in
   v1. How far it reaches is settled (D-72, D-73). O-72 and O-73 ask the
   same of parts that come after v1.
+- The release needs none of them. The version number of the first release
+  of the redesign is settled: 0.7.0 (D-74).
 - O-38 touches a settled decision. Reopening it needs explicit maintainer
   approval.
 - The column **When** says when each is decided (D-62). The reasons are in
-  [tasks/after-v1.md](./tasks/after-v1.md).
+  [tasks/after-v1.md](./tasks/after-v1.md). Every question that is left
+  has the same mark.
   - **after v1**: the question waits with the part that it is about. No
     reference solution uses that part, and neither `muga test` nor the
     evaluation needs it.
-  - **the maintainer**: no program answers it. The mark names the latest
-    time for the decision.
 
 | ID | Question | When |
 |---|---|---|
@@ -1197,7 +1200,6 @@ The questions below are still open.
 | O-12 | Formatter rules (indentation, line width, trailing commas). They wait for `muga fmt` (D-67). | after v1 |
 | O-14 | Whether an explicit `panic` or `unwrap` exists. | after v1 |
 | O-18 | Which expressions top-level constants may use. | after v1 |
-| O-19 | The version number of the first redesign release. This is the maintainer's call under RELEASING.md. | the maintainer, at the release |
 | O-21 | Whether modules can live in subdirectories. It waits for modules (D-61). | after v1 |
 | O-22 | Which operations are allowed on type parameters, such as `==`. | after v1 |
 | O-36 | Time and randomness: capabilities, always available, or absent from v1. Without them, a program's result depends only on its granted inputs. | after v1 |
@@ -1284,6 +1286,7 @@ Three notes:
 | O-26 | D-27, D-69 |
 | O-27 | D-72 |
 | O-70, O-71 | D-73 |
+| O-19 | D-74 |
 
 Two questions are settled in part, and stay in the table above for what
 remains:
