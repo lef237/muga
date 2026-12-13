@@ -5,7 +5,7 @@ Do not reopen a decision without explicit maintainer approval. Record an
 approved change as a new entry that supersedes the old one.
 
 Decision dates: D-01 to D-16 on 2026-10-22, D-17 to D-25 on 2026-10-23, D-26
-to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 and D-71 on
+to D-44 on 2026-12-11, D-45 to D-69 on 2026-12-12, D-70 to D-72 on
 2026-12-13.
 
 D-36 to D-40 record defaults that the maintainer accepted as one batch
@@ -62,6 +62,11 @@ evaluation ends with
 The maintainer accepted its nine additions to the guide and its two
 defaults for the language. For one question the maintainer chose the
 other option: the suite runs again on the changed guide.
+
+D-72 settles O-27, which D-62 left to the maintainer for the time before
+the release. The maintainer decided it after the two runs of the
+evaluation, and chose the option that was not the default: a record field
+holds no capability. It changes one line of D-25.
 
 ## D-01: Safety Is The Top Priority
 
@@ -2240,3 +2245,67 @@ The maintainer accepted the default of each as it was proposed.
     has an arm.
   - The evaluation does not show that an agent writes an enum of its own
     and a `match` over it. No task makes an agent do so.
+
+## D-72: A Record Field Holds No Capability In v1
+
+Settles O-27. Supersedes the line of D-25 that lets capabilities be grouped
+in a record to cut down on parameter passing. D-25 is otherwise unchanged,
+and so is D-03: a capability is a value, and a function that does I/O
+takes it as a parameter. The maintainer decided it before the release, as
+D-62 asks, and chose option B of the proposal that D-62 keeps
+([tasks/after-v1.md](./tasks/after-v1.md)). The default was option A.
+
+- **Decision:**
+  - In v1, a field of a record does not hold a capability. A record with
+    such a field, as in `record Tools { files: ReadFiles, out: Stdout }`,
+    is a compile error. Its `fix:` line says to pass the capability as a
+    parameter.
+  - A function takes a capability as a parameter, as before. It may also
+    take several in another type, as in `sources: List[ReadFiles]`: the
+    signature names the type.
+- **Alternatives:**
+  - A. Keep D-25, which was the default: a record field may hold a
+    capability, the guide shows capabilities as parameters, and no example
+    bundles them. Promise 2 would rest on a habit, and not on a rule.
+- **Why:**
+  - Promise 2 says that the signature of a function shows what the
+    function may do. `fn report(tools: Tools, path: String)` names
+    `Tools`. A reviewer opens the record to find the capabilities, and
+    still cannot tell which of them `report` uses.
+  - The time to forbid it is before the release (D-62). Allowing it later
+    breaks no program, and forbidding it later breaks every program that
+    used it.
+  - Nothing that exists uses the form. None of the sixty programs of the
+    two runs of the evaluation puts a capability into a record field, and
+    no reference solution does. So the rule breaks no program, and nothing
+    shows that an agent needs the form.
+- **Misreading:** Someone who bundles capabilities in a record, to pass
+  one value where several are needed, gets a compile error with a fix.
+  That is loud.
+- **Consequence:**
+  - A function that uses six capabilities has six parameters for them.
+  - `muga` has one more diagnostic, `E059`. It names the record, the
+    field, and the capability type, and it stands at the declaration of
+    the record. The record literal and the uses of the field get no
+    diagnostic of their own.
+  - The decision speaks of a field that is a capability. Four details are
+    not in its words, and each has a proposed default in
+    [DEFAULTS.md](./DEFAULTS.md), which is not settled:
+    - a capability inside the type of a field, as in `List[ReadFiles]`
+      (O-70), and a record that only a test builds (O-71). The
+      implementation follows the defaults of these two.
+    - the data of a variant (O-72) and a function that captured a
+      capability (O-73). Both wait for parts that come after v1 (D-57,
+      D-62), and v1 has nothing to check for them.
+  - With the default of O-70, every capability type that a function of v1
+    can use stands in the signature of that function. A record was the
+    one type of a program that could hold a capability: a variant holds
+    no data (D-57), and no program names a function type (D-62).
+  - The guide is not changed, and it does not state the rule. It shows
+    capabilities as parameters, none of its programs bundles them, and no
+    sentence of it became false. So the guide of the release is still the
+    guide of the second run (D-70). An agent that bundles capabilities
+    learns the rule from the compile error.
+  - The reference solutions and the sixty programs of the two runs were
+    graded again with the build that has the rule, and all of them pass
+    as before.
