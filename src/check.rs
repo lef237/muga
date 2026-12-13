@@ -4042,7 +4042,7 @@ fn is_builtin_type_name(name: &str) -> bool {
 
 /// The capability that the type of a record field names: as the type
 /// itself (D-72), or inside a list, a map, an `Option`, or a `Result`, at
-/// any depth (the proposed default of O-70).
+/// any depth (D-73).
 ///
 /// A record or an enum inside the type is not looked into. The fields of
 /// that record are checked where it is declared, and a variant of v1 holds

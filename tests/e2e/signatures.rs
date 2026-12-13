@@ -136,8 +136,7 @@ fn main(files: ReadFiles, out_files: WriteFiles, out: Stdout): Result[Unit] {
 }
 
 /// A capability inside the type of a field is held by the record as well,
-/// and a function that takes the record could use it (the default of
-/// O-70).
+/// and a function that takes the record could use it (D-73).
 #[test]
 fn a_capability_inside_the_type_of_a_field_does_not_compile() {
     let scratch = scratch();
@@ -206,8 +205,7 @@ fn main(files: ReadFiles, out: Stdout): Result[Unit] {{
 }
 
 /// The rule has no exception for a test: a test passes its fakes as
-/// arguments, as `main` passes the capabilities of a run (the default of
-/// O-71).
+/// arguments, as `main` passes the capabilities of a run (D-73).
 #[test]
 fn a_test_keeps_no_fake_in_a_record() {
     let scratch = Scratch::new();
